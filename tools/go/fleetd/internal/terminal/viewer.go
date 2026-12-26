@@ -91,11 +91,37 @@ func makeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, co
 
 // AttachArgs are the tmux arguments a client runs to attach to the viewer session name. The
 // same command line sets destroy-unattached once the client is attached, so the session ends
-// with the client. -T hyperlinks says that the browser's terminal takes links (OSC 8): tmux 3.4's
-// default terminal-features for xterm do not hold it, and tmux drops each link then (#11806). A tmux
-// that does not know the feature skips it.
-func AttachArgs(socket, name string) []string {
-	return []string{"-S", socket, "-T", "hyperlinks", "attach-session", "-t", "=" + name, ";", "set-option", "-t", "=" + name + ":", "destroy-unattached", "on"}
+// with the client. links adds -T hyperlinks, which says that the browser's terminal takes links
+// (OSC 8): tmux 3.4's default terminal-features for xterm do not hold it, and tmux drops each link
+// then (#11806). A tmux that has -T (takesFeatures) and does not know the feature skips it.
+func AttachArgs(socket, name string, links bool) []string {
+	args := []string{"-S", socket}
+	if links {
+		args = append(args, "-T", "hyperlinks")
+	}
+	return append(args, "attach-session", "-t", "="+name, ";", "set-option", "-t", "="+name+":", "destroy-unattached", "on")
+}
+
+// versionPattern is the number in what tmux -V prints: "tmux 3.1c", or "tmux next-3.5" for a build
+// between releases.
+var versionPattern = regexp.MustCompile(`^tmux (?:next-)?([0-9]{1,4})\.([0-9]{1,4})`)
+
+// takesFeatures is whether the tmux that r runs has the client flag -T, which came with tmux 3.2
+// (its CHANGES): an older one refuses the whole command line (#11828). A build with no number
+// ("tmux master") is taken for a newer one. One that does not say has none: a terminal without links
+// is better than no terminal.
+func takesFeatures(ctx context.Context, r tmux.Runner) bool {
+	out, err := r.Run(ctx, nil, "-V")
+	if err != nil {
+		return false
+	}
+	m := versionPattern.FindStringSubmatch(string(out))
+	if m == nil {
+		return true
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	return major > 3 || major == 3 && minor >= 2
 }
 
 // KillViewer ends the viewer session name. A session already gone is not an error.
