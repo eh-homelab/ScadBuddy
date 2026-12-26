@@ -54,6 +54,7 @@ YML
 
 # stub <name>: records each call and the directory it was made in; the body is stdin.
 stub() {
+  # shellcheck disable=SC2016 # the stub expands it, not this shell
   { printf '#!/bin/bash\necho "%s $* (${PWD##*/})" >>"%s/calls"\n' "$1" "$tmp"; cat; } >"$stubs/$1"
   chmod +x "$stubs/$1"
 }

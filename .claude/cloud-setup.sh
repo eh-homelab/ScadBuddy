@@ -17,6 +17,8 @@
 #
 #   cloud-setup.sh          set the session up
 #   cloud-setup.sh --pins   print what ci.yml pins (name version sha256) and stop
+#
+# shellcheck disable=SC2329 # `step` calls the functions by name
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || exit 0
 
@@ -112,8 +114,8 @@ go_toolchain() { in_time go version; }
 # rustup reads the channel and the components from rust-toolchain.toml.
 rust_toolchain() {
   cd workers/rust || return 1
-  RUSTUP_AUTO_INSTALL=0 cargo fmt --version && RUSTUP_AUTO_INSTALL=0 cargo clippy --version ||
-    in_time rustup toolchain install
+  if RUSTUP_AUTO_INSTALL=0 cargo fmt --version && RUSTUP_AUTO_INSTALL=0 cargo clippy --version; then return; fi
+  in_time rustup toolchain install
 }
 rust_crates() {
   cd workers/rust || return 1
