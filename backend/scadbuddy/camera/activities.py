@@ -138,6 +138,9 @@ MAX_TIMELAPSE_BYTES: Final = 256 * 1024 * 1024
 #: The timelapses one recorder makes at once (`recorder.py` `timelapse_worker`); another waits
 #: in the queue, where any recorder can take it.
 TIMELAPSES_AT_ONCE: Final = 1
+#: The type of a timelapse make's answer that it broke, on the bucket for one: core tries it
+#: again, but not without end (`timelapse.go` `brokenTries`).
+RECORDER_BROKE: Final = "recorder_broke"
 
 
 class TimelapseSegment(BaseModel):
@@ -340,14 +343,22 @@ class CameraActivities:
         target = export_key(
             settings.camera_s3_prefix, ask.recording_id, ask.timelapse_id, TIMELAPSE_DIR
         )
-        async with _beating() as beat:
-            client = await self.client()
-            made = await _made(client, bucket, target)
-            built = False
-            if made is None:
-                made = await self._make_timelapse(client, target, folder, ask, beat)
-                built = True
-        url, expires_at = await self._signed_get(target, ask.filename, ask.expires_s)
+        try:
+            async with _beating() as beat:
+                client = await self.client()
+                made = await _made(client, bucket, target)
+                built = False
+                if made is None:
+                    made = await self._make_timelapse(client, target, folder, ask, beat)
+                    built = True
+            url, expires_at = await self._signed_get(target, ask.filename, ask.expires_s)
+        except ApplicationError:
+            raise
+        except Exception as error:
+            # A recorder's stop is a `CancelledError`, which is no `Exception`.
+            raise ApplicationError(
+                f"the recorder's make broke: {type(error).__name__}", type=RECORDER_BROKE
+            ) from error
         answer = {"url": url, "expires_at": expires_at, "built": built, **made}
         return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=TIMELAPSE)}
 

@@ -571,6 +571,10 @@ func TestAMakeOutlivesARolloutOfTheRecorders(t *testing.T) {
 	if tries := timelapseStart("id", "camera").RetryPolicy.MaximumAttempts; tries != 1 {
 		t.Fatal(tries)
 	}
+	// Temporal counts no tries of the make: its time bounds them, more than one whole make.
+	if o := makeOptions(nil); o.RetryPolicy.MaximumAttempts != 0 || o.ScheduleToCloseTimeout <= o.StartToCloseTimeout {
+		t.Fatalf("%+v %+v", o, o.RetryPolicy)
+	}
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	RegisterTimelapse(env, &TimelapseActivities{})
@@ -669,6 +673,155 @@ func TestAMakeSealsAFreshRequestWhileNoRecorderIsFree(t *testing.T) {
 	// The recorders' queue (test_presign.py) and their skew (presign_seal.py MAX_SKEW_S, 300 s).
 	if start.TaskQueue != "camera-timelapse" || start.ScheduleToStartTimeout <= 0 || start.ScheduleToStartTimeout >= 300*time.Second {
 		t.Fatal(start.TaskQueue, start.ScheduleToStartTimeout)
+	}
+}
+
+// A run of refusals waits between them, not after the last one, and a make that is stopped
+// waits no longer (#11656).
+func TestAMakePausesBetweenARecordersRefusals(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
+	const pause = 50 * time.Millisecond
+	a := &TimelapseActivities{Pool: pool, Key: key, pause: pause}
+	pending(t, a, done, run1)
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
+	// It ends the make's wait only if the make waits after its last refusal.
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	var refusals []time.Time
+	a.execute = func(context.Context, string, map[string]any, any) error {
+		if refusals = append(refusals, time.Now()); len(refusals) == recorderTries {
+			a.pause = time.Hour
+		}
+		return temporal.NewApplicationError("out of memory", "timelapse_failed")
+	}
+	_, err := a.makeFile(ctx, MakeAsk{RecordingID: done, RunID: run1}, 0)
+	refusedAs(t, err, "timelapse_failed")
+	if len(refusals) != recorderTries {
+		t.Fatal(len(refusals))
+	}
+	for i := 1; i < len(refusals); i++ {
+		if waited := refusals[i].Sub(refusals[i-1]); waited < pause {
+			t.Errorf("asked again after %s, want at least %s", waited, pause)
+		}
+	}
+	// Stopped during an hour's pause.
+	a.execute = func(context.Context, string, map[string]any, any) error {
+		stop()
+		return temporal.NewApplicationError("out of memory", "timelapse_failed")
+	}
+	if _, err := a.makeFile(ctx, MakeAsk{RecordingID: done, RunID: run1}, 0); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+// A make that breaks each time ends, so its turn goes to the next; a stop between counts for
+// nothing, and an hour without the camera bucket is outlived.
+func TestAMakeThatBreaksEachTimeFailsInTheEnd(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
+	body := []byte("an mp4 of two frames")
+	var asks []timelapsePlain
+	makes := timelapseRecorder(t, key, "http://camera.invalid/t.mp4", body, &asks)
+	var beat []any
+	a := &TimelapseActivities{Pool: pool, Key: key, record: func(_ context.Context, details ...any) { beat = details }}
+	a.HTTP = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("no bucket")
+	})}
+	pending(t, a, done, run1)
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
+	// try is one try of the activity: it is given the last heartbeat of the one before.
+	try := func(run func(context.Context, string, map[string]any, any) error) *temporal.ApplicationError {
+		t.Helper()
+		a.execute = run
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestActivityEnvironment()
+		env.RegisterActivityWithOptions(a.Make, activityOptions(MakeActivity))
+		if beat != nil {
+			env.SetHeartbeatDetails(beat[0])
+		}
+		_, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: run1})
+		var failed *temporal.ApplicationError
+		if !errors.As(err, &failed) {
+			t.Fatal(err)
+		}
+		return failed
+	}
+	recorderBreaks := func(context.Context, string, map[string]any, any) error {
+		return fmt.Errorf("camera_timelapse: %w", temporal.NewApplicationError("the recorder's make broke: ClientError", recorderBroke))
+	}
+	stops := func(context.Context, string, map[string]any, any) error {
+		return fmt.Errorf("camera_timelapse: %w", temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_HEARTBEAT, nil))
+	}
+	// A heartbeat this version does not read counts as none.
+	beat = []any{"making"}
+	var waits time.Duration
+	for i := 1; i < brokenTries; i++ {
+		waits += min(makeRetry<<(i-1), makeRetryMax)
+		// The recorder breaks at some tries, core's read of the made file at the others.
+		run := recorderBreaks
+		if i%2 == 0 {
+			run = makes
+		}
+		if got := try(run); got.NonRetryable() {
+			t.Fatal(i, got)
+		}
+		if got := try(stops); got.NonRetryable() {
+			t.Fatal(i, got)
+		}
+	}
+	if got := try(recorderBreaks); !got.NonRetryable() || got.Type() != "timelapse_failed" || !strings.Contains(got.Message(), "ClientError") {
+		t.Fatal(got)
+	}
+	if waits < time.Hour {
+		t.Fatal(waits)
+	}
+}
+
+// roundTrip is an http.RoundTripper of a function.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A slow Temporal is asked about each running timelapse at once: one after another, the plan's
+// attempt could run out of time (#11667).
+func TestTheRunningTimelapsesAreAskedAboutAtOnce(t *testing.T) {
+	pool := seed(t)
+	if _, err := pool.Exec(t.Context(), `INSERT INTO print_recordings
+		(id, printer_id, started_at, ended_at, end_state, source, timelapse_status, timelapse_run_id)
+		SELECT gen_random_uuid(), $1, at, at + interval '1 hour', 'FINISH', 'report', 'running', gen_random_uuid()
+		FROM generate_series(timestamptz '2026-11-01', '2026-11-01'::timestamptz + make_interval(days => $2 - 1), interval '1 day') at`,
+		h2c, maxAtOnce); err != nil {
+		t.Fatal(err)
+	}
+	// Each answer waits until each question is asked.
+	var asked sync.WaitGroup
+	asked.Add(maxAtOnce)
+	all := make(chan struct{})
+	go func() {
+		asked.Wait()
+		close(all)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	a := &TimelapseActivities{Pool: pool, over: func(ctx context.Context, _ string) bool {
+		asked.Done()
+		select {
+		case <-all:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}}
+	over, err := a.overRuns(ctx, maxAtOnce)
+	if err != nil || len(over) != maxAtOnce {
+		t.Fatal(err, len(over))
 	}
 }
 
