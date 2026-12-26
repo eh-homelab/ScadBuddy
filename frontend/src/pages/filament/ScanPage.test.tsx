@@ -218,6 +218,34 @@ describe('the scan page (#7273)', () => {
       expect(within(await log()).getByRole('button', { name: 'New tag' })).toBeInTheDocument()
     })
 
+    it('drops a read that answers after a sign-out (#11586)', async () => {
+      mockSignedIn()
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.post(
+          '/api/v1/filament/tags/reads',
+          async () => {
+            await held
+            return undefined
+          },
+          { once: true },
+        ),
+      )
+      const { user } = openWithPages()
+      await scan(user)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('status', { name: 'Reading the tag' })
+      await act(() => signOut())
+      release()
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Reading the tag' })).toBeNull())
+      expect(screen.queryByRole('list', { name: "This session's reads" })).toBeNull()
+      expect(screen.queryByRole('region', { name: 'Spool #3' })).toBeNull()
+      stub.tap({ serialNumber: '04:a2:00:11:22:33:44', records: [] })
+      expect(within(await log()).getAllByRole('listitem')).toHaveLength(1)
+      expect(within(await log()).getByRole('button', { name: 'New tag' })).toBeInTheDocument()
+    })
+
     it('keeps a weighing made while a kept spool is still being read again', async () => {
       const { user } = openWithPages()
       await scan(user)

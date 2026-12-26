@@ -1377,7 +1377,7 @@ opens the read's card (weigh, write the tag, photos) and scrolls to it, because 
 the log; the row of a new tag has "New tag" as that button. The log stays after the person leaves
 the page and comes back: `scanLog.ts` keeps the newest `KEPT_MAX` reads and the newest `KEPT_MAX` scans (`frontend/src/lib/keptLog.ts`) in memory for as long
 as the tab is open, and the page reads the listed spools again on return, so each shows the place it
-is in now. A reload or a sign-out starts a new log. A paired phone's reads ("Use my phone") are not in the log.
+is in now. A reload or a sign-out starts a new log, and a read still in flight at the sign-out is not in it. A paired phone's reads ("Use my phone") are not in the log.
 
 While the "Scan code" camera is on, each tap also takes a photo and the phone's place (#8271,
 `frontend/src/components/filament/scan/scanCamera.ts` `scanOfRead`). Both depend on the camera:
@@ -1564,7 +1564,7 @@ for the spool, the phone app, a typed code, the camera, an attached photo or a t
 dialog's picker"); for the place, a tag tap, a QR code (the camera, or a photo the server reads)
 or a pick by hand.
 No step has a default answer. When both are named, "Move" sends one
-`POST /filament/spools/{id}/move`. A log under the steps lists each move of this visit. Each spool and place in it links to its page (#11551), and the list stays for as long as the tab is open (`frontend/src/lib/swapLog.ts`). While a spool or a dry box still waits, leaving the page asks first, because the page forgets the swap.
+`POST /filament/spools/{id}/move`. A log under the steps lists each move of this visit. Each spool and place in it links to its page (#11551), and the list stays for as long as the tab is open, until a reload or a sign-out (`frontend/src/lib/swapLog.ts`). A sign-out also starts the swap over: a move still in flight then is not listed for the next person, and no move that waited for it is sent. While a spool or a dry box still waits, leaving the page asks first, because the page forgets the swap.
 
 - **The stale rule.** Each move sends `expected_location_id`: the place the spool was in when the
   person named it, or `null` for no place. When the spool is somewhere else by then, or archived,

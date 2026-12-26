@@ -1,14 +1,16 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { http } from 'msw'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockSignedIn } from '../../../mocks/features/auth'
 import { seedEntityProperties } from '../../../mocks/features/entities'
 import { L, T, spoolId } from '../../../mocks/features/filament/seed'
 import { SCAN_BUCKET, queueScanCodes } from '../../../mocks/features/scan'
 import { server } from '../../../mocks/server'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { scanSearchPath } from '../../../lib/scanSearch'
+import { signOut } from '../../../lib/signIn'
 import { renderPage } from '../../../test/utils'
 import { ScanCameraProvider } from './ScanCameraProvider'
 import { ScanCode } from './ScanCode'
@@ -167,6 +169,43 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     expect(screen.getByRole('status', { name: 'Current address' })).not.toHaveTextContent('/x/')
     await photo()
     await waitFor(() => expect(screen.getByRole('status', { name: 'Current address' })).toHaveTextContent('/x/S-9'))
+  })
+
+  it('lists and opens nothing of a photo that answers after a sign-out (#11586)', async () => {
+    mockSignedIn()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const checked: (string | null)[] = []
+    server.use(
+      http.post(
+        '/api/v1/scan/codes',
+        async () => {
+          await held
+          return undefined
+        },
+        { once: true },
+      ),
+      http.get('/api/v1/tasks', ({ request }) => {
+        checked.push(new URL(request.url).searchParams.get('code'))
+        return undefined
+      }),
+    )
+    // The mocks' station task waits for spool S-9, so its photo would open the task.
+    queueScanCodes([{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(9)}` }], [{ format: 'qr_code', text: 'https://scadbuddy.example/x/L-4' }])
+    const { user } = open()
+    const photo = () => user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    await photo()
+    expect(await screen.findByRole('button', { name: 'Reading the photo…' })).toBeInTheDocument()
+    await act(() => signOut())
+    release()
+    expect(await screen.findByRole('button', { name: 'Choose a photo' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Codes scanned' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Spool S-9' })).toBeNull()
+    await photo()
+    expect(await screen.findByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Codes scanned' })).getAllByRole('listitem')).toHaveLength(1)
+    await waitFor(() => expect(checked).toContain('L-4'))
+    expect(checked).not.toContain('S-9')
   })
 
   describe("drops a task check's answer that comes too late (#8550)", () => {
