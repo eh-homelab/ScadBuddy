@@ -1,6 +1,7 @@
 package afterboot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -68,8 +69,10 @@ type world struct {
 	home, dir string
 	boot      string
 	now       time.Time
-	k         *Keeper
-	folders   []remotecontrol.Folder
+	// down is when the machine went down, now unless a test sets it.
+	down    time.Time
+	k       *Keeper
+	folders []remotecontrol.Folder
 }
 
 func newWorld(t *testing.T) *world {
@@ -115,6 +118,7 @@ func (w *world) claude() string { return filepath.Join(w.home, "bin", "claude") 
 func (w *world) start() {
 	w.k = New(Options{Tmux: tmux.Exec{}, Home: w.home, StateFile: filepath.Join(w.home, "state", "sessions-running.json"),
 		BootID: func() string { return w.boot }, Now: func() time.Time { return w.now },
+		WentDown: func(string) time.Time { return cmp.Or(w.down, w.now) },
 		LookPath: func(string) (string, error) { return w.claude(), nil }})
 }
 
@@ -262,6 +266,81 @@ func TestASessionAPersonEndedStaysEnded(t *testing.T) {
 	}
 }
 
+// fleetd was stopped long before the machine went down: nobody knows what ran then.
+func TestAnOldListOpensNothing(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		off  time.Duration
+		want string
+	}{{"right before", seenWithin - time.Second, "--resume " + sid(1)}, {"long before", seenWithin + time.Second, ""}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			stop := w.run("--session-id", sid(1))
+			w.said(sid(1))
+			w.live(sid(1))
+			w.k.Seen(w.rows())
+			stop()
+			w.live()
+			w.down = w.now.Add(c.off)
+			w.now = w.now.Add(48 * time.Hour) // The machine was off for long, which does not count.
+			w.reboot()
+			w.eventually("nothing waits", w.step, func() bool { return len(w.k.st.Reopen) == 0 && (c.want == "" || w.log() != "") })
+			if got := w.log(); got != c.want {
+				t.Fatalf("opened %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestASessionDoesNotWaitForDays(t *testing.T) {
+	w := newWorld(t)
+	stop := w.run("--session-id", sid(1))
+	w.said(sid(1))
+	w.live(sid(1))
+	w.k.Seen(w.rows())
+	stop()
+	w.live()
+	w.reboot()
+	w.k.Seen(nil) // Core does not answer in this boot.
+	w.now = w.now.Add(waitsFor + time.Second)
+	w.reboot()
+	if len(w.k.st.Reopen) != 0 {
+		t.Fatal("read before its first use")
+	}
+	w.step()
+	if got := w.log(); got != "" || len(w.k.st.Reopen) != 0 {
+		t.Fatalf("opened %q; waits: %v", got, w.k.st.Reopen)
+	}
+}
+
+// A shutdown can end the server before its session.
+func TestASessionOutlivesItsServerOnTheList(t *testing.T) {
+	w := newWorld(t)
+	w.run("remote-control", "--name="+sid(1))
+	w.live(sid(1))
+	w.k.Seen(w.rows())
+	pid := w.rows()[0].PID
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	for _, sv := range remotecontrol.Servers("/proc") {
+		if sv.Dir == w.dir {
+			_ = syscall.Kill(sv.PID, syscall.SIGKILL)
+		}
+	}
+	w.eventually("the server is gone", nil, func() bool {
+		return !slices.ContainsFunc(remotecontrol.Servers("/proc"), func(sv remotecontrol.Server) bool { return sv.Dir == w.dir })
+	})
+	w.k.Seen(w.rows())
+	if s := w.k.st.Running[sid(1)]; s.Server != w.dir || !s.Ended.IsZero() {
+		t.Fatalf("on the list: %+v", w.k.st.Running)
+	}
+}
+
+func TestWhereTheJournalHasNoSuchBootItWentDownBeforeThisOne(t *testing.T) {
+	if at := wentDown("00000000-0000-4000-8000-000000000001"); at.IsZero() || at.After(time.Now()) {
+		t.Fatalf("went down at %v", at)
+	}
+}
+
 func TestAConversationThatClearLeftStaysClosed(t *testing.T) {
 	w := newWorld(t)
 	row := discover.Row{SessionID: sid(1), Live: true, PID: os.Getpid(), ProcStart: discover.StartOf("/proc", os.Getpid()), Cwd: w.dir, Entrypoint: "cli"}
@@ -328,6 +407,11 @@ func TestASessionKeepsTheLimitsOfItsServer(t *testing.T) {
 		{"sandbox", "", func(string) []string { return []string{"--sandbox"} }},
 		{"settings", "--resume " + sid(1) + " --remote-control --settings SETTINGS",
 			func(f string) []string { return []string{"--spawn", "same-dir", "--settings", f} }},
+		// A session in a worktree runs in another folder than its server.
+		{"settings by a relative path", "--resume " + sid(1) + " --remote-control --settings SETTINGS",
+			func(f string) []string { return []string{"--settings", "../" + filepath.Base(f)} }},
+		{"settings by a relative path after =", "--resume " + sid(1) + " --remote-control --settings=SETTINGS",
+			func(f string) []string { return []string{"--settings=../" + filepath.Base(f)} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)

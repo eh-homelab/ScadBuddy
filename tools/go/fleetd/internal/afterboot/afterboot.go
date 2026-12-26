@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,13 @@ const (
 	// endedWithin is how long a session that ended stays on the list. A shutdown ends the sessions
 	// before fleetd, or after it: systemd gives a user's services 90 s to stop.
 	endedWithin = 3 * time.Minute
+	// seenWithin is how long before the machine went down fleetd's last scan may be. After a longer time
+	// nobody knows which sessions still ran, so none opens. A slow shutdown goes on after fleetd stopped.
+	seenWithin = 15 * time.Minute
+	// seenEvery is how often the file gets a new SeenAt when nothing else in it changes.
+	seenEvery = time.Minute
+	// waitsFor is how long after the boot a session may wait to be opened, such as for core.
+	waitsFor = 24 * time.Hour
 	// atOnce is how many sessions may be on their way at a time, so a boot does not start them all.
 	atOnce = 3
 	// openWithin is how long an opened session may take to run before it is given up. Its tmux session
@@ -63,6 +71,8 @@ type session struct {
 	Start  string `json:"start,omitempty"`
 	// Ended is when a scan first missed it.
 	Ended time.Time `json:"ended,omitzero"`
+	// Waits is when the start after the reboot put it among those to open.
+	Waits time.Time `json:"waits,omitzero"`
 	// Tries, Tmux and At are Step's: how often it was opened, and the last time where and when.
 	Tries int       `json:"tries,omitempty"`
 	Tmux  string    `json:"tmux,omitempty"`
@@ -72,6 +82,8 @@ type session struct {
 // state is the file. Both maps are by session id.
 type state struct {
 	Boot string `json:"boot_id"`
+	// SeenAt is when a scan last came, give or take seenEvery.
+	SeenAt time.Time `json:"seen_at,omitzero"`
 	// Running are the sessions that run since Boot.
 	Running map[string]session `json:"running"`
 	// Reopen are the ones that ran before it and are not open again yet.
@@ -92,6 +104,8 @@ type Options struct {
 	LookPath func(string) (string, error)
 	// BootID is the kernel's boot id, "" when it does not read; a test sets it.
 	BootID func() string
+	// WentDown is when the boot of that id ended, zero when that is not known; a test sets it.
+	WentDown func(bootID string) time.Time
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }
@@ -119,10 +133,39 @@ func New(o Options) *Keeper {
 			return strings.TrimSpace(string(b))
 		}
 	}
+	if o.WentDown == nil {
+		o.WentDown = wentDown
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
 	return &Keeper{o: o}
+}
+
+// wentDown is the time of the journal's last entry of that boot. Where the journal has none, it is the
+// start of this boot, which is later: then a machine that was off for long opens nothing.
+func wentDown(bootID string) time.Time {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if b, err := exec.CommandContext(ctx, "journalctl", "--quiet", "--no-pager", "-b", strings.ReplaceAll(bootID, "-", ""), "-n", "1", "-o", "json").Output(); err == nil {
+		var entry struct {
+			At string `json:"__REALTIME_TIMESTAMP"`
+		}
+		if json.Unmarshal(b, &entry) == nil {
+			if us, err := strconv.ParseInt(entry.At, 10, 64); err == nil {
+				return time.UnixMicro(us)
+			}
+		}
+	}
+	b, _ := os.ReadFile("/proc/stat")
+	for line := range strings.Lines(string(b)) {
+		if at, ok := strings.CutPrefix(line, "btime "); ok {
+			if s, err := strconv.ParseInt(strings.TrimSpace(at), 10, 64); err == nil {
+				return time.Unix(s, 0)
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // load reads the file once, and after a reboot moves what ran to what waits to be opened.
@@ -149,8 +192,15 @@ func (k *Keeper) load() bool {
 		st.Reopen = map[string]session{}
 	}
 	if st.Running == nil || st.Boot != boot {
+		if len(st.Running) > 0 {
+			if down := k.o.WentDown(st.Boot); down.IsZero() || down.Sub(st.SeenAt) > seenWithin {
+				slog.Warn("fleetd: fleetd did not run right before the reboot, so the sessions it saw last stay closed",
+					"sessions", len(st.Running), "seen_at", st.SeenAt, "went_down", down)
+				st.Running = nil
+			}
+		}
 		for id, s := range st.Running {
-			s.Tries, s.Tmux, s.At = 0, "", time.Time{}
+			s.Waits = k.o.Now()
 			st.Reopen[id] = s
 		}
 		for id, s := range st.Reopen { // From two boots ago: its tmux session is gone too.
@@ -179,7 +229,7 @@ func (k *Keeper) save() bool {
 		slog.Error("fleetd: writing the list of running sessions failed; a reboot now may lose some", "file", k.o.StateFile, "err", err)
 		return false
 	}
-	k.saved = state{Boot: k.st.Boot, Running: maps.Clone(k.st.Running), Reopen: maps.Clone(k.st.Reopen)}
+	k.saved = state{Boot: k.st.Boot, SeenAt: k.st.SeenAt, Running: maps.Clone(k.st.Running), Reopen: maps.Clone(k.st.Reopen)}
 	return true
 }
 
@@ -191,6 +241,9 @@ func (k *Keeper) Seen(rows []discover.Row) {
 		return
 	}
 	now := k.o.Now()
+	if now.Sub(k.st.SeenAt).Abs() >= seenEvery {
+		k.st.SeenAt = now
+	}
 	live := map[string]bool{}
 	var servers []remotecontrol.Server
 	for i, r := range rows {
@@ -209,7 +262,12 @@ func (k *Keeper) Seen(rows []discover.Row) {
 				}
 			}
 			if s.Server == "" {
-				continue // Another program runs it through the Agent SDK, and may do so again.
+				// A shutdown can end the server first, and leaves its session a moment longer.
+				was := k.st.Running[r.SessionID]
+				if was.Server == "" || was.PID != r.PID || was.Start != r.ProcStart {
+					continue // Another program runs it through the Agent SDK, and may do so again.
+				}
+				s = was
 			}
 		default:
 			var ok bool
@@ -281,12 +339,14 @@ func (k *Keeper) Step(ctx context.Context, allowed *bool, folders *[]remotecontr
 			}
 		}
 		// The files its options name may be gone since, such as one in /tmp.
-		_, flagsStand := tmuxcmd.ResumeFlags(append([]string{"claude"}, s.Flags...), flagsDir(s))
+		_, flagsStand := tmuxcmd.ResumeFlags(append([]string{"claude"}, s.Flags...), s.Cwd)
 		st, statErr := os.Stat(s.Cwd)
 		switch {
 		case listed, len(discover.Running(s.ConfigDir, k.o.ProcRoot, id)) > 0, clients.Resuming[id] > 0,
 			s.Job != "" && clients.Attached[s.Job] > 0:
 			delete(k.st.Reopen, id)
+		case k.o.Now().Sub(s.Waits) > waitsFor:
+			giveUp("it waited too long after the reboot")
 		case paused:
 			giveUp("its Remote Control folder is paused")
 		case s.Unknown, !flagsStand:
@@ -342,14 +402,6 @@ func (k *Keeper) Step(ctx context.Context, allowed *bool, folders *[]remotecontr
 		}
 		slog.Info("fleetd: opened a session of before the reboot", "session", id, "tmux_session", s.Tmux)
 	}
-}
-
-// flagsDir is the folder that a relative path in the session's options is read from.
-func flagsDir(s session) string {
-	if s.Server != "" {
-		return s.Server
-	}
-	return s.Cwd
 }
 
 func (k *Keeper) there(ctx context.Context, name string) bool {

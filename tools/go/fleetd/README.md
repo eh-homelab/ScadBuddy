@@ -843,12 +843,16 @@ servers use the first `--config-dir`.
 
 **After a reboot.** (#11817, spec §5g, `internal/afterboot`.) Each scan writes the running sessions to
 `sessions-running.json` in `--state-dir`, with the kernel's boot id, their folder and the options to give them
-again. When fleetd starts under another boot id, it opens those sessions in tmux, at most three on their way at
-a time, once core says that `fleet_tmux_spawn` is on (`reopen_sessions` in the rescan read): `claude --resume
+again. When fleetd starts under another boot id, it opens those sessions in tmux, a few on their way at
+a time (`atOnce`), once core says that `fleet_tmux_spawn` is on (`reopen_sessions` in the rescan read) and sends the
+machine's `remote_folders`: `claude --resume
 <id>` with those options, `claude attach <job>` for a background session, and `--remote-control` for a session
 of a Remote Control server in a folder that is not listed. The sessions of a listed folder are left to its server.
-A session that ended within three minutes before the reboot counts as running. The journal names each session
-that was opened, and each one that was not, with why. fleetd must have run before the reboot, and must start at
+A session that ended right before the reboot (`endedWithin`) counts as running. When fleetd's last scan was long before the
+machine went down (`seenWithin`, against the last entry of that boot in the journal, or else the start of this boot),
+none opens, and one that waited for a day (`waitsFor`) does not either. The journal names each session that was opened,
+and each one that fleetd gave up on, with why. One that runs already, has no conversation, or is left to its folder's
+server is dropped without a line. fleetd must have run before the reboot, and must start at
 boot: enable the unit and lingering ("Build and install").
 
 **Live terminals.** (#11247, spec `docs/superpowers/specs/2026-12-21-fleet-live-terminal-design.md`

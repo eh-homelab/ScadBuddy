@@ -243,6 +243,8 @@ online and restart all of those sessions and the remote controls."
 - **What ran.** fleetd keeps the running sessions on disk with the kernel's boot id. When it starts under
   another boot id, those are the sessions to open. One that ended in the last three minutes counts, because a
   shutdown ends the sessions before fleetd. So one that a person ended right before the reboot opens too.
+  When fleetd did not run in the 15 minutes before the machine went down, by the journal's last entry of that boot, none opens:
+  a person may have ended them since. Where the journal does not say, the start of the new boot counts.
 - **How it opens.** In tmux, as a restart does (§5c): `claude --resume` with the options it was started with. A
   background session gets `claude attach <job>`, which starts it from its saved conversation. At most three are
   on their way at a time. Each opens idle: work that the reboot cut off goes on when a person continues it.
@@ -254,7 +256,7 @@ online and restart all of those sessions and the remote controls."
   started, or whose server was, with an option fleetd does not know (such as `--sandbox`) or a file that is
   gone: it would come back with fewer limits.
 - **The setting** is `fleet_tmux_spawn`. While it is off, the list is dropped, so that turning it on
-  later opens no old session. While core does not answer, the sessions wait.
+  later opens no old session. While core does not answer, the sessions wait, for a day at most.
 
 ## 6. Settings (all off by default; Settings → Administration)
 
