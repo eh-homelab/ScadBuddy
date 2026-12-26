@@ -3,7 +3,7 @@ package fleet
 // What a session's own transcript says of it (#11881, migration 20261226T0130Z_fleet_session_facts):
 // where it is on claude.ai, from a `bridge-session` entry, which Claude Code writes while Remote
 // Control is on, and what it cost, from a `cost-state` entry, which it writes as its process ends
-// (the entries and their fields as read in one machine's transcripts, Claude Code 2.1.358, 2026-12-25).
+// (where those entries and their fields were read: tools/go/core/README.md, "The session page's reads").
 // The last entry of each holds, so the chunks are read in order, each once: after its commit
 // (afterCommit), and by the touches read for the chunks no commit read, such as those stored before
 // the migration.

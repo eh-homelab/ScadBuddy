@@ -100,14 +100,17 @@ it('lists what the session touched, the references it named and where it ran, an
   expect(screen.getByText('$3.43')).toBeInTheDocument()
 })
 
-it('shows a cost that JavaScript writes with an exponent (#11917)', async () => {
+it.each([
+  [1e-7, '$0.00'], // JavaScript writes it with an exponent (#11917).
+  [0.000123, '$0.000123'],
+])('shows a cost of %d', async (cost, shown) => {
   server.use(
     http.get('/api/v1/fleet/sessions/:sessionId/touches', () =>
-      HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: [], more: false, refs: [], hosts: [], pending_chunks: 0, claude_session: null, cost_usd: 1e-7 }),
+      HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: [], more: false, refs: [], hosts: [], pending_chunks: 0, claude_session: null, cost_usd: cost }),
     ),
   )
   open()
-  expect(await screen.findByText('$0.00')).toBeInTheDocument()
+  expect(await screen.findByText(shown)).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Open on claude.ai' })).not.toBeInTheDocument()
 })
 
