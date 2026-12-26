@@ -95,7 +95,7 @@ fleetd version
 | `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
-| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, no Remote Control server in the listed folders, and every spawn, send, adopt, restart and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, no Remote Control server started or stopped in the listed folders (one that runs is still reported), and every spawn, send, adopt, restart, copy and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## Archive and unarchive
@@ -545,7 +545,7 @@ it. When a rescan reads the settings before the start read ends, fleetd keeps th
 answer and does not use the start read's (#9372). A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
 So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
 token's refusal, a warning once per dir and then a debug line at each repeat. A 403 `machine-bound` is the one 403 about the login (it is bound to another
-machine), and it is final. Once core answers anything else but `capture-cap`, that login is not sent again until fleetd restarts or a person asks for a rescan. A `/login` to another account or organization in the same dir is a new login, and fleetd sends it. When core answers `outcome: "kept"`
+machine), and it is final. Once core answers anything else but `capture-cap`, that login is not sent again until fleetd restarts, a person asks for a rescan, or core answered another login of the dir. A `/login` to another account or organization in the same dir is a new login, and fleetd sends it, and so is a later `/login` back. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
 adopts nothing and leaves the dir as it is until it restarts or a person asks for a rescan. Core's final refusal of the login
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
@@ -603,7 +603,9 @@ README, "A person chooses and locks a machine's login").
   copy. A dir that fails for a passing reason is tried again at each interval for
   `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`. The login may
   be at its usage limit (#11623). A dir then stays on it, also when a restart adopts it `withheld`, until a
-  session meets that limit: an unlocked machine rotates from there, and a locked one waits.
+  session meets that limit: an unlocked machine rotates from there, and a locked one waits. Once that
+  cooldown is over (an adoption is not `withheld`, or the `recovers_at` of the last one has passed), a
+  later one that a restart meets rotates the dir as any other.
 - `locked` is core's to keep: `POST /leases` gives a locked machine's rotation no login, and fleetd
   waits until core's `recovers_at`. Events, renewals and write-backs go on. When a read says the
   machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once. So it does
@@ -851,7 +853,8 @@ of a Remote Control server in a folder that is not listed. The sessions of a lis
 A session that ended right before the reboot (`endedWithin`) counts as running. When fleetd's last scan was long before the
 machine went down (`seenWithin`, against the last entry of that boot in the journal, or else the start of this boot),
 none opens, and one that waited for a day (`waitsFor`) does not either. The journal names each session that was opened,
-and each one that fleetd gave up on, with why. One that runs already, has no conversation, or is left to its folder's
+each one that fleetd gave up on, with why, and each one that ran and ended within `openWithin`, which fleetd does not
+open again: a person may have ended it. Until the journal says when the machine went down, nothing opens. One that runs already, has no conversation, or is left to its folder's
 server is dropped without a line. fleetd must have run before the reboot, and must start at
 boot: enable the unit and lingering ("Build and install").
 

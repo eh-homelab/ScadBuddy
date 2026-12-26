@@ -482,6 +482,29 @@ func TestNothingChangesWithoutAListOrWhilePausedOrOff(t *testing.T) {
 	}
 }
 
+func TestWithNoTmuxAServerThatRunsIsStillReported(t *testing.T) {
+	w := newWorld(t)
+	w.until(Connected)
+	pid := w.servers()[0].pid
+	w.k = w.keeper()
+	w.k.o.Off = true
+	w.login, w.list[0].Mode = "two|org", "worktree" // Without --no-tmux either would restart it.
+	for range 3 {
+		if got := w.step(); got != Connected {
+			t.Fatalf("a server that runs: %q", got)
+		}
+	}
+	if now := w.servers(); len(now) != 1 || now[0].pid != pid {
+		t.Fatalf("servers %+v, want %d", now, pid)
+	}
+	w.write("state/remote-control.json", "{")
+	w.k = w.keeper()
+	w.k.o.Off = true
+	if got := w.step(); got != "failed tmux-off" {
+		t.Fatalf("with a state that does not read: %q", got)
+	}
+}
+
 func TestAStateThatDoesNotReadStopsTheKeeper(t *testing.T) {
 	w := newWorld(t)
 	w.write("state/remote-control.json", "{")
