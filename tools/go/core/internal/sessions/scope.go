@@ -7,7 +7,7 @@ import (
 )
 
 // pythonDumpsLen is the length of Python's json.dumps(value) in bytes: ", " and ": "
-// between members, every character past ASCII escaped. A number counts as it was sent.
+// between members, every character but printable ASCII escaped. A number counts as it was sent.
 func pythonDumpsLen(raw json.RawMessage) (int, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -65,7 +65,7 @@ func stringLen(s string) int {
 			n += 2
 		case c < 0x20:
 			n += 6
-		case c < 0x80:
+		case c < 0x7F:
 			n++
 		case c > 0xFFFF:
 			n += 12
