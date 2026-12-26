@@ -350,7 +350,8 @@ jobs:
             labels+=("io.scadbuddy.cups.inputs=$CUPS_INPUTS")
             if [ -n "$CUPS_VERSION" ]; then tags+=("type=raw,value=$CUPS_VERSION"); fi
           else
-            tags+=('type=semver,pattern={{version}}' 'type=semver,pattern={{major}}.{{minor}}')
+            # The label itself is a tag, so no push can lack the tag the deploy looks for.
+            tags+=("type=raw,value=$version" 'type=semver,pattern={{version}}' 'type=semver,pattern={{major}}.{{minor}}')
           fi
           if [ -n "$CAMERA_INPUTS" ]; then labels+=("io.scadbuddy.camera.inputs=$CAMERA_INPUTS"); fi
           {

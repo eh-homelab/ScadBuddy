@@ -64,7 +64,7 @@ name: Deploy (reusable)
 #      exists. Each file runs its image in every container (MediaMTX, the
 #      controller, and the edge's MJPEG server), so it must have at least two
 #      image lines, all equal; each moves, and so does the comment that names
-#      the API build they came from ("the build of the API's <version>"). Their `camera` job is
+#      the API build they came from ("the build of the API's <version>"). Their `camera-*` jobs are
 #      continue-on-error, so a build that published no image for a part keeps
 #      that file's pins and warns. A part whose new image has the same
 #      `io.scadbuddy.camera.inputs` label (camera-inputs.sh: a hash of what it
@@ -658,8 +658,8 @@ jobs:
 
       # The printer camera recorders and live edge (#7997), resolved like the
       # slicer: each only when its file exists and names its image, and an
-      # image their continue-on-error `camera` job did not publish is a warning
-      # and an empty digest. The legs of that job build side by side, so they
+      # image their continue-on-error `camera-*` job did not publish is a warning
+      # and an empty digest. Those jobs build side by side, so they
       # share one wait of up to 10 minutes. Not the relay: its pin moves by hand.
       # A part whose new image has the same `io.scadbuddy.camera.inputs` label
       # as the image its file pins (camera-inputs.sh, #8191) runs what is
