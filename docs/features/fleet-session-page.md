@@ -146,7 +146,8 @@ the pages say how many files wait, not which.
 2. Core reads the transcript from its chunks in the blob store, line by line, and answers
    normalized events (`tools/go/core/internal/fleet/sessionlog.go` `ParseLine`). It replaces
    the shapes credentials have with `[redacted]` (`redact.go`). The raw `files/content` is not
-   redacted.
+   redacted. "Show passwords and keys" on the page reads events and changes with `unredacted=true`
+   ([#11815](https://github.com/eh-homelab/ScadBuddy/issues/11815)), until it is turned off or the page is left.
 3. At each transcript chunk commit, core counts the chunk's touches and references into
    `fleet_session_touches` and `fleet_session_refs`, once per blob key
    (`touches.go` `afterCommit`). A touches read first counts a few chunks that no count reached

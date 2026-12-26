@@ -2,6 +2,7 @@ import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { tiersUpTo, type Tier } from '../src/auth/principal.js'
+import { needsPersonsApproval, pinnedOutward, UNREDACTABLE } from '../src/tools/pinnedOutward.js'
 import { fleetReadTools } from '../src/tools/fleetReads.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import type { ToolContext } from '../src/tools/registry.js'
@@ -74,5 +75,32 @@ describe('the reads of a fleet session', () => {
   it('says which caller a person has to allow', async () => {
     server.use(http.get(`${FLEET}/*`, () => HttpResponse.json({ reason: 'not_granted' }, { status: 403 })))
     await expect(async () => tool('fleet_session_files').execute({ session_id: SESSION }, ctx())).rejects.toThrow(/token:42 search and read .*search-readers/)
+  })
+
+  // #11815: `unredacted` makes the call outward by its input, so a person approves it.
+  const ACTION: (typeof READS)[number] = ['fleet_action_get', { action_id: SESSION }, `/actions/${SESSION}`]
+  it.each([...READS, ACTION])('%s shows credentials only once a person approved the call', async (name, input) => {
+    const asks: URL[] = []
+    server.use(
+      http.get(`${FLEET}/*`, ({ request }) => {
+        asks.push(new URL(request.url))
+        return HttpResponse.json({ ok: 1 })
+      }),
+    )
+    const shown = { ...input, unredacted: true }
+    expect(pinnedOutward(name, shown) && needsPersonsApproval(`mcp__scadbuddy__${name}`, shown)).toBe(true)
+    expect(pinnedOutward(name, { ...input, unredacted: 'yes' })).toBe(true)
+    expect(pinnedOutward(name, input) || pinnedOutward(name, { ...input, unredacted: false })).toBe(false)
+    expect(UNREDACTABLE.has(name)).toBe(true)
+    for (const approvedByPerson of [undefined, false]) {
+      await expect(async () => tool(name).execute(shown, { ...ctx(), approvedByPerson })).rejects.toThrow(/person's own approval/)
+    }
+    expect(asks).toEqual([])
+    await tool(name).execute(shown, { ...ctx(), approvedByPerson: true })
+    expect(asks[0]!.searchParams.get('unredacted')).toBe('true')
+  })
+
+  it('names in the pin each tool that takes `unredacted`', () => {
+    expect(ALL_TOOLS.filter((t) => 'unredacted' in t.shape).map((t) => t.name).sort()).toEqual([...UNREDACTABLE].sort())
   })
 })

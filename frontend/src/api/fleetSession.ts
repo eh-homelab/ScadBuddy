@@ -5,7 +5,8 @@
  * none of them, so they are not in `schema.d.ts`: the types follow core's JSON. The readers are
  * the session's person (signed in, or a `transcripts` token) and a service they granted; another
  * person's session is a 404. Every text is the session's and its tools': render it as text, never
- * as HTML. Core redacts credential shapes from events and edits, not from a file's bytes.
+ * as HTML. Core redacts credential shapes from events and edits, unless `unredacted` asks for them as they are (#11815),
+ * and never from a file's bytes.
  */
 import type { ArchivePush } from './fleetArchive'
 import { API_BASE, request, requestRaw } from './client'
@@ -60,12 +61,13 @@ export interface EventsPage {
 }
 
 /** A page of a transcript's events after `after` (none: from the start), or the last ones before `before` (`end`: the newest). */
-export function readSessionEvents(sessionId: string, options: { after?: string; before?: string; path?: string; limit?: number } = {}, signal?: AbortSignal): Promise<EventsPage> {
+export function readSessionEvents(sessionId: string, options: { after?: string; before?: string; path?: string; limit?: number; unredacted?: boolean } = {}, signal?: AbortSignal): Promise<EventsPage> {
   const query = new URLSearchParams()
   if (options.path) query.set('path', options.path)
   if (options.after) query.set('after', options.after)
   if (options.before) query.set('before', options.before)
   if (options.limit) query.set('limit', String(options.limit))
+  if (options.unredacted) query.set('unredacted', 'true')
   const text = query.toString()
   return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/events${text ? `?${text}` : ''}`, { signal })
 }
@@ -175,8 +177,8 @@ export interface EditsPage {
   complete: boolean
 }
 
-export function readSessionEdits(sessionId: string, file: string, signal?: AbortSignal): Promise<EditsPage> {
-  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/touches/edits?file=${encodeURIComponent(file)}`, { signal })
+export function readSessionEdits(sessionId: string, file: string, unredacted: boolean, signal?: AbortSignal): Promise<EditsPage> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/touches/edits?file=${encodeURIComponent(file)}${unredacted ? '&unredacted=true' : ''}`, { signal })
 }
 
 export interface SessionFile {

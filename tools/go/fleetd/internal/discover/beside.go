@@ -16,7 +16,8 @@ package discover
 //	                as their `slug`
 //	task-lists/     tasks/<session>/ or tasks/session-<its first 8 characters>/
 //	memory/         projects/<slug>/memory/, which is the project's and not a session's: it goes with the project's
-//	                newest session, so each session keeps the memory as it was when a newer one began
+//	                session whose transcript changed last, so each session keeps the memory as it was when
+//	                another one took over
 //	images/         the pictures a person pasted: images/ in the session's dir under TmpRoot, and
 //	                image-cache/<session>/ of an older Claude Code
 //

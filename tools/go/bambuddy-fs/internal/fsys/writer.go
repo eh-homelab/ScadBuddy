@@ -96,6 +96,10 @@ func (n *file) attach(write, created bool) (*pendingHandle, syscall.Errno) {
 		if !write {
 			return nil, 0
 		}
+		if n.file.ID != 0 {
+			// Opened anew, so the library shows the file again, restored from its trash.
+			n.removed = false
+		}
 		p = &pending{node: n, base: n.file, seed: !created, dirty: created}
 		p.size.Store(n.file.Size)
 		if n.file.ID != 0 {
@@ -445,9 +449,12 @@ func (p *pending) upload(ctx context.Context) syscall.Errno {
 		return 0
 	}
 	n, t := p.node, p.node.tree
+	n.mu.Lock()
+	removed := n.removed
+	n.mu.Unlock()
 	name, parent := n.Parent()
-	if parent == nil {
-		slog.Info("not uploaded: the file was removed while open", "name", name)
+	if removed || parent == nil {
+		slog.Info("not uploaded: the file was removed while open", "name", n.current().Name)
 		p.dirty = false
 		return 0
 	}

@@ -346,4 +346,24 @@ describe('the push service worker and a spool that waits (#11632)', () => {
       ['spool-offer:o1', false],
     ])
   })
+
+  it("an unknown tray's offer closes its spool's own dry box question, and the question stays once the offer is gone", async () => {
+    // Core lists such an offer while its tray is unknown.
+    const slotOffer = { id: 'o2', kind: 'slot', spool: { id: 's88', code: 'S-88' }, box: null, tray: { id: 't1', printer_name: '3DP', slot: 'AMS-C slot 4' } }
+    const world = { offers: [slotOffer] as unknown[], trays: [{ id: 't1' }], homes: [{ id: 's88' }] }
+    const { sw } = shop(world)
+    const question = push({ request_id: 'home-return:s88', session_id: null, reason: 'home_return' })
+    const other = push({ request_id: 'run-grant:g1', session_id: null, reason: 'grant' })
+    await sw.run('push', question)
+    await sw.run('push', other)
+    expect(sw.shown.map((n) => [n.tag, n.closed])).toEqual([
+      ['home-return:s88', true],
+      ['run-grant:g1', false],
+    ])
+    world.offers = []
+    world.trays = []
+    await sw.run('push', question)
+    await sw.run('push', other)
+    expect(sw.shown.filter((n) => !n.closed).map((n) => n.tag)).toEqual(['home-return:s88', 'run-grant:g1'])
+  })
 })

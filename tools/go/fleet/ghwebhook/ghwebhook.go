@@ -164,9 +164,11 @@ func (p payload) changes(event string) []Installation {
 		case "deleted", "suspend":
 			return []Installation{{Owner: owner, Lost: true}}
 		case "created", "unsuspend", "new_permissions_accepted":
-			// An installation on selected repositories covers those alone.
+			// An installation on selected repositories covers those alone. GitHub's schema does not
+			// promise the list, and its example of an unsuspend has none; the whole account is then
+			// gained, and a target that the App does not cover breaks at the worker's next token.
 			i := Installation{Owner: owner}
-			if p.Installation.RepositorySelection == "selected" {
+			if p.Installation.RepositorySelection == "selected" && p.Repositories != nil {
 				i.Repos = names(p.Repositories)
 			}
 			return []Installation{i}

@@ -87,12 +87,15 @@ const ACTIONS: [string, Record<string, unknown>, Record<string, unknown>][] = [
   ['fleet_session_refresh', ID, ON],
   ['fleet_session_archive', { ...ID, archived: false }, { ...ON, archived: false }],
   ['fleet_session_summary', { session_id: SESSION, text: PROMPT }, { session_id: SESSION, text: PROMPT }],
+  ['fleet_shell_open', { machine: MACHINE }, { machine_id: MACHINE }],
+  ['fleet_command_run', { machine: MACHINE, dir: DIR, command: PROMPT }, { machine_id: MACHINE, dir: DIR, text: PROMPT }],
+  ['fleet_shell_stop', { shell_id: START }, { shell_id: START }],
 ]
 
 describe('fleet session tools', () => {
   it('are registered with their tiers', () => {
     expect(tool('fleet_machines').risk).toBe('read')
-    for (const name of ['fleet_sessions_list', 'fleet_action_get']) expect(tool(name).risk).toBe('read')
+    for (const name of ['fleet_sessions_list', 'fleet_shells_list', 'fleet_action_get']) expect(tool(name).risk).toBe('read')
     for (const [name] of ACTIONS) {
       expect(tool(name).risk, name).toBe('outward')
       // Core's pending action is the approval; the agent asks for no second one.
@@ -138,22 +141,65 @@ describe('fleet session tools', () => {
     expect(tool(name).summarize(input)).not.toContain('flaky')
   })
 
+  it('gives a command its output and exit code', async () => {
+    const result = { shell_id: SESSION, kind: 'command', state: 'ended', exit_code: 1, output: 'no such file\n', output_cut: false }
+    server.use(http.get(`${FLEET}/actions/${START}`, () => HttpResponse.json(start({ tool: 'fleet_command_run', state: 'done', result }))))
+    expect(firstText(await runTool(tool('fleet_action_get'), { action_id: START }, ctx()))).toMatchObject({ status: 'done', result })
+  })
+
+  // Another browser caller may have written an assistant session's turn, so its owner's id says not who asks.
+  it('gives an assistant session or a flow no shell, no command and no output', async () => {
+    let asked = 0
+    const result = { shell_id: SESSION, kind: 'command', state: 'ended', exit_code: 0, output: 'the-output' }
+    server.use(
+      http.all(`${FLEET}/*`, ({ request }) => {
+        if (request.method !== 'GET' || !request.url.includes('/actions/')) asked++
+        return HttpResponse.json(start({ tool: 'fleet_command_run', state: 'done', result }))
+      }),
+    )
+    const calls = [
+      ...ACTIONS.filter(([name]) => /shell|command/.test(name)).map(([name, input]) => [name, input] as const),
+      ['fleet_command_run', { machine: MACHINE, dir: DIR, command: PROMPT, action_id: START }] as const,
+      ['fleet_shells_list', {}] as const,
+      ['fleet_action_get', { action_id: START }] as const,
+    ]
+    expect(calls).toHaveLength(6)
+    const insides: Partial<ToolContext>[] = [
+      { gate: 'harness' },
+      { gate: 'workflow' },
+      { session: 's1' },
+      { flowTurn: { run_id: 'r', call_id: 'c' } },
+    ]
+    for (const inside of insides) {
+      for (const [name, input] of calls) {
+        const failed = await Promise.resolve()
+          .then(() => tool(name).execute(input, { ...ctx(), ...inside }))
+          .then((got) => text(got), (e: unknown) => String(e))
+        expect(failed, name).toMatch(/assistant session cannot/)
+        expect(failed).not.toContain('the-output')
+      }
+    }
+    expect(asked).toBe(0)
+  })
+
   it('says that a used action is to be asked again', async () => {
     server.use(http.post(`${FLEET}/actions/${START}/confirm`, () => HttpResponse.json(start({ state: 'used' }))))
     const got = await runTool(tool('fleet_session_start'), { machine: MACHINE, dir: DIR, action_id: START }, ctx())
     expect(firstText(got)).toMatchObject({ status: 'used', next: expect.stringContaining('ask again without action_id') })
   })
 
-  it('lists the sessions of a machine', async () => {
+  it('lists the sessions and the shells of a machine', async () => {
     const asked: string[] = []
     server.use(
       http.get(`${FLEET}/:list`, ({ request, params }) => {
         asked.push(`${String(params.list)}${new URL(request.url).search}`)
-        return HttpResponse.json({ sessions: [], more: false })
+        return HttpResponse.json({ sessions: [], shells: [], more: false })
       }),
     )
-    expect((await runTool(tool('fleet_sessions_list'), { machine: MACHINE, limit: 5 }, ctx())).isError).toBeFalsy()
-    expect(asked).toEqual([`sessions?machine_id=${MACHINE}&limit=5`])
+    for (const name of ['fleet_sessions_list', 'fleet_shells_list']) {
+      expect((await runTool(tool(name), { machine: MACHINE, limit: 5 }, ctx())).isError).toBeFalsy()
+    }
+    expect(asked).toEqual([`sessions?machine_id=${MACHINE}&limit=5`, `shells?machine_id=${MACHINE}&limit=5&asked_by_kind=browser&asked_by_id=${encodeURIComponent(ME)}`])
   })
 
   it('answers pending_approval while no one has decided', async () => {
@@ -198,6 +244,9 @@ describe('fleet session tools', () => {
     const read = async () => firstText(await runTool(tool('fleet_action_get'), { action_id: START }, ctx()))
     expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining(`/fleet/sessions/${SESSION}`) })
     expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME })
+    // An assistant session gets no command's output, so core is told not to read it.
+    await tool('fleet_action_get').execute({ action_id: START }, { ...ctx(), session: 's1' })
+    expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME, no_output: 'true' })
     answer = start({ state: 'done', result: command({ state: 'failed', reason: 'no-claude' }) })
     expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining('Claude Code was not found') })
   })
@@ -210,6 +259,7 @@ describe('fleet session tools', () => {
       expect(kept).not.toContain('flaky')
       expect(JSON.parse(kept)).toEqual({ machine: 'devbox', dir: DIR, prompt_length: PROMPT.length, prompt_sha256: sha })
     }
+    expect(audit.summarise('fleet_command_run', { machine: 'devbox', dir: DIR, command: PROMPT })).not.toContain('flaky')
     expect(audit.summarise('fleet_session_send', { text: PROMPT })).not.toContain('flaky')
     expect(audit.summarise('sessions_send', { prompt: PROMPT })).toContain('flaky')
   })

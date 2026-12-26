@@ -35,6 +35,7 @@ import { SelectAll, type Picks } from '../components/fleet/SelectRow'
 import { ROW_ACTIONS } from '../components/fleet/rowActions'
 import { FILTER_LABEL, LIST_FILTERS, listOrder, matching, matchingEnded, pickedState, sessionState, stateCounts, type ListFilter } from '../components/fleet/sessionList'
 import { MachineLoginControl, MachineLoginStatus } from '../components/fleet/MachineLoginControl'
+import { RemoteFoldersControl, RemoteFoldersStatus } from '../components/fleet/RemoteFoldersControl'
 import { RescanControl } from '../components/fleet/RescanControl'
 import { FleetChat } from '../components/fleet/chat/FleetChat'
 import { EndedRow } from '../components/fleet/EndedRow'
@@ -43,6 +44,7 @@ import { ENDED_MAX, type ArchiveMark, type ArchivePush } from '../api/fleetArchi
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import { readFleetUploads, type SessionUploads } from '../api/fleetUploads'
 import type { MachineLogin, MachineLogins } from '../api/fleetMachineLogins'
+import type { RemoteFolder } from '../api/fleetRemoteFolders'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
 import { ShellControl } from '../components/fleet/shell/ShellControl'
 import { ShellList } from '../components/fleet/shell/ShellList'
@@ -50,6 +52,7 @@ import { NewSessionControl, RemoteControlChips } from '../components/fleet/TmuxC
 import { useEndedSessions, type AskedPush } from '../components/fleet/useEndedSessions'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { useMachineLogins } from '../components/fleet/useMachineLogins'
+import { useRemoteFolders } from '../components/fleet/useRemoteFolders'
 import { PageLoading } from '../components/PageState'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Spinner } from '../components/ui/spinner'
@@ -84,7 +87,8 @@ const SEARCH_MS = 250
  * never from core's tables. It reads again on "Reload list" and every `FLEET_POLL_MS` while the
  * tab is shown. Each machine has "Check logins" (`RescanControl`, #9297), core's request that the
  * machine's fleetd look at its logins again, "Login" (`MachineLoginControl`, #11537, #11538), which
- * chooses the login it uses and locks it to that one or to a set (#11548), with the tmux settings on (#9413) "New session", and
+ * chooses the login it uses and locks it to that one or to a set (#11548), with the tmux settings on (#9413) "New session" and
+ * "Remote Control" (`RemoteFoldersControl`, #11805), the folders where fleetd keeps a Remote Control server, and
  * with shells on (#11495) "Shell", also on a machine with no session. `ShellList` lists the shells.
  *
  * The sessions (`SessionRow`) show what each is doing and where, what waits on the person first
@@ -199,6 +203,9 @@ export function FleetPage() {
                     onCommand={fleet.addCommand}
                     logins={fleet.logins}
                     onLogin={fleet.setMachineLogin}
+                    folders={fleet.folders}
+                    onFolder={fleet.folderSaved}
+                    onFolderRemoved={fleet.folderRemoved}
                     uploads={fleet.uploads}
                   />
                 )}
@@ -299,6 +306,9 @@ function SessionsArea({
   onCommand,
   logins,
   onLogin,
+  folders,
+  onFolder,
+  onFolderRemoved,
   uploads,
 }: {
   page: SessionsPage
@@ -314,6 +324,10 @@ function SessionsArea({
   onCommand: (command: TmuxCommand) => void
   logins: MachineLogins | undefined
   onLogin: (machine: MachineLogin) => void
+  /** Undefined until core answered, and for a core that does not serve them. */
+  folders: readonly RemoteFolder[] | undefined
+  onFolder: (folder: RemoteFolder) => void
+  onFolderRemoved: (id: string) => void
   uploads: UploadsBySession
 }) {
   // In the address, so the filters stay when the person comes back from a session's page.
@@ -353,11 +367,12 @@ function SessionsArea({
   const dirsOf = new Map(tmux?.spawn ? tmux.machines.map((machine) => [machine.machine_id, machine.dirs]) : [])
   const shellOn = (machineId: string) => tmux?.shell === true && tmux.commandable.includes(machineId)
   const loginOf = new Map(logins?.machines.map((machine) => [machine.machine_id, machine]) ?? [])
-  // The machines that the sessions do not name, and a shell opens on, or that a person locked or chose a login for.
+  const foldersOn = (machineId: string) => folders?.filter((folder) => folder.machine_id === machineId) ?? []
+  // The machines that the sessions do not name, and a shell opens on, that have a Remote Control folder, or that a person locked or chose a login for.
   const idle =
     tmux?.machines.filter((machine) => {
       const login = loginOf.get(machine.machine_id)
-      return machine.hostname && (shellOn(machine.machine_id) || login?.locked || login?.choice?.pending) && !machines.some((known) => known.id === machine.machine_id)
+      return machine.hostname && (shellOn(machine.machine_id) || login?.locked || login?.choice?.pending || foldersOn(machine.machine_id).length > 0) && !machines.some((known) => known.id === machine.machine_id)
     }) ?? []
   const spawnOn = (machineId: string) => tmux?.commands.find((command) => command.kind === 'spawn' && command.machine_id === machineId)
   // Core names the session a start opens, and the fleet lists it once the machine reported it.
@@ -379,6 +394,24 @@ function SessionsArea({
   const loginControl = (machineId: string) => {
     const login = loginOf.get(machineId)
     return login && logins && <MachineLoginControl machine={login} logins={logins} onChanged={onLogin} />
+  }
+  const foldersControl = (machineId: string, hostname: string) => {
+    const listed = foldersOn(machineId)
+    const dirs = dirsOf.get(machineId) ?? []
+    return (
+      folders &&
+      tmux &&
+      (listed.length > 0 || dirs.length > 0) && (
+        <RemoteFoldersControl
+          machine={{ id: machineId, hostname, dirs }}
+          folders={listed}
+          spawn={tmux.spawn}
+          allowed={tmux.commandable.includes(machineId)}
+          onSaved={onFolder}
+          onRemoved={onFolderRemoved}
+        />
+      )
+    )
   }
 
   const endedRead = searched === words ? ended.page : undefined
@@ -452,6 +485,7 @@ function SessionsArea({
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <MachineFacts machine={machine} />
                   {loginStatus(machine.id)}
+                  <RemoteFoldersStatus folders={foldersOn(machine.id)} />
                 </div>
                 <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto lg:shrink-0')}>
                   {machine.live > 0 && (
@@ -463,6 +497,7 @@ function SessionsArea({
                     />
                   )}
                   {loginControl(machine.id)}
+                  {foldersControl(machine.id, machine.hostname)}
                   <RescanControl hostname={machine.hostname} machineId={machine.id} rescan={rescans.get(machine.id)} onRescan={onRescan} />
                   {(dirsOf.get(machine.id)?.length ?? 0) > 0 && (
                     <NewSessionControl
@@ -487,9 +522,11 @@ function SessionsArea({
                     {machine.last_seen && <span title={formatFullTime(Date.parse(machine.last_seen))}>Seen {timeAgo(machine.last_seen)}</span>}
                   </div>
                   {loginStatus(machine.machine_id)}
+                  <RemoteFoldersStatus folders={foldersOn(machine.machine_id)} />
                 </div>
                 <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto lg:shrink-0')}>
                   {loginControl(machine.machine_id)}
+                  {foldersControl(machine.machine_id, machine.hostname!)}
                   {shellOn(machine.machine_id) && <ShellControl hostname={machine.hostname!} machineId={machine.machine_id} dirs={machine.dirs} />}
                 </div>
               </li>
@@ -877,14 +914,15 @@ function useFleet() {
     }
   }, [])
   const { logins, load: loadLogins, setMachine: setMachineLogin } = useMachineLogins()
+  const { folders, load: loadFolders, saved: folderSaved, removed: folderRemoved } = useRemoteFolders()
 
   const setRescan = useCallback((rescan: FleetRescan) => setRescans((shown) => new Map(shown).set(rescan.machine_id, rescan)), [])
 
   const refresh = useCallback(async () => {
-    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans(), loadTmux(), loadLogins(), loadUploads()])
+    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans(), loadTmux(), loadLogins(), loadFolders(), loadUploads()])
     // The read time names a read that gave the page its data, never one that failed.
     if (outcomes.includes('read')) setReadAt(Date.now())
-  }, [loadSessions, loadRotations, loadRescans, loadTmux, loadLogins, loadUploads])
+  }, [loadSessions, loadRotations, loadRescans, loadTmux, loadLogins, loadFolders, loadUploads])
 
   useEffect(() => {
     void refresh()
@@ -945,6 +983,9 @@ function useFleet() {
     addCommand,
     logins,
     setMachineLogin,
+    folders,
+    folderSaved,
+    folderRemoved,
     uploads,
     refreshNow,
     moreSessions,
