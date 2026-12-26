@@ -301,19 +301,13 @@ document's claim and the code. These specs and docs were not changed in this PR.
 **README, `CLAUDE.md` and the Dockerfile**
 
 - `Dockerfile:3`, `:15-16` "ONE image", the agent the one exception; root `CLAUDE.md`
-  "all three images" / `build-image.yml` publishes more
-  (`.github/workflows/build-image.yml:54`, `:217`, `:329`, `:433`, `:544`, `:657`; after
-  `67d7ff6`, also the `playwright-mcp` job, #7027, at `build-image.yml:542`).
+  "all three images" / `build-image.yml` publishes twelve
+  (one entry each in its `publish` matrix).
 - `README.md:2693-2698` four manifests pinned / every `MANIFEST*` file and `*_IMAGE`
   image in `deploy.reusable.yml`'s `env` (`.github/workflows/deploy.reusable.yml:116-158`;
   `playwright-mcp.yaml` and `scadbuddy-playwright-mcp` since #7546); the README never
   names the `scadbuddy-sandbox` image.
-- `.github/workflows/build-image.yml:215-216` "drop `continue-on-error` once pinned" / the
-  agent pin is required (`.github/workflows/deploy.reusable.yml:925`) but the job keeps it
-  (`.github/workflows/build-image.yml:221`).
 - `README.md:2781-2784` one dashboard / seven (`deploy/grafana/kustomization.yaml:33-89`).
-- `.github/workflows/build-image.yml:317-320` agent-durable as a third container in the
-  pod / its own Deployment (`Dockerfile:373`).
 
 **Printer camera recording spec** (`docs/superpowers/specs/2026-11-23-printer-camera-recording-design.md`)
 

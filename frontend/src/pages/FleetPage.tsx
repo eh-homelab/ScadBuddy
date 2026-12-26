@@ -398,6 +398,11 @@ function SessionsArea({
     filter('state', next)
     setSaid('')
   }
+  // What an archive said is about the list it was in, so another machine's list opens without it (#11416).
+  const showMachine = (next: string | null) => {
+    filter('machine', next)
+    setSaid('')
+  }
   const marked = (mark: ArchiveMark) => {
     setSaid(`Session ${mark.session_id.slice(0, 8)} is ${mark.archived ? 'archived' : 'no longer archived'}.`)
     ended.reload([mark])
@@ -508,7 +513,7 @@ function SessionsArea({
           onFilter={show}
           machines={machines}
           machineId={chosen}
-          onMachine={(next) => filter('machine', next)}
+          onMachine={showMachine}
         />
         {tmux && !tmux.send && (
           <p className="text-xs text-muted-foreground">No session shows its terminal here: typing into sessions is off (Settings, Administration: fleet_tmux_send).</p>
@@ -525,6 +530,9 @@ function SessionsArea({
               </Button>
             )}
           </p>
+        )}
+        {asked === 'ended' && !endedRefused && (
+          <p className="text-xs text-muted-foreground">A session is archived by itself a day after it ends. One you unarchive stays here until it runs again.</p>
         )}
         {ended.error && endedServed && !endedRefused && (
           <p role="alert" className="text-warn">

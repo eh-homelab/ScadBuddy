@@ -246,7 +246,9 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   to read and fix that (#8064).
 - The `agent` jobs in `ci.yml` and `build-image.yml` use the buildx `type=gha` cache
   with `scope=agent`, so they do not overwrite the backend image's cache index.
-- Every `docker/setup-buildx-action` step sets `driver-opts:
+- `build-image.yml` builds every image in one matrix job, through `WonderForgeLabs/ci-kit/image`:
+  an image is one entry under `include`, and "the `slicer` job" is the job of that entry.
+- Every `docker/setup-buildx-action` step, and the `buildx` part of every `ci-kit/image` step, sets `driver-opts:
   image=mirror.gcr.io/moby/buildkit:buildx-stable-1` (#3370): Docker Hub refuses some
   anonymous pulls from hosted runners, which failed jobs before any test ran. A new
   buildx step needs it too. The tag floats with buildx's own default; nothing would

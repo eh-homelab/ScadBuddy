@@ -2,7 +2,7 @@ package fleet
 
 // A session's files (#8612, spec 2026-11-26-fleet-session-registry-and-rotator-design §6.4):
 // fleetd uploads each session's whole transcript, its subagents' transcripts and the files
-// beside them (pasted uploads, pastes, scratchpad and task outputs) to the blob store, in plain
+// beside them (pasted uploads, pastes, scratchpad, task and tool outputs, plans and more) to the blob store, in plain
 // text, at readable keys, so a consumer reads the bucket as it is:
 //
 //	fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl
@@ -69,8 +69,9 @@ const (
 var (
 	// transcriptPath is a transcript of a session: its own, or a subagent's.
 	transcriptPath = regexp.MustCompile(`^(transcript|subagents/agent-[A-Za-z0-9_-]{1,200})\.jsonl$`)
-	// filePath is a whole file of a session, under one of the four places fleetd reads.
-	filePath = regexp.MustCompile(`^(uploads|paste-cache|scratchpad|tasks)(/[A-Za-z0-9._@+=,-][A-Za-z0-9._@+=, -]{0,254})+$`)
+	// filePath is a whole file of a session, under one of the places fleetd reads (#11879): what
+	// each holds is in core's README, "A session's files".
+	filePath = regexp.MustCompile(`^(uploads|paste-cache|scratchpad|tasks|tool-results|images|plans|task-lists|mcp-tasks|set-aside|memory|remote-control)(/[A-Za-z0-9._@+=,-][A-Za-z0-9._@+=, -]{0,254})+$`)
 	// sha256Pattern is a SHA-256 in lower-case hex.
 	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// mediaPattern is a media type with no parameters.
@@ -385,8 +386,8 @@ func targetOf(r *http.Request, p crud.Params, b *crud.Body) (target, error) {
 	path := b.Text("path", 1, 1024)
 	kind := kindOf(path)
 	if path != "" && kind == "" {
-		b.Fail([]string{"path"}, "a path is transcript.jsonl, subagents/agent-<id>.jsonl, or a file under "+
-			"uploads/, paste-cache/, scratchpad/ or tasks/ with plain names")
+		b.Fail([]string{"path"}, "a path is transcript.jsonl, subagents/agent-<id>.jsonl, or a file with plain names under "+
+			"uploads/, paste-cache/, scratchpad/, tasks/, tool-results/, images/, plans/, task-lists/, mcp-tasks/, set-aside/, memory/ or remote-control/")
 	}
 	return target{own: own, machineID: machineID, session: session, path: path, kind: kind}, nil
 }
@@ -1528,6 +1529,19 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 			if asks {
 				if _, err := tx.Exec(ctx, `UPDATE fleet_session_hosts SET archive_asked_at = NULL, archive_asked_by = NULL
 					WHERE session_id = $1 AND machine_id = $2`, session, machineID); err != nil {
+					return err
+				}
+			}
+		}
+		if !archived {
+			// Taken out of the archive by hand, it stays out until it runs again (auto_archive.go).
+			keeps, err := keepsUnarchived(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if keeps {
+				if _, err := tx.Exec(ctx, `UPDATE fleet_session_hosts SET unarchived_at = now()
+					WHERE session_id = $1 AND machine_id = $2 AND NOT live`, session, machineID); err != nil {
 					return err
 				}
 			}
