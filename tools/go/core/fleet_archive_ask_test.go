@@ -93,6 +93,12 @@ func TestAnAskToArchiveOutlivesAMachineThatWasAway(t *testing.T) {
 	}
 	expect(t, a.host()["archived_at"] != nil, true)
 	expect(t, len(a.pushAsks("")), 0)
+	// The machine sends it as ended: its files are asked for, once.
+	a.send(endedBody)
+	push := a.pushAsks("")
+	expect(t, len(push), 1)
+	a.send(endedBody)
+	expect(t, a.pushAsks(""), push)
 	// The same process again: the machine was only away.
 	a.send(sessionBody())
 	expect(t, []any{a.host()["archived_at"], a.asked()}, []any{nil, since})

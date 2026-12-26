@@ -36,7 +36,7 @@ function storefrontImports(files, ownPages, ownApi) {
 }
 
 export default tseslint.config(
-  { ignores: ['dist', 'coverage', 'playwright-report', 'test-results', 'public'] },
+  { ignores: ['dist', 'coverage', 'playwright-report', 'test-results', 'public', 'src/gooey/generated'] },
   js.configs.recommended,
   tseslint.configs.recommended,
   {

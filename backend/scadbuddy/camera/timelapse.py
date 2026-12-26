@@ -57,8 +57,10 @@ STILL_KEPT: Final = 8
 SPREAD_KEPT: Final = 16
 #: The most layer changes the park's look is found from, spread over the print.
 LOOK_LAYERS: Final = 60
-#: The seconds before each new try of a read that failed (#11656).
-READ_RETRY_S: tuple[float, ...] = (1, 5, 15)
+#: The seconds before each new try of a read that failed (#11656). Reads that each stall for
+#: `READ_LIMIT_S` go on for about 10 minutes: a make that fails starts again from its first
+#: segment, and the bucket or the node can stall for minutes (#11757).
+READ_RETRY_S: tuple[float, ...] = (1, 5, *(15,) * 12)
 #: The longest one ffmpeg read of the bucket may take: ffmpeg has no limit of its own, and a
 #: connection that stalled held the make until its heartbeat timeout. With the longest wait of
 #: `READ_RETRY_S` and the SDK's throttle of the heartbeats (60 s) it stays below core's
@@ -353,7 +355,7 @@ async def read_bucket(argv: Callable[[], list[str]], what: str, beat: Callable[[
         try:
             return await run_ffmpeg(argv(), what)
         except ExportFailedError as failure:
-            logger.info("%s; trying again in %s s", failure, wait)
+            logger.warning("%s; trying again in %s s", failure, wait)
             beat()
             await asyncio.sleep(wait)
     return await run_ffmpeg(argv(), what)

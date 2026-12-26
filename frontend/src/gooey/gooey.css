@@ -1,0 +1,43 @@
+/*
+ * Gooey's look in ScadBuddy's colours (#11784). The library's own sheet goes in a layer:
+ * it also sets `color-scheme` on `:root`, where index.css has the say.
+ */
+@import '@wonderforgelabs/gooey-react/gooey.css' layer(gooey);
+
+.gooey {
+  --gooey-paper: var(--background);
+  --gooey-surface: var(--card);
+  --gooey-ink: var(--foreground);
+  --gooey-line: var(--border);
+  --gooey-track: var(--muted);
+  --gooey-accent: var(--primary);
+  --gooey-on-accent: var(--primary-foreground);
+  --gooey-muted: var(--muted-foreground);
+  --gooey-success: var(--sb-ok);
+  --gooey-fault: var(--sb-warn);
+  --gooey-font: inherit;
+  font-size: 0.875rem;
+}
+
+/* Tailwind's reset makes every svg a block. */
+.gooey-mark > svg {
+  display: inline;
+}
+
+/* A list whose rows are cards needs no lines between them. */
+.gooey-list:has(> .gooey-item > .gooey-group) {
+  display: grid;
+  gap: 0.75rem;
+}
+.gooey-item:has(> .gooey-group) {
+  border: 0;
+  padding: 0;
+}
+.gooey-item > .gooey-group .gooey-grid {
+  align-items: center;
+}
+.gooey-item > .gooey-group > legend {
+  color: var(--gooey-ink);
+  font-size: inherit;
+  letter-spacing: normal;
+}

@@ -57,7 +57,11 @@ expect "false false false true false false false false" tools/go/core/internal/i
 expect "false false false true false false false false" tools/go/core/internal/inventory/money/money.go
 expect "false false false true false false false false" tools/go/core/internal/inventory/activities/activities.go
 expect "false false false true false false false false" tools/go/core/internal/bus/in.go
-expect "false false false true false false false false" go.work
+# The web page that the Gooey program is built into (#11784).
+expect "false false false true false true false false" go.work
+expect "false false false true false true false false" tools/go/gooeypages/printers/printers.gooey
+expect "false false false true false true false false" vendor/github.com/WonderForgeLabs/gooey/serve/session.go
+expect "false false false true false false false false" vendor/github.com/rivo/uniseg/grapheme.go
 expect "false false false true false false false false" vendor/modules.txt
 expect "false false false true false false false false" .github/scripts/bambuddy-fs-live.sh
 expect "true true true true false false true false" Dockerfile

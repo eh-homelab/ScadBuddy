@@ -76,9 +76,13 @@ def _is_api(path: str) -> bool:
 #: `/beacon.min.js/v<hash>` (measured on prod's console, 2026-11-28), and a path without the
 #: slash matches only itself. With automatic setup the beacon reports to this origin's
 #: `/cdn-cgi/rum`, which `connect-src 'self'` already allows.
+#: `'wasm-unsafe-eval'` (#11784) lets the page compile WebAssembly, for the Gooey pages
+#: (`frontend/src/gooey`), and allows no JavaScript `eval` (CSP Level 3,
+#: https://www.w3.org/TR/CSP3/#grammardef-wasm-unsafe-eval). It opens no new way for a
+#: template UI, which already runs script of its own here.
 PAGE_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'sha256-Rj6+2fB2Z4lK/lRKWJfaWIDmhqY3Ffti9UBR4X6oq2U='"
+    "script-src 'self' 'wasm-unsafe-eval' 'sha256-Rj6+2fB2Z4lK/lRKWJfaWIDmhqY3Ffti9UBR4X6oq2U='"
     " https://cdn.plaid.com/link/v2/stable/link-initialize.js"
     " https://static.cloudflareinsights.com/beacon.min.js/; "
     "connect-src 'self' https://production.plaid.com/ https://sandbox.plaid.com/; "

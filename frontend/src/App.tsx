@@ -50,6 +50,7 @@ const LibraryPage = lazyRetry(async () => ({ default: (await import('./pages/Lib
 const OrderPage = lazyRetry(async () => ({ default: (await import('./pages/OrderPage')).OrderPage }))
 const OrdersPage = lazyRetry(async () => ({ default: (await import('./pages/OrdersPage')).OrdersPage }))
 const ProfitPage = lazyRetry(async () => ({ default: (await import('./pages/ProfitPage')).ProfitPage }))
+const PrinterStatusPage = lazyRetry(async () => ({ default: (await import('./pages/PrinterStatusPage')).PrinterStatusPage }))
 const PrintersPage = lazyRetry(async () => ({ default: (await import('./pages/PrintersPage')).PrintersPage }))
 const PrintDetailPage = lazyRetry(async () => ({ default: (await import('./pages/PrintDetailPage')).PrintDetailPage }))
 const RecordingsPage = lazyRetry(async () => ({ default: (await import('./pages/RecordingsPage')).RecordingsPage }))
@@ -138,6 +139,8 @@ export function App() {
         {/* #9561 — an old `/prints…` address opens the same History page, with its path, query and hash. */}
         <Route path="prints/*" element={<MovedPrints />} />
         <Route path="printers" element={<PrintersPage />} />
+        {/* #11784: a registry id is a UUID, so no printer's page is at this address. */}
+        <Route path="printers/status" element={<PrinterStatusPage />} />
         <Route path="printers/:printerId" element={<PrintersPage />} />
         <Route path="recordings" element={<RecordingsPage />} />
         <Route path="recordings/:recordingId" element={<RecordingPage />} />

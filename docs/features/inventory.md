@@ -210,6 +210,7 @@ kg are worked out exactly and rounded once, to four places, half to even (`costi
 that the Bambuddy sync pushes as a supplier link's `quoted_price_per_kg`. When Go does not
 answer, the spool page lists its suppliers with no prices and `prices_unknown` set, and the
 sync pushes the spool's other fields but no supplier list.
+A view that shows no prices reads the spool with `prices=false`, which does not ask Go (#11793).
 
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`

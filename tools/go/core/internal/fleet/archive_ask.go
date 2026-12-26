@@ -40,3 +40,17 @@ func notMigrated() error {
 // sameRun is the SQL that a live send of row h, with the process ($3, $4), goes on with the run that a
 // person asked about: the row was not archived since, or it is the same process again.
 const sameRun = `(h.archived_at IS NULL OR (h.pid, h.proc_start) IS NOT DISTINCT FROM ($3, $4))`
+
+// askMissedPush asks for the unsent files of a session that the sweep archived for an ask while its
+// machine was away (stale.go), once that machine sends the session as ended.
+func askMissedPush(ctx context.Context, tx pgx.Tx, session, machineID string) error {
+	ready, err := pushTableReady(ctx, tx)
+	if err != nil || !ready {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO fleet_archive_pushes (session_id, machine_id)
+		SELECT session_id, machine_id FROM fleet_session_hosts
+		WHERE session_id = $1 AND machine_id = $2 AND archived_at IS NOT NULL AND archive_asked_at IS NOT NULL
+		ON CONFLICT (session_id, machine_id) DO NOTHING`, session, machineID)
+	return err
+}
