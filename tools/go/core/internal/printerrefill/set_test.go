@@ -295,6 +295,30 @@ func (doneRun) Get(_ context.Context, out any) error {
 	return json.Unmarshal([]byte(`{"replies":[{"confirmed":true,"reply":{"result":"success"},"received_at":"2026-12-22T10:00:00Z"}]}`), out)
 }
 
+// failedRun is a run that ended with err, as the SDK's handle gives it.
+type failedRun struct {
+	client.WorkflowRun
+	err error
+}
+
+func (r failedRun) Get(context.Context, any) error { return r.err }
+
+// The route answers the problem of a run that failed: TemporalLanCommands.Run gives the
+// WorkflowExecutionError of handle.Get to Answer (#11412).
+func TestAFailedTemporalRunIsTheRoutesProblem(t *testing.T) {
+	p := seedLinked(t)
+	failure := lanCommandError(t, 0, failing(temporal.NewNonRetryableApplicationError("the printer said no", refusedType, nil)), false)
+	var ended *temporal.WorkflowExecutionError
+	if !errors.As(failure, &ended) {
+		t.Fatalf("%T %v", failure, failure)
+	}
+	lan := TemporalLanCommands{Client: &startClient{run: failedRun{err: failure}}, Queue: "bambuddy"}
+	code, body := put(t, p, lan, linkedID, "k", `{"enabled": true}`)
+	if code != 409 || body["code"] != "printer_refused" || body["detail"] != "the printer said no" {
+		t.Fatalf("%d %v", code, body)
+	}
+}
+
 // The start is start_lan_commands': the LanCommand workflow on the bambuddy queue, one run per
 // id, bounded by run_timeout; an open run past the wait is nil.
 func TestTheTemporalStartIsPythons(t *testing.T) {

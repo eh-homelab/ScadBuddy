@@ -594,8 +594,8 @@ which decodes the printer's stored LAN report as Bambu Studio does. When that re
 auto-refill (the read's `supported`), the card's On/Off is a switch: it asks first, then sends
 Bambu Studio's `print_option` command over the LAN link through core's
 `PUT /api/v1/printers/{id}/refill` (`tools/go/core/README.md` "The switch"), says a refusal's
-text, and reads the report again a few seconds later, since the printer does not confirm the
-command. Only the user may press it. The assistant reads the groups with `printer_refill_get`
+text, or whether the printer confirmed the command, and reads the report again a few seconds
+later, since Bambu Studio waits for no reply to the command. Only the user may press it. The assistant reads the groups with `printer_refill_get`
 and sends the switch with `printer_refill_set`, approved first. Measured on prod on 2026-12-22 with
 read-only SQL on `printer_reports.report`: the H2C 3DP-31B-598 reports `filam_bak` `[12288]` on
 each extruder: AMS 3's slot ids 0 and 1, which hold the same PLA, with auto-refill on; the H3C 3DP-32X-898
