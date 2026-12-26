@@ -44,6 +44,7 @@ import {
   type SpoolPatch,
   type SpoolTypeCreate,
 } from '../../../api/filament'
+import { listShopping } from '../../../api/purchasing'
 import { mockSettings, resetMockState, setMockSettings } from '../../handlers'
 import { seedHomeReturn } from './index'
 import { B, H2C, IT, L, LK, M, SENSOR, spoolId, T, TAG } from './seed'
@@ -274,6 +275,30 @@ describe('the filament mocks', () => {
     expect(await refusal(archiveSpool(spoolId(2), { archived: false, reason: 'finished' }))).toMatchObject({ status: 422 })
     expect(await refusal(archiveSpool(spoolId(2), { archived: true, reason: 'damaged', final_reading_g: 100 }))).toMatchObject({ status: 422, code: 'reading_below_empty' })
     expect((await getSpool(spoolId(2))).archived_at).toBeNull()
+  })
+
+  it('undoes an archive with the shopping item it added, which a spool weighed empty keeps (#11692)', async () => {
+    const added = async () => (await listShopping()).filter((item) => item.empty_spool_id === spoolId(1))
+    expect(await added()).toEqual([])
+    await archiveSpool(spoolId(1), { archived: true, reason: 'finished' })
+    expect(await added()).toMatchObject([{ type_id: T.JADE, text: 'PLA', colour_name: 'Jade White', status: 'pending', note: expect.stringMatching(/^Spool #1 was archived on /) }])
+    expect((await archiveSpool(spoolId(1), { archived: false, undo: true })).grams_left).toBe(640)
+    expect(await added()).toEqual([])
+    // A final weighing of 0 g stays, and so does the item that it added.
+    await archiveSpool(spoolId(1), { archived: true, reason: 'finished', final_grams: 0 })
+    expect(await added()).toMatchObject([{ type_id: T.JADE, note: expect.stringMatching(/^Spool #1 ran out on /) }])
+    expect((await archiveSpool(spoolId(1), { archived: false, undo: true })).grams_left).toBe(0)
+    expect(await added()).toHaveLength(1)
+  })
+
+  it('adds no shopping item for an emptied spool while its type is on the list, or with the setting off (#6868)', async () => {
+    const before = await listShopping()
+    // The seed's list has a pending item of S-2's type.
+    await archiveSpool(spoolId(2))
+    expect(await listShopping()).toEqual(before)
+    setMockSettings({ ...mockSettings(), filament_shopping_auto_add_empty: false })
+    await archiveSpool(spoolId(1))
+    expect(await listShopping()).toEqual(before)
   })
 
   it('archives a spool a scale reading leaves finished, while the setting is on (#9437, #10850)', async () => {
