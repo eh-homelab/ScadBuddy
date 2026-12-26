@@ -428,3 +428,43 @@ func TestAnAmendedLineAdoptsItsCandidates(t *testing.T) {
 		t.Fatalf("%d units of the hotend", n)
 	}
 }
+
+// An amend that adds a line meets the confirm's refusals for the supplier and the currency, and
+// a refused one leaves the header, the lines and the stock as they were. An amend that adds no
+// line receives nothing, so it still corrects such an invoice.
+func TestAnAmendThatAddsALineMeetsTheConfirmsRefusals(t *testing.T) {
+	f := newFixture(t)
+	invoice, h2c := microCenter(f)
+	header := func() string {
+		return fmt.Sprint(jsonRows(f, `SELECT jsonb_build_object('s', subtotal, 't', tax, 'n', total, 'l',
+			(SELECT jsonb_agg(l.id || ' ' || l.allocated_cost) FROM invoice_lines l WHERE l.invoice_id = i.id)) FROM invoices i`))
+	}
+	before, stock := header(), stockCounts(f)
+	body := map[string]any{"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12", "lines": []any{h2cLine(h2c)}}
+	unchanged := func(what string) {
+		t.Helper()
+		if now := header(); now != before {
+			t.Errorf("%s changed the invoice from %s to %s", what, before, now)
+		}
+		if now := stockCounts(f); now != stock {
+			t.Errorf("%s changed the stock from %s to %s", what, stock, now)
+		}
+	}
+	exec(f, `UPDATE suppliers SET archived_at = now()`)
+	f.refused("inventory.InvoiceAmend", 409, "invoice_supplier_archived", p("invoice_id", invoice), body)
+	unchanged("an archived supplier's amend")
+	exec(f, `UPDATE suppliers SET archived_at = NULL`)
+	exec(f, `UPDATE invoices SET currency = 'EUR'`)
+	got := f.refused("inventory.InvoiceAmend", 409, "invoice_currency", p("invoice_id", invoice), body)
+	if got["currency"] != "EUR" || got["shop"] != "USD" {
+		t.Errorf("%v", got)
+	}
+	unchanged("another currency's amend")
+	exec(f, `UPDATE invoices SET currency = 'USD'`)
+	exec(f, `UPDATE suppliers SET archived_at = now()`)
+	amend(f, invoice, map[string]any{"subtotal": "159.92", "tax": "11.20", "shipping": "0", "total": "171.10", "lines": []any{}})
+	exec(f, `UPDATE suppliers SET archived_at = NULL`)
+	if got := amend(f, invoice, body); len(linesOf(got)) != 2 {
+		t.Fatalf("%v", got)
+	}
+}

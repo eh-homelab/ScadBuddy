@@ -2,6 +2,7 @@ package printrecordings
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -230,5 +231,68 @@ func TestAProducedVideoIsFrozenOnceAndADeleteHidesIt(t *testing.T) {
 	}
 	if code := send(t, pool, nil, http.MethodDelete, listPath+"/"+other, "", nil); code != 404 {
 		t.Errorf("an unknown recording: %d", code)
+	}
+}
+
+// A lead or tail row that is no number of seconds is the default, a JSON null among them.
+func TestALeadOrTailRowThisVersionRefusesIsTheDefault(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	for _, bad := range []string{"null", `"0"`, "1.5", "-1", "3601"} {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO settings (name, value) VALUES ($1, $3::jsonb), ($2, $3::jsonb)
+			ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`, SettingLead, SettingTail, bad); err != nil {
+			t.Fatal(err)
+		}
+		var body string
+		send(t, pool, &fakeSigner{}, http.MethodGet, listPath+"/"+done+"/index.m3u8", "", &body)
+		if !strings.Contains(body, "/095928.mp4") || strings.Contains(body, "/095924.mp4") ||
+			!strings.Contains(body, "/120056.mp4") || strings.Contains(body, "/120100.mp4") {
+			t.Errorf("%s moved the video's edges", bad)
+		}
+	}
+}
+
+type brokenSigner struct{}
+
+func (brokenSigner) Sign(context.Context, []string) ([]string, error) {
+	return nil, errors.New("the bucket's key AKIA123 was refused")
+}
+
+// Footage that could not be signed is a 503 to try again, never a playlist with no segments,
+// and the recorders' error stays in the log.
+func TestFootageThatIsNotSignedIsNoPlaylist(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	var body string
+	if code := send(t, pool, brokenSigner{}, http.MethodGet, listPath+"/"+done+"/index.m3u8", "", &body); code != http.StatusServiceUnavailable ||
+		!strings.Contains(body, `"footage_unsigned"`) || strings.Contains(body, "EXTM3U") || strings.Contains(body, "AKIA") {
+		t.Fatal(code, body)
+	}
+}
+
+// A cut that is refused leaves the produced video as it is, with no event.
+func TestARefusedCutKeepsTheProducedVideo(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	var made, after Recording
+	if code := send(t, pool, nil, http.MethodPost, listPath+"/"+done+"/video", "", &made); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	for _, body := range []string{
+		`{"from":"2026-12-02T11:00:00Z","to":"2026-12-02T11:00:00Z"}`,
+		`{"from":"2026-12-02T11:00:00Z","to":"2026-12-02T10:30:00Z"}`,
+		`{"from":"2026-11-01T00:00:00Z"}`,
+		`{"from":"yesterday"}`,
+	} {
+		if code := send(t, pool, nil, http.MethodPost, listPath+"/"+done+"/video", body, nil); code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %d", body, code)
+		}
+	}
+	if call(t, pool, listPath+"/"+done, &after); !after.VideoFrom.Equal(*made.VideoFrom) || !after.VideoTo.Equal(*made.VideoTo) {
+		t.Errorf("the video moved from %s-%s to %s-%s", made.VideoFrom, made.VideoTo, after.VideoFrom, after.VideoTo)
+	}
+	var events int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM events WHERE kind = 'print.video.produced'`).Scan(&events); err != nil || events != 1 {
+		t.Errorf("%d events, %v", events, err)
 	}
 }

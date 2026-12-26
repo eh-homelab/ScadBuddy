@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -428,5 +429,46 @@ func TestTheBatchReadAnswersEachLinesInvoice(t *testing.T) {
 		if id(invoice) != w.invoice || fmt.Sprint(invoice) != fmt.Sprint(single) {
 			t.Fatalf("entry %d: %v, want the single read's %v", i, invoice, single)
 		}
+	}
+}
+
+// A refused link change changes nothing: an order in another currency than the invoice, or a bad
+// share, leaves the line's links and the cost its order holds, though the write drops them first.
+func TestARefusedLinkChangeKeepsTheOrdersCost(t *testing.T) {
+	f := newFixture(t)
+	usd, _ := order(f, "o1", "accepted")
+	eur, _ := order(f, "o2", "accepted")
+	exec(f, `UPDATE orders SET currency = 'EUR' WHERE id = $1`, eur)
+	line := expenseLine(f, "Magnets")
+	setLinks(f, line, to("order:"+usd))
+	before := costEntries(f)
+	if len(before) != 1 || !strings.HasPrefix(before[0], "o1 ") || !strings.Contains(before[0], " 1000 ") {
+		t.Fatalf("%v", before)
+	}
+	many := []any{}
+	for i := range 101 {
+		many = append(many, to("printer:"+printer(f, fmt.Sprint("P", i))))
+	}
+	for _, c := range []struct {
+		what, code string
+		status     int
+		links      []any
+	}{
+		{"another currency", "link_currency", 409, []any{to("order:" + eur)}},
+		{"one good and one in another currency", "link_currency", 409, []any{to("order:" + usd), to("order:" + eur)}},
+		{"a share of none", "bad_input", 422, []any{to("order:"+usd, "0")}},
+		{"a share below zero", "bad_input", 422, []any{to("order:"+usd, "-1")}},
+		{"a share of 7 places", "bad_input", 422, []any{to("order:"+usd, "0.0000001")}},
+		{"too many links", "bad_input", 422, many},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			f.refused("inventory.LineLinkSet", c.status, c.code, p("line_id", line), map[string]any{"links": c.links})
+			if now := costEntries(f); !slices.Equal(now, before) {
+				t.Errorf("the entries were %v and are %v", before, now)
+			}
+			if links := listOf(f.read("/invoice-lines/"+line+"/links", 200), "links"); len(links) != 1 || links[0]["entity"] != "order:"+usd {
+				t.Errorf("links %v", links)
+			}
+		})
 	}
 }

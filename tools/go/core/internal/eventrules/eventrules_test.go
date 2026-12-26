@@ -499,3 +499,112 @@ func TestARuleThatIsNotCompleteIsRefused(t *testing.T) {
 		t.Error("an unknown rule looked")
 	}
 }
+
+// A look that fails part way saves none of its matches and announces nothing, so its retry finds
+// them new; what was offered before stays.
+func TestALookThatFailsSavesNothing(t *testing.T) {
+	pool := testdb.New(t)
+	broken := errors.New("the rule could not read")
+	var match, holds error
+	rule := bell("bell", always)
+	wants, stands := rule.Match, rule.Holds
+	rule.Match = func(ctx context.Context, tx pgx.Tx, events []Event) ([]Match, error) {
+		if match != nil {
+			return nil, match
+		}
+		return wants(ctx, tx, events)
+	}
+	rule.Holds = func(ctx context.Context, tx pgx.Tx, offers []Offer) ([]Offer, error) {
+		if holds != nil {
+			return nil, holds
+		}
+		return stands(ctx, tx, offers)
+	}
+	s := newOffers(t, pool, rule)
+	now := time.Now().UTC()
+	look(t, s, door(1, "front", now), door(2, "back", now.Add(time.Second)))
+	id := list(t, s)[0].ID
+
+	match = broken
+	if got, err := s.Look(ctx, "bell", []Event{door(3, "side", now)}); !errors.Is(err, broken) || got != (MatchResult{}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	match, holds = nil, broken
+	if got, err := s.Look(ctx, "bell", []Event{door(3, "side", now)}); !errors.Is(err, broken) || got != (MatchResult{}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// Nor is a no half taken: the person is told that it failed, and the offer stands.
+	if found, err := s.Dismiss(ctx, "bell", id, "local"); found || !errors.Is(err, broken) {
+		t.Fatalf("%v %v", found, err)
+	}
+	holds = nil
+	if got := list(t, s); len(got) != 2 || got[0].ID != id {
+		t.Fatalf("%+v", got)
+	}
+	if n := notices(t, pool); n != 1 {
+		t.Errorf("%d notices", n)
+	}
+	if got := look(t, s, door(3, "side", now)); got != (MatchResult{New: 1, Shown: 3, Changed: true}) {
+		t.Errorf("the look made again: %+v", got)
+	}
+}
+
+// signalsUntil is a Signaler that fails its first calls and ends the test's Run after done more.
+type signalsUntil struct {
+	fails int
+	seqs  []int64
+	done  context.CancelFunc
+}
+
+func (s *signalsUntil) Signal(_ context.Context, _ Rule, events []Event) error {
+	if s.fails > 0 {
+		s.fails--
+		return errors.New("Temporal is out of reach")
+	}
+	for _, e := range events {
+		s.seqs = append(s.seqs, e.Seq)
+	}
+	if len(s.seqs) >= 3 {
+		s.done()
+	}
+	return nil
+}
+
+// Run outlives Temporal's failures and a full batch: each event reaches its rule once, in order.
+func TestARunGoesOnAfterFailuresAndThroughFullBatches(t *testing.T) {
+	pool := seated(t)
+	var want []int64
+	for _, name := range []string{"front", "back", "front"} {
+		want = append(want, publish(t, pool, "door.opened", `{"door": "`+name+`"}`))
+	}
+	running, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	to := &signalsUntil{fails: 2, done: stop}
+	Run(running, pool, to, []Rule{bell("one", always)}, Options{Poll: time.Millisecond, Batch: 1})
+	if errors.Is(running.Err(), context.DeadlineExceeded) || !slices.Equal(to.seqs, want) {
+		t.Fatalf("sent %v, want %v (%v)", to.seqs, want, running.Err())
+	}
+}
+
+// A cursor that another writer moved while an apply signalled is never moved back or past
+// events the apply did not read.
+func TestACursorThatMovedMeanwhileIsLeft(t *testing.T) {
+	pool := seated(t)
+	publish(t, pool, "door.opened", `{"door": "front"}`)
+	last := publish(t, pool, "models.changed", `{}`)
+	to := signalFunc(func() {
+		if _, err := pool.Exec(ctx, `UPDATE event_subscribers SET seq = $2 WHERE name = $1`, Subscriber, last+100); err != nil {
+			t.Error(err)
+		}
+	})
+	if read, err := Apply(ctx, pool, to, []Rule{bell("one", always)}, Options{}); err == nil || read != 0 {
+		t.Fatalf("%d %v", read, err)
+	}
+	if at := cursor(t, pool); at != last+100 {
+		t.Errorf("the cursor is at %d", at)
+	}
+}
+
+type signalFunc func()
+
+func (f signalFunc) Signal(context.Context, Rule, []Event) error { f(); return nil }

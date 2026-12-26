@@ -213,3 +213,55 @@ func TestABreakDownIsRefused(t *testing.T) {
 	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(part.ID, "1")})
 	refusal(t, err, 409, "lot_empty")
 }
+
+// A lot bought in another currency gives up its foreign cost as it gives up its own: shared by
+// the same weights, so no cent of either is made or lost, and the contents keep the currency.
+func TestAForeignLotsContentsShareItsForeignCost(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
+	var contents []wire.BreakDownContent
+	for _, c := range [][3]string{{"A", "3", "1"}, {"B", "7", "2"}, {"C", "1", "1"}} {
+		it := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: c[0]}))
+		contents = append(contents, wire.BreakDownContent{ItemID: it.ID, Qty: wire.Decimal(c[1]), CostShare: dec(c[2])})
+	}
+	lot := kitLot(t, pool, kit.ID, "2", "1000")
+	if _, err := pool.Exec(context.Background(), `UPDATE stock_lots SET cost_currency = 'EUR', foreign_unit_cost_minor = 901
+		WHERE id = $1`, lot); err != nil {
+		t.Fatal(err)
+	}
+	got := must(breakDown(t, pool, lot, wire.BreakDownInput{Qty: dec("1"), Contents: contents}))
+	netsToZero(t, got)
+	sum := new(big.Rat)
+	for i, l := range got.Lots {
+		var currency, foreign string
+		if err := pool.QueryRow(context.Background(), `SELECT cost_currency, (foreign_unit_cost_minor * received_qty)::text
+			FROM stock_lots WHERE id = $1`, l.ID).Scan(&currency, &foreign); err != nil || currency != "EUR" {
+			t.Fatalf("lot %d: %q %v", i, currency, err)
+		}
+		sum.Add(sum, rat(foreign))
+	}
+	// The one kit given up cost 901, and C, one piece, takes what the others' rounding leaves.
+	if sum.Cmp(rat("901")) != 0 {
+		t.Errorf("the contents' foreign costs add up to %s", sum.FloatString(6))
+	}
+	var left, kept string
+	if err := pool.QueryRow(context.Background(), `SELECT on_hand::text, foreign_unit_cost_minor::text FROM stock_lots WHERE id = $1`,
+		lot).Scan(&left, &kept); err != nil || rat(left).Cmp(rat("1")) != 0 || rat(kept).Cmp(rat("901")) != 0 {
+		t.Errorf("the lot keeps %s at %s, %v", left, kept, err)
+	}
+}
+
+// Contents of an unknown cost are of unknown cost: the kit's 0 is no price.
+func TestTheContentsOfAnUnknownCostAreUnknown(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
+	part := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Part"}))
+	lot := kitLot(t, pool, kit.ID, "1", "0")
+	if _, err := pool.Exec(context.Background(), `UPDATE stock_lots SET cost_unknown = true WHERE id = $1`, lot); err != nil {
+		t.Fatal(err)
+	}
+	got := must(breakDown(t, pool, lot, wire.BreakDownInput{Contents: []wire.BreakDownContent{{ItemID: part.ID, Qty: "4"}}}))
+	if !got.Lots[0].CostUnknown || !got.Moves[0].CostUnknown || !got.Moves[1].CostUnknown {
+		t.Fatalf("%+v", got)
+	}
+}

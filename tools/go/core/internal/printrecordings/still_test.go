@@ -541,3 +541,75 @@ func reasonOf(p *httpx.Problem) string {
 	}
 	return ""
 }
+
+type brokenStill struct{}
+
+func (brokenStill) Read([]byte) (int, error) { return 0, errors.New("the store closed the connection") }
+func (brokenStill) Close() error             { return nil }
+
+// A still the store cannot give whole is refused, never served cut short with a header that has
+// a browser keep it for a day.
+func TestAStillTheStoreCannotGiveIsRefused(t *testing.T) {
+	pool := seed(t)
+	name := "camera_still-" + strings.Repeat("d", 64)
+	if _, err := pool.Exec(t.Context(), `INSERT INTO camera_stills (printer_id, segment_key, blob_key, media_type, sha256,
+		bytes, taken_at) VALUES ($1, 's', $2, 'image/jpeg', $3, 4, now())`, h2c, name, strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err)
+	}
+	still := blobstore.Ref{Kind: StillKind}
+	for what, c := range map[string]struct {
+		stream io.ReadCloser
+		ref    blobstore.Ref
+		err    error
+		status int
+		reason string
+	}{
+		"the blob is gone":         {nil, blobstore.Ref{}, blobstore.ErrBlobNotFound, http.StatusNotFound, "still_not_found"},
+		"the store is not S3":      {nil, blobstore.Ref{}, blobstore.ErrNotConfigured, http.StatusServiceUnavailable, "not_configured"},
+		"a blob of another kind":   {openedStill{strings.NewReader("secret")}, blobstore.Ref{Kind: "scan_image"}, nil, http.StatusNotFound, "still_not_found"},
+		"the read breaks":          {brokenStill{}, still, nil, http.StatusServiceUnavailable, "store_unavailable"},
+		"the file is past a still": {openedStill{io.LimitReader(zeros{}, maxStillBytes+1)}, still, nil, http.StatusServiceUnavailable, "store_unavailable"},
+	} {
+		got, err := serveStill(t.Context(), pool, func(context.Context, string) (io.ReadCloser, blobstore.Ref, error) {
+			return c.stream, c.ref, c.err
+		}, h2c, name)
+		var problem *httpx.Problem
+		if got != nil || !errors.As(err, &problem) || problem.Status != c.status || reasonOf(problem) != c.reason {
+			t.Errorf("%s: %v %v", what, got, err)
+		}
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { return len(p), nil }
+
+// The bytes behind the recorder's URL are read only from an answer of 200: the bucket's error
+// page is no still, and the attempt fails so that its retry asks for a fresh URL.
+func TestABucketsRefusalIsNoStill(t *testing.T) {
+	pool := seed(t)
+	stillSegment(t, pool, "2026/12/14/093004.000000", 10*time.Second)
+	body := []byte("<Error><Code>AccessDenied</Code></Error>")
+	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	var asks []stillPlain
+	a := &StillActivities{Pool: pool, Key: key, HTTP: server.Client(),
+		// The recorder's answer names these very bytes, so only the status tells.
+		execute: stillRecorder(t, key, server.URL+"/s.jpg?X-Amz-Signature=s", body, &asks),
+		put: func(context.Context, string, string, []byte) (blobstore.Committed, error) {
+			t.Error("the bucket's error page was kept")
+			return blobstore.Committed{}, nil
+		}}
+	_, err := a.Keep(t.Context(), StillAsk{PrinterID: h2c})
+	if err == nil || strings.Contains(err.Error(), "X-Amz-Signature") {
+		t.Fatalf("%v", err)
+	}
+	var n int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM camera_stills`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d stills, %v", n, err)
+	}
+}

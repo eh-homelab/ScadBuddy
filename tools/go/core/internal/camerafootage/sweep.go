@@ -179,11 +179,13 @@ func seconds(ctx context.Context, q querier, name string, def time.Duration) (ti
 	if err != nil {
 		return 0, err
 	}
-	var v int
-	if json.Unmarshal(raw, &v) != nil || v < 0 || v > 3600 {
+	// A pointer, so a JSON null, which leaves an int at 0 with no error, is no integer.
+	var v *int
+	if json.Unmarshal(raw, &v) != nil || v == nil || *v < 0 || *v > 3600 {
+		slog.WarnContext(ctx, "ignoring a stored setting this version refuses", "setting", name)
 		return def, nil
 	}
-	return time.Duration(v) * time.Second, nil
+	return time.Duration(*v) * time.Second, nil
 }
 
 type querier interface {

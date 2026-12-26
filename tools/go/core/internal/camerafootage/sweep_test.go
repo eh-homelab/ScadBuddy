@@ -503,3 +503,89 @@ func TestARetentionRowThisVersionRefusesKeepsAll(t *testing.T) {
 		}
 	}
 }
+
+// A lead or tail row that is no number of seconds is the default, a JSON null among them: read
+// as 0, it would delete the footage just before and after a kept print.
+func TestALeadOrTailRowThisVersionRefusesIsTheDefault(t *testing.T) {
+	for _, bad := range []string{"null", `"30"`, "1.5", "-1", "3601"} {
+		t.Run(bad, func(t *testing.T) {
+			h := newHarness(t)
+			h.setting(SettingFootage, "86400")
+			h.setting(SettingLead, bad)
+			h.setting(SettingTail, bad)
+			h.recording(h2c, "2026-12-10T10:00:00Z", "2026-12-10T11:00:00Z", "", "", false)
+			h.segment(h2c, at("2026-12-10T09:59:00Z"), false)
+			lead := h.segment(h2c, at("2026-12-10T09:59:40Z"), false)
+			tail := h.segment(h2c, at("2026-12-10T11:00:50Z"), false)
+			h.segment(h2c, at("2026-12-10T11:01:30Z"), false)
+			if _, err := h.sweep.Footage(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if want := sorted(lead, tail); !reflect.DeepEqual(h.indexed(), want) || !reflect.DeepEqual(h.held(), want) {
+				t.Fatalf("kept %v, want %v", h.indexed(), want)
+			}
+		})
+	}
+}
+
+// The index rows go only once the bucket answered, and a pass whose index cannot be written says
+// so: the rows stay for the next pass, which asks for their keys again.
+func TestAnIndexThatCannotBeWrittenFailsThePass(t *testing.T) {
+	h := newHarness(t)
+	h.setting(SettingFootage, "86400")
+	k := h.segment(h2c, at("2026-12-10T10:00:00Z"), false)
+	h.exec(`CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'read only'; END $$`)
+	h.exec(`CREATE TRIGGER refuse BEFORE DELETE ON camera_segments FOR EACH ROW EXECUTE FUNCTION refuse_delete()`)
+	if got, err := h.sweep.Footage(t.Context()); err == nil || got.Objects != 0 || got.Bytes != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if !reflect.DeepEqual(h.indexed(), []string{k}) {
+		t.Fatalf("indexed %v", h.indexed())
+	}
+	h.exec(`DROP TRIGGER refuse ON camera_segments`)
+	if got, err := h.sweep.Footage(t.Context()); err != nil || got.Objects != 1 || got.Bytes != 1000 || len(h.indexed()) != 0 {
+		t.Fatalf("the next pass: %+v %v, indexed %v", got, err, h.indexed())
+	}
+}
+
+// A pass ends at its budget, between two batches, and the next one takes what it left.
+func TestAPassEndsAtItsBudget(t *testing.T) {
+	h := newHarness(t)
+	h.setting(SettingFootage, "86400")
+	for i := range 3 {
+		h.segment(h2c, at("2026-12-10T10:00:00Z").Add(time.Duration(i)*time.Minute), false)
+	}
+	clock := now
+	h.sweep.Now = func() time.Time { return clock }
+	h.sweep.Budget, h.sweep.Batch = time.Minute, 1
+	h.bucket.beforeDelete = func([]string) { clock = clock.Add(40 * time.Second) }
+	if got, err := h.sweep.Footage(t.Context()); err != nil || got.Objects != 2 || len(h.indexed()) != 1 {
+		t.Fatalf("%+v %v, left %v", got, err, h.indexed())
+	}
+	if got, err := h.sweep.Footage(t.Context()); err != nil || got.Objects != 1 || len(h.indexed()) != 0 {
+		t.Fatalf("the next pass: %+v %v", got, err)
+	}
+}
+
+// An object is an orphan only by a key the recorders write: another file under the bucket's
+// prefix is never asked for.
+func TestTheOrphanPassLeavesOtherFilesAlone(t *testing.T) {
+	h := newHarness(t)
+	old := at("2026-12-01T10:00:00Z")
+	keep := []string{
+		"rec/camera/" + h2c + "/2026/12/01/100000.000000.mp4.part",
+		"rec/camera/" + h2c + "/2026/13/01/100000.000000.mp4",
+		"rec/camera/printer/2026/12/01/100000.000000.mp4",
+		"rec/exports/" + h2c + "/video.mp4",
+	}
+	for _, k := range append(slices.Clone(keep), key(h2c, old)) {
+		h.bucket.objects[k] = Object{Key: k, Bytes: 10, Modified: old}
+	}
+	got, err := h.sweep.Orphans(t.Context())
+	if err != nil || got.Listed != 5 || got.Found != 1 || got.Deleted != 1 || got.Bytes != 10 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if want := sorted(keep...); !reflect.DeepEqual(h.held(), want) {
+		t.Fatalf("held %v, want %v", h.held(), want)
+	}
+}

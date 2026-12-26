@@ -165,7 +165,8 @@ func newUploads(t *testing.T, c client.Client) *uploads {
 	return newUploadsWith(t, c, nil)
 }
 
-// newUploadsWith is newUploads with set, when not nil, given the area before it serves.
+// newUploadsWith is newUploads with set, when not nil, given the area before it serves. With no
+// client no worker runs, and set gives the area its Writes.
 func newUploadsWith(t *testing.T, c client.Client, set func(*Uploads)) *uploads {
 	t.Helper()
 	pool := testdb.New(t)
@@ -184,12 +185,14 @@ func newUploadsWith(t *testing.T, c client.Client, set func(*Uploads)) *uploads 
 		LookupEnv: func(n string) (string, bool) { v, ok := env[n]; return v, ok },
 		HTTP:      server.Client(), Stream: server.Client(), Now: time.Now}
 	queue := "inventory-" + strings.ReplaceAll(t.Name(), "/", "-")
-	w := worker.New(c, queue, worker.Options{})
-	activities.Register(w, activities.New(pool, "USD"))
-	if err := w.Start(); err != nil {
-		t.Fatal(err)
+	if c != nil {
+		w := worker.New(c, queue, worker.Options{})
+		activities.Register(w, activities.New(pool, "USD"))
+		if err := w.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(w.Stop)
 	}
-	t.Cleanup(w.Stop)
 	u := &uploads{t: t, pool: pool, blobs: blobs, store: store,
 		who: auth.Caller{Kind: auth.KindPerson, Principal: "user:test#ada", SessionKind: "login"}}
 	area := &Uploads{Pool: pool, Blobs: blobs, Writes: TemporalWrites{Client: c, Queue: queue}}
