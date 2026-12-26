@@ -515,6 +515,11 @@ same way, `vite.config.ts`).
   the person scrolled up. Each message is drawn as text (`chatText.ts` `textParts` links
   `owner/repo#N`). `chat/seen.ts` keeps in the browser what the person saw. Mocks
   `src/mocks/features/fleetChat.ts` (`postChatMessage`, `refuseChat`); e2e `e2e/fleet.spec.ts`.
+- Remote desktops (#11899): `pages/FleetDesktopsPage.tsx` (the setting, a typed host, the saved
+  connections with the fleet's machines, the open desktops) and `pages/FleetDesktopPage.tsx` (one of them:
+  `components/fleet/desktops/`, MJPEG in an `<img>` and an input socket). Types by hand in
+  `api/fleetDesktops.ts`; mocks `mocks/features/fleetDesktops.ts`. A password goes in an open's body only.
+  Doc [fleet-desktops.md](../docs/features/fleet-desktops.md).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows

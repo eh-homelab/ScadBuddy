@@ -33,6 +33,8 @@ const ScanPage = lazyRetry(async () => ({ default: (await import('./pages/filame
 const DevicesPage = lazyRetry(async () => ({ default: (await import('./pages/DevicesPage')).DevicesPage }))
 const FleetPage = lazyRetry(async () => ({ default: (await import('./pages/FleetPage')).FleetPage }))
 const FleetSessionPage = lazyRetry(async () => ({ default: (await import('./pages/FleetSessionPage')).FleetSessionPage }))
+const FleetDesktopsPage = lazyRetry(async () => ({ default: (await import('./pages/FleetDesktopsPage')).FleetDesktopsPage }))
+const FleetDesktopPage = lazyRetry(async () => ({ default: (await import('./pages/FleetDesktopPage')).FleetDesktopPage }))
 const FleetShellPage = lazyRetry(async () => ({ default: (await import('./pages/FleetShellPage')).FleetShellPage }))
 const SupplierPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/purchasing/SupplierPage')).SupplierPage }))
 const InvoicePage = lazyRetry(async () => ({ default: (await import('./pages/inventory/purchasing/InvoicePage')).InvoicePage }))
@@ -148,6 +150,8 @@ export function App() {
         <Route path="devices" element={<DevicesPage />} />
         <Route path="fleet" element={<FleetPage />} />
         <Route path="fleet/sessions/:id" element={<FleetSessionPage />} />
+        <Route path="fleet/desktops" element={<FleetDesktopsPage />} />
+        <Route path="fleet/desktops/:id" element={<FleetDesktopPage />} />
         <Route path="fleet/shells/:id" element={<FleetShellPage />} />
         <Route path="edit/:outputId" element={<EditPage />} />
         <Route path="history/:archiveId" element={<PrintDetailPage />} />

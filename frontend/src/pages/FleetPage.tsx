@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
-import { ArrowRightIcon, LogInIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router'
+import { ArrowRightIcon, LogInIcon, MonitorIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
 import {
   FLEET_MAX_PAGE,
   FleetAbsentError,
@@ -130,7 +130,13 @@ export function FleetPage() {
             <p className={cn('max-w-prose text-muted-foreground', chatting && 'hidden')}>The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
           </div>
           {!fleet.absent && !chatting && (
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button asChild variant="outline" size="sm">
+                <Link to="/fleet/desktops">
+                  <MonitorIcon aria-hidden="true" />
+                  Remote desktops
+                </Link>
+              </Button>
               {fleet.readAt !== undefined && (
                 <span role="status" className="text-xs text-muted-foreground" title={formatFullTime(fleet.readAt)}>
                   Read {timeAgo(new Date(fleet.readAt).toISOString())}
