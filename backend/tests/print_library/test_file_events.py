@@ -129,3 +129,68 @@ def test_a_push_tells_when_it_lands_and_when_it_begins_to_fail(pg_pool: PgPool) 
     assert failed["changed"] == ["error"]
     assert "refused" not in json.dumps(failed)
     assert _run(pg_pool, fail) == [], "it still fails the same way"
+
+
+def test_a_folder_tells_its_move_and_its_rename_without_its_name(pg_pool: PgPool) -> None:
+    folder = "INSERT INTO library_folders (id, name) VALUES ({}, 'secret')"
+    made, _ = _run(pg_pool, folder.format(1), folder.format(2))
+    assert (_facts(made)["library_folder_id"], _facts(made)["action"]) == (1, "created")
+    (moved,) = _run(pg_pool, "UPDATE library_folders SET parent_id = 2 WHERE id = 1")
+    assert (moved["parent_id"], moved["changed"]) == (2, ["parent_id"])
+    (named,) = _run(pg_pool, "UPDATE library_folders SET name = 'secret 2' WHERE id = 1")
+    assert named["changed"] == ["name"]
+    assert _run(pg_pool, "UPDATE library_folders SET name = name") == []
+    (gone,) = _run(pg_pool, "DELETE FROM library_folders WHERE id = 1")
+    assert _facts(gone)["action"] == "deleted"
+    assert "secret" not in json.dumps([made, moved, named, gone])
+
+
+def test_a_file_that_is_linked_tells_to_what_and_not_the_note(pg_pool: PgPool) -> None:
+    _run(pg_pool, FILE.format(1, "NULL"))
+    (made,) = _run(
+        pg_pool,
+        "INSERT INTO library_file_associations (library_file_id, target, relation, created_by)"
+        " VALUES (1, 'model:coaster', 'source_of', '{}')",
+    )
+    facts = _facts(made)
+    assert facts["kind"] == "library_file.linked"
+    assert (facts["library_file_id"], facts["target"], facts["relation"], facts["action"]) == (
+        1,
+        "model:coaster",
+        "source_of",
+        "created",
+    )
+    (noted,) = _run(pg_pool, "UPDATE library_file_associations SET note = 'secret'")
+    assert noted["changed"] == ["note"]
+    assert "secret" not in json.dumps(noted)
+    (gone,) = _run(pg_pool, "DELETE FROM library_file_associations")
+    assert _facts(gone)["action"] == "deleted"
+
+
+def test_an_asset_that_is_only_used_tells_nothing(pg_pool: PgPool) -> None:
+    (made,) = _run(
+        pg_pool,
+        "INSERT INTO assets (id, name, kind, size, created_at, last_used_at)"
+        " VALUES (repeat('a', 64), 'secret', 'svg', 1, now(), now())",
+    )
+    assert (_facts(made)["asset_id"], _facts(made)["asset_kind"]) == ("a" * 64, "svg")
+    assert _run(pg_pool, "UPDATE assets SET last_used_at = clock_timestamp()") == []
+    (named,) = _run(pg_pool, "UPDATE assets SET name = 'secret 2'")
+    assert named["changed"] == ["name"]
+    (gone,) = _run(pg_pool, "DELETE FROM assets")
+    assert _facts(gone)["action"] == "deleted"
+    assert "secret" not in json.dumps([made, named, gone])
+
+
+def test_a_models_parts_tell_a_new_list_and_not_who_saved_it(pg_pool: PgPool) -> None:
+    (made,) = _run(
+        pg_pool,
+        "INSERT INTO model_part_rules (slug, lines, updated_by)"
+        """ VALUES ('coaster', '[]', '{"name": "secret"}')""",
+    )
+    assert (_facts(made)["slug"], _facts(made)["action"]) == ("coaster", "created")
+    save = """UPDATE model_part_rules SET updated_by = '{"name": "secret 2"}', updated_at = now()"""
+    assert _run(pg_pool, save) == [], "the same list saved again"
+    (listed,) = _run(pg_pool, save + """, lines = '[{"part_id": "secret"}]'""")
+    assert listed["changed"] == ["lines"]
+    assert "secret" not in json.dumps([made, listed])
