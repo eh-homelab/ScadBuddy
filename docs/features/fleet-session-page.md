@@ -57,7 +57,8 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
     clipboard. Ctrl+V pastes, and Ctrl+C copies while text is selected with Shift held; otherwise it goes to
     the session. A click or a tap on a link opens it in a new tab ([#11806](https://github.com/eh-homelab/ScadBuddy/issues/11806),
     `session/terminalLinks.ts`): a URL in the text, or a link the program marks (OSC 8), which reaches the
-    page because fleetd attaches with `-T hyperlinks` (`AttachArgs`). A drag over a link only copies. The terminal takes the size of
+    page because fleetd attaches with `-T hyperlinks` (`AttachArgs`) on tmux 3.2 or newer; on an older tmux
+    a click opens only a URL in the text. A drag over a link only copies. The terminal takes the size of
     the tab and sends a `resize` frame when it changes and once core says the terminal is open. One
     status line follows core's `state` frames: connecting, waiting for fleetd to attach the pane,
     live, or closed with core's reason (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine

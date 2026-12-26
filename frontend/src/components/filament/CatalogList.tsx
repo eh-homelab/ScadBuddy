@@ -166,7 +166,7 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
     setParams(next, { replace: true })
   }
 
-  // #11669: it leaves the address, so a wider search does not bring back a filter that nobody sees.
+  // #11669: it leaves the address, so more rows (a wider search, a filter turned off) do not bring back a filter that nobody sees.
   useEffect(() => {
     if (!familyGone) return
     setParams(

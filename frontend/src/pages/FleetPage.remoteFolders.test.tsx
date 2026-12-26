@@ -51,18 +51,41 @@ it('adds a folder, shows how its server stands, changes its mode and removes it'
   expect(remoteFolderChanges().at(-1)?.method).toBe('DELETE')
 })
 
-it('stops the quick reads of a folder that an old fleetd never reports', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true })
-  onTestFinished(() => { vi.useRealTimers() })
-  listFolder(LAPTOP.id, DIR)
+/** Counts the page's reads of the folders until the test ends. */
+function countReads(): () => number {
   let reads = 0
   const count = ({ request }: { request: Request }) => { if (request.url.endsWith('/api/v1/fleet/remote-folders')) reads++ }
   server.events.on('request:start', count)
   onTestFinished(() => { server.events.removeListener('request:start', count) })
+  return () => reads
+}
+
+it('stops the quick reads of a folder that an old fleetd never reports', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  listFolder(LAPTOP.id, DIR)
+  const reads = countReads()
   const { result } = renderHook(() => useRemoteFolders())
   await act(() => result.current.load())
   await act(() => vi.advanceTimersByTimeAsync(FOLDERS_POLL_MS * (FOLDERS_POLL_READS + 20)))
-  expect(reads).toBe(FOLDERS_POLL_READS + 1)
+  expect(reads()).toBe(FOLDERS_POLL_READS + 1)
+})
+
+it('counts the quick reads anew when a folder that moves changes its state', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  listFolder(LAPTOP.id, DIR)
+  const reads = countReads()
+  const { result } = renderHook(() => useRemoteFolders())
+  await act(() => result.current.load())
+  await act(() => vi.advanceTimersByTimeAsync(FOLDERS_POLL_MS * (FOLDERS_POLL_READS - 5)))
+  reportFolder(DIR, 'starting')
+  // Its answer supersedes every read still under way, so the count starts again here.
+  await act(() => result.current.load())
+  expect(result.current.folders?.[0]?.state).toBe('starting')
+  const before = reads()
+  await act(() => vi.advanceTimersByTimeAsync(FOLDERS_POLL_MS * (FOLDERS_POLL_READS + 20)))
+  expect(reads()).toBe(before + FOLDERS_POLL_READS)
 })
 
 it('says under the machine how many are connected and which need a person', async () => {

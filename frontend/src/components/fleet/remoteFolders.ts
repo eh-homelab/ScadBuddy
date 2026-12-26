@@ -45,7 +45,7 @@ export function folderText(folder: RemoteFolder): { text: string; tone: 'quiet' 
     case 'other-server':
       return { text: 'Someone already runs a Remote Control server here. fleetd starts its own once that one stops', tone: 'warn' }
     case 'failed':
-      return { text: (folder.reason && FAILED[folder.reason]) ?? `Stopped. fleetd starts it again. ${attach}`, tone: 'warn' }
+      return { text: (folder.reason && FAILED[folder.reason]) ?? `Stopped. fleetd starts it again. ${attach}`, tone: needsPerson(folder) ? 'warn' : 'quiet' }
     default:
       return { text: `fleetd reports "${String(folder.state)}", which this page does not know`, tone: 'quiet' }
   }

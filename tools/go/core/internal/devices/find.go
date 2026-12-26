@@ -50,13 +50,14 @@ func scannable(ctx context.Context, defs find.Definitions, id string, req find.R
 	if ok && d.Takes(req) {
 		return d, nil
 	}
-	slog.WarnContext(ctx, "a task's field names a finder definition that does not scan; "+find.TaskScan+" runs", "definition", id)
-	d, _, err = defs.Load(ctx, find.TaskScan)
-	if err == nil && !d.Takes(req) {
-		slog.WarnContext(ctx, "the edited "+find.TaskScan+" does not scan; its seed runs", "definition", id)
-		d = find.Seeds()[find.TaskScan]
+	if id != find.TaskScan {
+		slog.WarnContext(ctx, "a task's field names a finder definition that does not scan; "+find.TaskScan+" runs", "definition", id)
+		if d, _, err = defs.Load(ctx, find.TaskScan); err != nil || d.Takes(req) {
+			return d, err
+		}
 	}
-	return d, err
+	slog.WarnContext(ctx, "the edited "+find.TaskScan+" does not scan; its seed runs", "definition", find.TaskScan)
+	return find.Seeds()[find.TaskScan], nil
 }
 
 // lookUp runs the finder over what a device read for a field that takes want. A read that
