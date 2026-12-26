@@ -58,10 +58,41 @@ RAISED: dict[str, tuple[str, ...]] = {
     "entity_properties": ("entity_property.changed",),
     "entity_property_schemas": ("entity_property_schema.changed",),
     "event_offers": ("needs_you.changed",),
+    "filament_bb_sync_passes": ("filament_sync.changed",),
+    "filament_brands": ("filament_catalog.changed",),
+    "filament_categories": ("filament_catalog.changed",),
+    "filament_colour_syncs": ("filament_colour_sync.changed",),
+    "filament_colours": ("filament_catalog.changed",),
+    "filament_effects": ("filament_catalog.changed",),
+    "filament_insert_materials": ("filament_catalog.changed",),
+    "filament_insert_types": ("filament_catalog.changed",),
+    "filament_location_kinds": ("filament_catalog.changed",),
+    "filament_location_sensors": (
+        "location_sensor.changed",
+        "location_sensor.alert_started",
+        "location_sensor.alert_ended",
+    ),
+    "filament_locations": ("spool_location.changed",),
+    "filament_materials": ("filament_catalog.changed",),
+    "filament_nfc_jobs": ("filament_tag_job.changed",),
+    "filament_presets": ("filament_preset.changed",),
+    "filament_profile_fetches": ("filament_profile_fetch.changed",),
+    "filament_rfid_state": ("rfid_override.changed",),
     "filament_spool_events": ("spool.changed",),
+    "filament_spool_k_values": ("spool.changed",),
+    "filament_spool_presets": ("spool.changed",),
+    "filament_spool_type_k_values": ("spool_type.edited",),
+    "filament_spool_type_presets": ("spool_type.edited",),
+    "filament_spool_types": ("spool_type.changed", "spool_type.edited"),
     "filament_spools": ("spool.changed",),
+    "filament_subtypes": ("filament_catalog.changed",),
+    "filament_tag_backups": ("filament_tag.changed",),
     "filament_tag_bindings": ("spool.changed",),
+    "filament_tag_reads": ("filament_tag.read",),
+    "filament_tag_uids": ("filament_tag.changed",),
+    "filament_tags": ("filament_tag.changed",),
     "filament_unknown_trays": ("needs_you.changed",),
+    "filaments": ("filament_price.changed",),
     "finder_definitions": ("finder_definition.changed",),
     "fleet_channels": ("fleet_channel.changed",),
     "fleet_credential_events": ("login_report.recorded",),
@@ -100,6 +131,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "item_kinds": ("item_kind.changed",),
     "items": ("item.changed",),
     "label_print_conditions": ("needs_you.changed",),
+    "label_sheets": ("label_sheet.changed",),
     "library_copies": ("library_copy.changed",),
     "library_file_associations": ("library_file.linked",),
     "library_files": ("library_file.changed",),
@@ -184,17 +216,7 @@ RAISED: dict[str, tuple[str, ...]] = {
 
 #: Tables with no event of their own, by the issue that adds one.
 GAPS: dict[int, str] = {
-    11616: """
-        ams_unit_drying filament_bb_sync_passes filament_brands filament_categories
-        filament_colour_syncs filament_colours filament_effects filament_insert_materials
-        filament_insert_types filament_location_kinds filament_location_sensors
-        filament_locations filament_materials filament_nfc_jobs filament_override_slots
-        filament_preset_versions filament_presets filament_profile_fetches
-        filament_rfid_state filament_sensor_notifications filament_spool_k_values
-        filament_spool_presets filament_spool_type_k_values filament_spool_type_presets
-        filament_spool_types filament_subtypes filament_tag_backups filament_tag_reads
-        filament_tag_uids filament_tags filaments label_sheets
-    """,
+    9407: "ams_unit_drying",
 }
 
 #: Tables that need no event, by the reason.
@@ -219,7 +241,8 @@ SILENT: dict[str, str] = {
         destination_touches device_pairings device_renewals device_tokens entities
         filament_bb_creates
         filament_bb_ignored filament_bb_links filament_bb_push_errors filament_bb_sync_state
-        filament_bb_tag_pending filament_pull_actors filament_system_preset_offers
+        filament_bb_tag_pending filament_override_slots filament_pull_actors
+        filament_sensor_notifications filament_system_preset_offers
         fleet_agents fleet_archive_pushes fleet_assistant_actions fleet_continue_limits
         fleet_deliveries fleet_login_uses fleet_search_readers fleet_swept_sessions
         fleet_terminal_controls fleet_transcript_grants flows_repo_head folderless_projects
@@ -255,7 +278,8 @@ SILENT: dict[str, str] = {
     "Part of a row whose own event covers it": """
         ai_activity_kinds ai_hosted_plugin_versions ai_session_order_costs
         ai_session_resources filament_brand_names filament_category_names
-        filament_effect_names filament_material_names filament_subtype_names flow_grant_uses
+        filament_effect_names filament_material_names filament_preset_versions
+        filament_subtype_names flow_grant_uses
         order_item_parts output_bambuddy_slices output_bambuddy_uploads output_last_prints
         print_recording_conditions print_recording_links rack_nozzle_pick_spools
         rack_nozzle_picks rack_nozzle_prints receive_reads stock_lots stock_unit_statuses

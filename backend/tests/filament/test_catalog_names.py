@@ -287,6 +287,8 @@ def _keyless(conn: psycopg.Connection[Any], table: str, trigger: str, name: str)
         conn.execute(f"ALTER TABLE {table} DISABLE TRIGGER {trigger}")
         row = conn.execute(f"INSERT INTO {table} (name) VALUES (%s) RETURNING id", (name,))
         made = row.fetchone()
+        # The insert's event waits for the commit, and a table with one waiting takes no ALTER.
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
         conn.execute(f"ALTER TABLE {table} ENABLE TRIGGER {trigger}")
     assert made is not None
     return UUID(str(made["id"]))
