@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // The assistant's reads of a session (#11773, internal/fleet/assistant_reads.go).
@@ -22,23 +23,34 @@ func (f *filesAPI) readAs(who, path string) answer {
 	return f.do("GET", base+"/fleet"+path+sep+"on_behalf_of="+url.QueryEscape(who), "", bearer(f.token))
 }
 
-// approval is an approval of tool that asker used up ago ago, given by kind and who; "" for one not used yet.
-func (a *api) approval(tool, asker, kind, who, ago string) string {
+// approval is an approval of tool with input (a JSON text) that the bearer asker used up ago ago, given by kind
+// and who; "" for one not used yet. Its hash is the agent's own, under the tests' KEK.
+func (a *api) approval(tool, input, asker, kind, who, ago string) string {
 	a.t.Helper()
 	id := uuid()
+	hash, err := seal.InputHash(seal.InputHashKey(seal.NewKEK(make([]byte, 32))), tool, input)
+	if err != nil {
+		a.t.Fatal(err)
+	}
 	if _, err := a.pool.Exec(a.t.Context(), `INSERT INTO ai_approvals (id, tool_use_id, tool, input_summary, input_hash, tier,
 			requested_by_kind, requested_by_id, requested_by_label, expires_at, decision, decided_by_kind, decided_by_id, decided_by_label,
 			decided_at, usable_until, consumed_at)
-		VALUES ($1::uuid, 'mcp:x', $2, '', '', 'outward', 'bearer', $3, 'X', now() + interval '1 hour', 'approved', $4, $5, 'Y', now(),
-			now() + interval '1 hour', now() - nullif($6, '')::interval)`, id, tool, asker, kind, who, ago); err != nil {
+		VALUES ($1::uuid, 'mcp:x', $2, '', $7, 'outward', 'bearer', $3, 'X', now() + interval '1 hour', 'approved', $4, $5, 'Y', now(),
+			now() + interval '1 hour', now() - nullif($6, '')::interval)`, id, tool, asker, kind, who, ago, hash); err != nil {
 		a.t.Fatal(err)
 	}
 	return id
 }
 
-// shown is the query of an unredacted read of tool that alice just approved for reader.
-func (f *filesAPI) shown(tool string) string {
-	return "approval=" + f.approval(tool, reader, "browser", alice, "0")
+// ofSession is the input of a tool's unredacted read of session, with more fields of it.
+func ofSession(session, more string) string {
+	return `{"session_id":"` + session + `",` + more + `"unredacted":true}`
+}
+
+// shown is the query of an unredacted read of f's session by tool, with more input, that alice just approved
+// for reader.
+func (f *filesAPI) shown(tool, more string) string {
+	return "approval=" + f.approval(tool, ofSession(f.session, more), reader, "browser", alice, "0")
 }
 
 func (f *filesAPI) letRead(who, cookieOf string) {
@@ -168,7 +180,7 @@ func TestAnAssistantReadsAFileByThePathItWasShown(t *testing.T) {
 		expect(t, []any{got.status, got.body["reason"], got.body["detail"]}, []any{404, "unknown-file", "no file you may read is there"})
 	}
 	expect(t, read("/events", fleet.Redact(name("a"))).status, 422)
-	expect(t, read("/file", name("a"), "&"+f.shown("fleet_session_file_read")).body["text"], any("held"))
+	expect(t, read("/file", name("a"), "&"+f.shown("fleet_session_file_read", `"path":`+js(name("a"))+`,`)).body["text"], any("held"))
 	expect(t, f.upload(name("b"), 0, 0, []byte("other"), "text/plain").status, 200)
 	got = read("/file", fleet.Redact(name("a")))
 	expect(t, []any{got.status, got.body["reason"]}, []any{409, "ambiguous-path"})
@@ -268,7 +280,7 @@ func TestAnUnredactedReadHidesNothing(t *testing.T) {
 	page := func(path string) answer { return f.page(path, cookie(f.cookie)) }
 	expect(t, texts(page("/events?unredacted=true")), shown)
 	expect(t, texts(f.readAs(reader, session+"/events")), hidden)
-	expect(t, texts(f.readAs(reader, session+"/events?before=end&"+f.shown("fleet_session_events"))), shown)
+	expect(t, texts(f.readAs(reader, session+"/events?before=end&"+f.shown("fleet_session_events", `"before":"end",`))), shown)
 	// The agent's word is not enough.
 	for _, query := range []string{"unredacted=true", "approval=perhaps"} {
 		expect(t, f.readAs(reader, session+"/events?"+query).status, 422)
@@ -276,11 +288,11 @@ func TestAnUnredactedReadHidesNothing(t *testing.T) {
 	expect(t, page("/events?unredacted=perhaps").status, 422)
 	expect(t, strings.Contains(page("/events").raw, token), false)
 	file := "?file=" + url.QueryEscape("/a/"+token)
-	for _, got := range []answer{page("/touches/edits" + file + "&unredacted=1"), f.readAs(reader, session+"/edits"+file+"&"+f.shown("fleet_session_edits"))} {
+	for _, got := range []answer{page("/touches/edits" + file + "&unredacted=1"), f.readAs(reader, session+"/edits"+file+"&"+f.shown("fleet_session_edits", `"file":`+js("/a/"+token)+`,`))} {
 		expect(t, got.body["edits"].([]any)[0].(map[string]any)["new"], any(token))
 	}
 	// The leave still counts.
-	expect(t, f.readAs("token:other", session+"/events?approval="+f.approval("fleet_session_events", "token:other", "browser", alice, "0")).body["reason"], "not_granted")
+	expect(t, f.readAs("token:other", session+"/events?approval="+f.approval("fleet_session_events", ofSession(f.session, ""), "token:other", "browser", alice, "0")).body["reason"], "not_granted")
 
 	// A file reads whole in pages, whatever it holds, and so does a transcript.
 	expect(t, f.upload("transcript.jsonl", 0, int64(len(lines)), []byte(said("user", "2026-12-01T10:00:00Z", strings.Repeat("é", 40<<10))), "").status, 200)
@@ -290,7 +302,7 @@ func TestAnUnredactedReadHidesNothing(t *testing.T) {
 	for path, want := range map[string]string{"scratchpad/a.bin": body, "transcript.jsonl": raw} {
 		read, next := "", any(float64(0))
 		for next != nil {
-			got := f.readAs(reader, session+"/file?"+f.shown("fleet_session_file_read")+"&path="+path+"&offset="+js(next))
+			got := f.readAs(reader, session+"/file?"+f.shown("fleet_session_file_read", `"path":`+js(path)+`,"offset":`+js(next)+`,`)+"&path="+path+"&offset="+js(next))
 			expect(t, got.status, 200)
 			read, next = read+got.body["text"].(string), got.body["next"]
 		}
@@ -309,17 +321,24 @@ func TestOnlyTheOwnersOwnApprovalShowsCredentials(t *testing.T) {
 	token := "ghp_" + strings.Repeat("aB3", 12)
 	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", token)), "").status, 200)
 	const tool = "fleet_session_events"
+	input := ofSession(f.session, "")
 	read := func(approval string) answer {
 		return f.readAs(reader, "/sessions/"+f.session+"/events?approval="+approval)
 	}
+	ofKind := func(id, kind string) string {
+		f.sql(`UPDATE ai_approvals SET requested_by_kind = $2 WHERE id = $1::uuid`, id, kind)
+		return id
+	}
 	for _, c := range []struct{ id, reason string }{
-		{f.approval(tool, reader, "browser", bobby, "0"), "approver-not-owner"},
-		{f.approval(tool, reader, "browser", "browser", "0"), "approver-signed-out"},
-		{f.approval(tool, reader, "bearer", alice, "0"), "approver-signed-out"},
-		{f.approval(tool, "token:other", "browser", alice, "0"), "approval-not-used"},
-		{f.approval("fleet_session_files", reader, "browser", alice, "0"), "approval-not-used"},
-		{f.approval(tool, reader, "browser", alice, ""), "approval-not-used"},
-		{f.approval(tool, reader, "browser", alice, "3 minutes"), "approval-not-used"},
+		{f.approval(tool, input, reader, "browser", bobby, "0"), "approver-not-owner"},
+		{f.approval(tool, input, reader, "browser", "browser", "0"), "approver-signed-out"},
+		{f.approval(tool, input, reader, "bearer", alice, "0"), "approver-signed-out"},
+		{f.approval(tool, input, "token:other", "browser", alice, "0"), "approval-not-used"},
+		{f.approval("fleet_session_files", input, reader, "browser", alice, "0"), "approval-not-used"},
+		{f.approval(tool, input, reader, "browser", alice, ""), "approval-not-used"},
+		{f.approval(tool, input, reader, "browser", alice, "3 minutes"), "approval-not-used"},
+		{f.approval(tool, ofSession(uuid(), ""), reader, "browser", alice, "0"), "approval-mismatch"},
+		{ofKind(f.approval(tool, input, reader, "browser", alice, "0"), "oidc"), "approval-not-used"},
 		{uuid(), "approval-not-used"},
 	} {
 		got := read(c.id)
@@ -328,6 +347,50 @@ func TestOnlyTheOwnersOwnApprovalShowsCredentials(t *testing.T) {
 		}
 	}
 	f.letRead(reader, signIn(f.api, bobby))
-	expect(t, read(f.approval(tool, reader, "browser", bobby, "0")).status, 404)
-	expect(t, strings.Contains(read(f.approval(tool, reader, "browser", alice, "0")).raw, token), true)
+	expect(t, read(f.approval(tool, input, reader, "browser", bobby, "0")).status, 404)
+	expect(t, strings.Contains(read(f.approval(tool, input, reader, "browser", alice, "0")).raw, token), true)
+}
+
+// An approval shows the call that the approver read, sent again too, and no other session, file or page. Each
+// path is what the agent's tool sends for the input (agent/test/fleetReads.test.ts).
+func TestAnApprovalShowsTheCallItWasGivenFor(t *testing.T) {
+	f := newFilesAPI(t)
+	f.letRead(reader, f.cookie)
+	f.uploadFixture()
+	expect(t, f.upload("scratchpad/a.txt", 0, 0, []byte("needle"), "text/plain").status, 200)
+	other := uuid()
+	expect(t, f.rotator("PUT", onMachine+other, sessionBody()).status, 200)
+	of := func(session, what string) string { return "/sessions/" + session + "/" + what + "&" }
+	for tool, c := range map[string]struct {
+		input, path string
+		not         []string
+	}{
+		// A repeated parameter names two calls, and one that is no JSON names none.
+		"fleet_session_events": {ofSession(f.session, `"before":"end","limit":20,`), of(f.session, "events?before=end&limit=20"),
+			[]string{of(f.session, "events?before=end&limit=21"), of(f.session, "events?before=end&limit=20&limit=21"),
+				of(f.session, "events?before=end&limit=%7B"), of(other, "events?before=end&limit=20")}},
+		"fleet_session_touches": {ofSession(f.session, ""), of(f.session, "touches?"), []string{of(other, "touches?")}},
+		"fleet_session_edits": {ofSession(f.session, `"file":"/a/<b> & \"c\".go",`),
+			of(f.session, "edits?file="+url.QueryEscape(`/a/<b> & "c".go`)), []string{of(f.session, "edits?file=x")}},
+		"fleet_session_files": {ofSession(f.session, ""), of(f.session, "files?"), []string{of(other, "files?")}},
+		"fleet_session_file_read": {ofSession(f.session, `"offset":2,"path":"scratchpad/a.txt",`),
+			of(f.session, "file?path=scratchpad/a.txt&offset=2"), []string{of(f.session, "file?path=transcript.jsonl&offset=2")}},
+		"fleet_session_chats": {ofSession(f.session, ""), of(f.session, "chats?"), []string{of(other, "chats?")}},
+		"fleet_session_chat": {ofSession(f.session, `"direct":true,"before":7,"limit":20,`),
+			of(f.session, "chat?direct=true&before=7&limit=20"), []string{of(f.session, "chat?direct=false&before=7&limit=20")}},
+		"fleet_ended_sessions": {`{"archived":false,"limit":20,"machine_id":"` + machineID + `","unredacted":true}`,
+			"/ended-sessions?archived=false&limit=20&machine_id=" + machineID + "&", []string{"/ended-sessions?archived=false&limit=20&"}},
+	} {
+		approval := "approval=" + f.approval(tool, c.input, reader, "browser", alice, "0")
+		for range 2 {
+			if got := f.readAs(reader, c.path+approval); got.status != 200 {
+				t.Errorf("%s: %d %s", tool, got.status, got.raw)
+			}
+		}
+		for _, path := range c.not {
+			if got := f.readAs(reader, path+approval); got.status != 403 || got.body["reason"] != "approval-mismatch" {
+				t.Errorf("%s shows %s: %d %s", tool, path, got.status, got.raw)
+			}
+		}
+	}
 }

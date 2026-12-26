@@ -490,13 +490,19 @@ func TestAnApprovedCommandRunsOnceAndItsOutputIsRead(t *testing.T) {
 	r = result(s.agent("GET", as+"&no_output=true", ""))
 	expect(t, []any{r["exit_code"], r["output"], reads()}, []any{float64(3), nil, before})
 	// Only a person who may read the shell shows it, and then the audit names them.
-	shownBy := func(who string) answer {
-		return s.agent("GET", as+"&approval="+s.approval("fleet_action_get", "agent-1", "browser", who, "0"), "")
+	approvalOf := func(action, who string) string {
+		return s.approval("fleet_action_get", `{"action_id":"`+action+`","unredacted":true}`, "agent-1", "browser", who, "0")
 	}
+	shownBy := func(who string) answer { return s.agent("GET", as+"&approval="+approvalOf(id, who), "") }
 	before = reads()
 	got = shownBy("user:https://idp#bobby")
 	expect(t, []any{got.status, got.body["reason"], reads()}, []any{403, "approver-not-owner", before})
-	expect(t, strings.Contains(s.agent("GET", as+"&unredacted=true", "").raw, token), false)
+	// Nor does an approval of another action's output, or one that an asker of another kind got.
+	got = s.agent("GET", as+"&approval="+approvalOf(uuid(), alice), "")
+	expect(t, []any{got.status, got.body["reason"], reads()}, []any{403, "approval-mismatch", before})
+	got = s.agent("GET", strings.Replace(as, "=bearer", "=oidc", 1)+"&approval="+approvalOf(id, alice), "")
+	expect(t, []any{got.status, got.body["reason"], reads()}, []any{403, "approval-not-used", before})
+	expect(t, s.agent("GET", as+"&unredacted=true", "").status, 422)
 	expect(t, result(shownBy(alice))["output"], any("ok\ntoken "+token+" end\n"))
 	expect(t, s.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.shell-output' AND principal_id = $1 AND detail LIKE '%"unredacted":true%'`, alice), 1)
 	for _, table := range []string{"ai_audit", "fleet_assistant_actions", "ai_approvals"} {
