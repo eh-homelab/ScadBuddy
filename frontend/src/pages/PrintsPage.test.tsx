@@ -55,8 +55,8 @@ function searchBox(): HTMLElement {
 async function offered(user: UserEvent, key: string): Promise<string[]> {
   await user.clear(searchBox())
   await addToQueryBox(user, 'Search prints', `${key}:`)
-  await screen.findAllByRole('option')
-  return screen.getAllByRole('option').map((option) => option.textContent ?? '')
+  // The options found, not looked up again: a render in between can take them away for a moment.
+  return (await screen.findAllByRole('option')).map((option) => option.textContent ?? '')
 }
 
 function render(route = '/history') {
