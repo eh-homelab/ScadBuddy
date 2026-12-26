@@ -66,6 +66,7 @@ from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
 from tests.support.h3c import h3c_3mf, h3c_state
 from tests.support.native_app import (
     TAGGED,
+    TAGGED_UUID,
     UNTAGGED,
     app_state,
     call_in_loop,
@@ -504,10 +505,12 @@ def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
     states how many of the printer's hotends fit, so every filament is sliced for the flow
     chosen."""
     h3c_state(fake_lan.printer.state, p2="HS01 0.2")
+    fake_lan.printer.state["ams"]["ams"][0]["tray"][1]["tray_uuid"] = TAGGED_UUID
     fake_lan.printer.state["vir_slot"] = [
         {"id": "254", "tray_type": "PLA", "tray_color": "F5547CFF", "tray_info_idx": "GFA20"}
     ]
     row = lan_row(native_app, fake_lan, model="H3C")
+    spool = held_spool(native_app)
     output = make_output(native_app, model)
     view = native_app.get(f"/api/v1/print/outputs/{output}/choices", params={"printer": row}).json()
     stated: list[dict[str, Any]] = []
@@ -543,6 +546,17 @@ def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
     assert refusal(chosen(0, 1)) == wrong
     started = native_app.post(
         f"/api/v1/print/outputs/{output}/run", json=chosen(0, 1), headers=press()
+    )
+    assert started.status_code == 422, started.text
+    assert started.json()["detail"] == wrong
+
+    # #11972: the SB spool that tray holds, named by its number, is judged as the tray.
+    by_number = chosen(0, 1)
+    by_number["filament_plan"]["slots"][1]["spool_id"] = spool.number
+    by_number["filament_plan"]["ids"] = "sb"
+    assert refusal(by_number) == wrong
+    started = native_app.post(
+        f"/api/v1/print/outputs/{output}/run", json=by_number, headers=press()
     )
     assert started.status_code == 422, started.text
     assert started.json()["detail"] == wrong
@@ -1301,6 +1315,55 @@ def test_an_h3cs_sliced_file_prints_from_its_slots(
     [sent] = fake_lan.project_files()
     assert sent["ams_mapping"] == [28, 32]
     assert sent["ams_mapping2"] == [{"ams_id": 32, "slot_id": 0}, {"ams_id": 32, "slot_id": 4}]
+
+
+@NO_BAMBUDDY
+def test_an_sb_spool_in_a_wrong_h3c_slot_refuses_a_sliced_files_run(
+    native_app: TestClient, fake_lan: FakeLan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11972: the run judges an SB spool by the tray that holds it, as the dialog's check
+    does, before it is recorded. A check that cannot read the trays judges the trays chosen
+    alone, and does not fail: the start judges the spool's."""
+    h3c_state(fake_lan.printer.state, p5="HH01 0.4")
+    fake_lan.printer.state["ams"]["ams"][0]["tray"][1]["tray_uuid"] = TAGGED_UUID
+    row = lan_row(native_app, fake_lan, model="H3C")
+    spool = held_spool(native_app)
+    path = tmp_path / "two.gcode.3mf"
+    path.write_bytes(h3c_3mf())
+    base = f"/api/v1/print/library/{_upload(native_app, path).id}"
+    slots = [
+        {"slot_id": 1, "spool_id": tray_spool_id(32, 0)},
+        {"slot_id": 2, "spool_id": spool.number},
+    ]
+    body = {
+        "printer": row,
+        "copies": 1,
+        "filament_plan": {"slots": slots, "ids": "sb"},
+        "choices": {"nozzles": [{"size": "0.4"}], "tier": "standard"},
+    }
+    wrong = (
+        "AMS-3H slot 2 feeds a 0.4 mm Standard hotend, and filament 2 is sliced for"
+        " 0.4 mm High Flow."
+    )
+
+    checked = native_app.post(f"{base}/check", json=body)
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["start_refusal"] == wrong
+    refused = native_app.post(f"{base}/run", json=body, headers=press())
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == wrong
+    assert fake_lan.project_files() == []
+
+    async def broken(*_: Any) -> Any:
+        raise ConnectionError("Postgres is away")
+
+    monkeypatch.setattr("scadbuddy.filament.inventory.route_trays", broken)
+    checked = native_app.post(f"{base}/check", json=body)
+    assert checked.status_code == 200, checked.text
+    assert (checked.json()["errors"], checked.json()["start_refusal"]) == ([], None)
+    slots[1]["spool_id"] = tray_spool_id(32, 1)
+    checked = native_app.post(f"{base}/check", json=body)
+    assert checked.json()["start_refusal"] == wrong
 
 
 @NO_BAMBUDDY

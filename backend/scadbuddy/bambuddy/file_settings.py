@@ -143,8 +143,10 @@ class AuthorChanges(BaseModel):
     #: A list is enough to tell, whatever its length: a printer of one extruder states one
     #: value. The process options Bambu Studio writes as a list are its
     #: ``print_options_with_variant`` (``src/libslic3r/PrintConfig.cpp``), and
-    #: ``compatible_printers`` and ``post_process``, which no print takes (compared with
-    #: ``s_Preset_print_options``, ``src/libslic3r/Preset.cpp``, at v02.09.02.65, #11734).
+    #: ``compatible_printers``, which :func:`author_changes` does not read (:data:`_STRUCTURE`),
+    #: and ``post_process``, which :func:`fit` leaves out (`process_overrides.HOST_SIDE_KEYS`)
+    #: (compared with ``s_Preset_print_options``, ``src/libslic3r/Preset.cpp``, at
+    #: v02.09.02.65, #11734).
     per_variant: list[str] = Field(default_factory=list)
     #: Every filament, by slot from 1.
     filaments: dict[int, FilamentChanges] = Field(default_factory=dict)

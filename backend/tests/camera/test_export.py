@@ -266,6 +266,36 @@ async def test_the_sweep_reaches_old_files_past_a_page_of_young_ones(
     assert [o["Key"] for o in listed["Contents"]] == young
 
 
+async def test_a_sweep_lists_a_folder_with_nothing_old_only_so_far(
+    moto: RecorderSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11967: a person's still or timelapse waits for the sweep before it."""
+    monkeypatch.setattr(export, "SWEEP_MAX", 1)
+    monkeypatch.setattr(export, "SWEEP_PAGES", 2)
+    uploader = Uploader(moto)
+    try:
+        client = await uploader.client()
+        for n in range(4):
+            key = export_key("rec", RECORDING, f"{n:064x}")
+            await client.put_object(Bucket=moto.camera_s3_bucket, Key=key, Body=b"x")
+        pages: list[int] = []
+
+        class Counted:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(client, name)
+
+            async def list_objects_v2(self, **kwargs: Any) -> Any:
+                listed = await client.list_objects_v2(**kwargs)
+                pages.append(len(listed.get("Contents", [])))
+                return listed
+
+        counted: Any = Counted()
+        removed = await sweep_exports(counted, moto.camera_s3_bucket, "rec", datetime.now(UTC))
+    finally:
+        await uploader.aclose()
+    assert (removed, pages) == (0, [1, 1])
+
+
 async def test_an_export_past_its_day_is_kept_while_a_url_may_name_it(
     moto: RecorderSettings,
 ) -> None:
