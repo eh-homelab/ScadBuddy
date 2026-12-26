@@ -315,6 +315,17 @@ it('keeps a picked state pressed while the search leaves no session in it', asyn
   expect(rows(await sessionList())).toHaveLength(4)
 })
 
+it('keeps a picked state pressed once no session is in it any more, and says so (#11479)', async () => {
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?state=busy' })
+  expect(rows(await sessionList()).map(heading)).toEqual(['9a8b7c6d', 'c8b24e1d'])
+  setFleetSessions(FLEET_SESSIONS.map((session) => ({ ...session, hosts: session.hosts.map((host) => (host.status === 'busy' ? { ...host, status: 'idle' } : host)) })))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  expect(await screen.findByText('No session here is under “Working” now.')).toBeInTheDocument()
+  const byState = screen.getByRole('group', { name: 'Show the sessions that are' })
+  expect(within(byState).getByRole('button', { name: 'Working 0' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByRole('list', { name: 'Sessions' })).not.toBeInTheDocument()
+})
+
 it('says the fleet is on the LAN host only where the path is absent, with no error', async () => {
   setFleetAbsent()
   renderPage(<FleetPage />)
