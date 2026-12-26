@@ -1431,6 +1431,16 @@ it('types into a session in a tmux pane, and shows only its length (#9413)', asy
   expect(await screen.findByText('15 characters: not done, the tmux pane is gone')).toBeInTheDocument()
 })
 
+it('offers no "Type" on a session in a pane of a machine that the person may not command (#11569)', async () => {
+  setFleetTmux({ send: true })
+  refuseTmux()
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  // The row has read the tmux state: it says why the terminal does not open.
+  expect(await within(rowOf(list, '3c9bebac')).findByRole('link', { name: 'Not your machine: why session 3c9bebac shows no terminal' })).toBeInTheDocument()
+  expect(within(list).queryByRole('button', { name: /^Type into session/ })).not.toBeInTheDocument()
+})
+
 it('holds a text with a control character and says why (#9413)', async () => {
   setFleetTmux({ send: true })
   const { user } = renderPage(<FleetPage />)
