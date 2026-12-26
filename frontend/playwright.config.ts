@@ -32,7 +32,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  // The mocked suite shares nothing but a static server: msw answers inside each page. Two
+  // The mocked specs talk to msw inside each page, not to a shared backend, so they can run
+  // side by side. One that needs its tests in order says so: `mode: 'serial'`. Two
   // workers and not one per CPU: a page with the 3D view draws on several CPUs, and with
   // four at once it missed the 5 s limit of `expect` (#11952). A real backend's data is
   // shared, so its specs run one by one.
