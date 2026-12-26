@@ -19,6 +19,7 @@ import { UploadsNote } from '../components/fleet/UploadsMark'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageProblem } from '../components/PageState'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
+import { formatCost } from '../lib/decimal'
 import { formatFullTime, timeAgo } from '../lib/format'
 import { useSubscription } from '../lib/realtime'
 
@@ -111,6 +112,7 @@ export function FleetSessionPage() {
             <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
           </div>
           {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} sessionId={id} host={host} onArchived={touches.setArchived} onRefreshed={touches.setPush} />)}
+          {touches.page && <SessionFacts page={touches.page} />}
           {touches.page && <SessionRefs refs={touches.page.refs} />}
         </header>
 
@@ -268,6 +270,25 @@ function HostLine({
         <PushNote push={host.push} hostname={host.hostname} live={host.live} className="basis-full" />
       ) : (
         <UploadsNote uploads={host.uploads} hostname={host.hostname} endedAt={endedAt(host)} className="basis-full" />
+      )}
+    </div>
+  )
+}
+
+/** #11881 — where the session is on claude.ai and what it cost, as its own transcript says. */
+function SessionFacts({ page }: { page: TouchesPage }) {
+  if (!page.claude_session && page.cost_usd == null) return null
+  return (
+    <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+      {page.claude_session && (
+        <a href={`https://claude.ai/code/${encodeURIComponent(page.claude_session)}`} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+          Open on claude.ai
+        </a>
+      )}
+      {page.cost_usd != null && (
+        <span title="What Claude Code counted when the session last closed, at API prices. A Claude plan is not charged per session.">
+          <span className="text-muted-foreground">Cost</span> {formatCost(String(page.cost_usd), 'USD', 2)}
+        </span>
       )}
     </div>
   )
