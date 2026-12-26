@@ -38,6 +38,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/credshape"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/temporalx"
@@ -74,11 +75,20 @@ const (
 	// wordMax is the most characters of a word the index keeps; a longer one is found by its start.
 	wordMax = 64
 
-	searchTableMigration = "20261225T1747Z_fleet_transcript_search"
-	queryMax             = 200
-	termsMax             = 10
-	matchesDefault       = 20
-	matchesMax           = 100
+	searchTableMigration = "20261225T2055Z_fleet_transcript_text_version"
+	// searchTextVersion is how TextsOf reads a chunk. 1 finds a credential that a character that does not
+	// show splits (#11811); renew looks for one in the texts of version 0.
+	searchTextVersion = 1
+	// renewBudget is how long one run renews, and renewBatch how many chunks one transaction looks through:
+	// the redaction reads about half a megabyte a second (measured 2026-12-26 on a text of 1.8 kB).
+	renewBudget = 30 * time.Second
+	renewBatch  = 16
+	// cutMark stands where ends cut a text.
+	cutMark        = "\n[…]\n"
+	queryMax       = 200
+	termsMax       = 10
+	matchesDefault = 20
+	matchesMax     = 100
 	// snippetMax is about how many bytes of a text a match answers.
 	snippetMax = 400
 	// commonWords is how many texts may hold a search's words before it reads them by time.
@@ -112,12 +122,13 @@ func TextsOf(raw []byte) []Text {
 	_, at := lineTime(l.Timestamp)
 	var out []Text
 	add := func(kind, tool, body string, max int) {
-		// A text with a NUL is left out: Postgres refuses the NUL, and taking it out can join or
-		// split a credential so that Redact misses it. Such text is often a process's environment.
+		// A text with a NUL is left out: Postgres refuses the NUL, and such text is often a process's
+		// environment. Terminal sequences and characters that do not show are taken out: a credential
+		// can stand around one, so RedactBroken gets the places.
 		if strings.Contains(body, "\x00") {
 			return
 		}
-		body = Redact(strings.ToValidUTF8(body, "\uFFFD"))
+		body = credshape.RedactBroken(plain(strings.ToValidUTF8(body, "\uFFFD")))
 		if body = ends(body, max); strings.TrimSpace(body) != "" {
 			out = append(out, Text{Kind: kind, Tool: strings.ReplaceAll(tool, "\x00", ""), UUID: strings.ReplaceAll(l.UUID, "\x00", ""), Body: body, At: at})
 		}
@@ -192,7 +203,7 @@ func ends(text string, max int) string {
 	for tail < len(text) && !utf8.RuneStart(text[tail]) {
 		tail++
 	}
-	return text[:head] + "\n[…]\n" + text[tail:]
+	return text[:head] + cutMark + text[tail:]
 }
 
 var wordPattern = regexp.MustCompile(`[a-z0-9]+`)
@@ -272,7 +283,7 @@ type indexedText struct {
 }
 
 // Run drops the texts of files and generations that are gone, and of files with an indexed chunk whose
-// blob is gone, then indexes the chunks that wait, the newest first, until none is left, the budget
+// blob is gone, renews what an older searchTextVersion read, then indexes the chunks that wait, the newest first, until none is left, the budget
 // ends, or a standby is behind (standbyBehind) after the first batch: a new line is still found then.
 func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	var out Indexed
@@ -298,6 +309,9 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			WHERE i.file_id = lost.file_id AND i.generation = lost.generation)
 		DELETE FROM fleet_transcript_texts t USING lost
 		WHERE t.file_id = lost.file_id AND t.generation = lost.generation`); err != nil {
+		return out, err
+	}
+	if err := s.renew(ctx); err != nil {
 		return out, err
 	}
 	budget := s.Budget
@@ -357,6 +371,94 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			return out, nil
 		}
 	}
+}
+
+// renew looks through the chunks that an older searchTextVersion read, for renewBudget or until a standby is
+// behind. A chunk with a text that can hold a credential that version missed (maySplit) loses its texts and
+// waits for the index again; the others stay as they are.
+func (s *SearchIndex) renew(ctx context.Context) error {
+	for end := time.Now().Add(renewBudget); time.Now().Before(end); {
+		var file, generation int64
+		var offsets []int64
+		// The version is in the text: a plan for any version cannot use fleet_transcript_text_chunks_renew_idx.
+		err := s.Pool.QueryRow(ctx, fmt.Sprintf(`WITH one AS (SELECT file_id, generation FROM fleet_transcript_text_chunks
+				WHERE version < %[1]d AND indexed_at IS NOT NULL LIMIT 1)
+			SELECT file_id, generation, array_agg(byte_offset ORDER BY byte_offset) FROM (
+				SELECT i.file_id, i.generation, i.byte_offset FROM fleet_transcript_text_chunks i JOIN one USING (file_id, generation)
+				WHERE i.version < %[1]d AND i.indexed_at IS NOT NULL ORDER BY i.byte_offset LIMIT $1) i
+			GROUP BY file_id, generation`, searchTextVersion), renewBatch).Scan(&file, &generation, &offsets)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		behind, err := s.standbyBehind(ctx)
+		if err != nil {
+			return err
+		}
+		if behind {
+			slog.WarnContext(ctx, "a standby is behind: the fleet transcript texts of an older version wait to be renewed")
+			return nil
+		}
+		if err := s.renewChunks(ctx, file, generation, offsets); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// renewChunks is renew of chunks of one file, whose offsets ascend. A text's line_end is after its chunk's
+// offset and at most the next one's.
+func (s *SearchIndex) renewChunks(ctx context.Context, file, generation int64, offsets []int64) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		ends, err := queryAll(ctx, tx, pgx.RowTo[int64], `SELECT COALESCE((SELECT min(c.byte_offset) FROM fleet_session_file_chunks c
+				WHERE c.file_id = $1 AND c.generation = $2 AND c.byte_offset > o), 9223372036854775807)
+			FROM unnest($3::bigint[]) WITH ORDINALITY u (o, n) ORDER BY n`, file, generation, offsets)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT line_end, body FROM fleet_transcript_texts
+			WHERE file_id = $1 AND generation = $2 AND line_end > $3 AND line_end <= $4`, file, generation, offsets[0], ends[len(ends)-1])
+		if err != nil {
+			return err
+		}
+		again := map[int]bool{}
+		var at int64
+		var body string
+		if _, err := pgx.ForEachRow(rows, []any{&at, &body}, func() error {
+			// The last chunk that starts before the line's end.
+			i, _ := slices.BinarySearch(offsets, at)
+			if i--; at <= ends[i] && !again[i] && maySplit(body) {
+				again[i] = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for i := range again {
+			if _, err := tx.Exec(ctx, `WITH chunk AS (DELETE FROM fleet_transcript_text_chunks
+					WHERE file_id = $1 AND generation = $2 AND byte_offset = $3)
+				DELETE FROM fleet_transcript_texts WHERE file_id = $1 AND generation = $2 AND line_end > $3 AND line_end <= $4`,
+				file, generation, offsets[i], ends[i]); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `UPDATE fleet_transcript_text_chunks SET version = $4
+			WHERE file_id = $1 AND generation = $2 AND byte_offset = ANY($3)`, file, generation, offsets, searchTextVersion)
+		return err
+	})
+}
+
+// maySplit is whether a text of version 0, which kept the characters that do not show, holds a credential
+// that one splits, or can hold a part of one: beside Redacted, which can stand for the part before such a
+// character alone, or beside the cut, which can have taken that character away.
+func maySplit(body string) bool {
+	if strings.Contains(body, credshape.Redacted) || strings.Contains(body, cutMark) {
+		return true
+	}
+	text, breaks := plain(body)
+	return len(breaks) > 0 && credshape.RedactBroken(text, breaks) != text
 }
 
 // standbyBehind says whether a replication slot keeps more than KeptWAL.
@@ -462,19 +564,20 @@ func (s *SearchIndex) record(ctx context.Context, chunks []waitingChunk) (int64,
 				failed++
 				slog.WarnContext(ctx, "a fleet transcript chunk could not be indexed for search; it is tried again later",
 					"error", c.err.Error())
-				if _, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks (file_id, generation, byte_offset, retry_at)
-					VALUES ($1, $2, $3, now() + $4::interval) ON CONFLICT (file_id, generation, byte_offset)
-					DO UPDATE SET retry_at = EXCLUDED.retry_at WHERE fleet_transcript_text_chunks.indexed_at IS NULL`,
-					c.file, c.generation, c.offset, searchRetryAfter.String()); err != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks (file_id, generation, byte_offset, retry_at, version)
+					VALUES ($1, $2, $3, now() + $4::interval, $5) ON CONFLICT (file_id, generation, byte_offset)
+					DO UPDATE SET retry_at = EXCLUDED.retry_at, version = EXCLUDED.version WHERE fleet_transcript_text_chunks.indexed_at IS NULL`,
+					c.file, c.generation, c.offset, searchRetryAfter.String(), searchTextVersion); err != nil {
 					return err
 				}
 				continue
 			}
-			tag, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks AS i (file_id, generation, byte_offset, indexed_at)
-				SELECT c.file_id, c.generation, c.byte_offset, now() FROM fleet_session_file_chunks c
+			tag, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks AS i (file_id, generation, byte_offset, indexed_at, version)
+				SELECT c.file_id, c.generation, c.byte_offset, now(), $4 FROM fleet_session_file_chunks c
 				WHERE c.file_id = $1 AND c.generation = $2 AND c.byte_offset = $3 AND `+blobThere+`
 				ON CONFLICT (file_id, generation, byte_offset)
-				DO UPDATE SET indexed_at = now(), retry_at = NULL WHERE i.indexed_at IS NULL`, c.file, c.generation, c.offset)
+				DO UPDATE SET indexed_at = now(), retry_at = NULL, version = EXCLUDED.version WHERE i.indexed_at IS NULL`,
+				c.file, c.generation, c.offset, searchTextVersion)
 			if err != nil {
 				return err
 			}
@@ -757,12 +860,14 @@ func (f *Files) search(r *http.Request) (any, error) {
 			}
 		}
 		rows, err := tx.Query(ctx, fmt.Sprintf(`WITH hit AS MATERIALIZED (
-				SELECT t.id, t.at, t.kind, t.tool, t.uuid, t.line_end, t.generation, t.body, f.session_id, f.machine_id, f.path
+				SELECT t.id, t.file_id, t.at, t.kind, t.tool, t.uuid, t.line_end, t.generation, t.body, f.session_id, f.machine_id, f.path
 				FROM fleet_transcript_texts t
 				JOIN fleet_session_files f ON f.id = t.file_id AND f.generation = t.generation
 				WHERE %s ORDER BY t.at DESC, t.id DESC LIMIT $%d)
 			SELECT hit.id, hit.at, hit.kind, hit.tool, hit.uuid, hit.line_end, hit.generation, hit.body,
-				hit.session_id::text, hit.path, h.name, m.hostname, h.cwd
+				hit.session_id::text, hit.path, h.name, m.hostname, h.cwd, COALESCE((SELECT i.version
+					FROM fleet_transcript_text_chunks i
+					WHERE i.file_id = hit.file_id AND i.generation = hit.generation AND i.byte_offset < hit.line_end ORDER BY i.byte_offset DESC LIMIT 1), 0)
 			FROM hit
 			LEFT JOIN fleet_session_hosts h ON h.session_id = hit.session_id AND h.machine_id = hit.machine_id
 			LEFT JOIN fleet_machines m ON m.id = hit.machine_id
@@ -774,15 +879,20 @@ func (f *Files) search(r *http.Request) (any, error) {
 			id, end, generation int64
 			at                  time.Time
 			body                string
+			version             int
 			x                   match
 		)
 		_, err = pgx.ForEachRow(rows, []any{&id, &at, &x.Kind, &x.Tool, &x.UUID, &end, &generation, &body,
-			&x.SessionID, &x.Path, &x.Name, &x.Hostname, &x.Cwd}, func() error {
+			&x.SessionID, &x.Path, &x.Name, &x.Hostname, &x.Cwd, &version}, func() error {
 			if int64(len(matches)) == limit {
 				next = &last
 				return nil
 			}
 			x.At, x.Cursor, x.Snippet = crud.Time(at), eventCursor(generation, end), excerpt(body, first)
+			if version < searchTextVersion && maySplit(body) {
+				// renew has not come to it yet.
+				x.Snippet = credshape.Redacted
+			}
 			matches, last = append(matches, x), fmt.Sprintf("%d.%d", at.UnixMicro(), id)
 			return nil
 		})

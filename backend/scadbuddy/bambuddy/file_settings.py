@@ -140,6 +140,11 @@ class AuthorChanges(BaseModel):
     settings: dict[str, ProcessValue] = Field(default_factory=dict)
     #: The keys of ``settings`` the file states as a list, one value per extruder variant:
     #: one whose values are all the same is a single value in ``settings`` (:func:`_same`).
+    #: A list is enough to tell, whatever its length: a printer of one extruder states one
+    #: value. The process options Bambu Studio writes as a list are its
+    #: ``print_options_with_variant`` (``src/libslic3r/PrintConfig.cpp``), and
+    #: ``compatible_printers`` and ``post_process``, which no print takes (compared with
+    #: ``s_Preset_print_options``, ``src/libslic3r/Preset.cpp``, at v02.09.02.65, #11734).
     per_variant: list[str] = Field(default_factory=list)
     #: Every filament, by slot from 1.
     filaments: dict[int, FilamentChanges] = Field(default_factory=dict)

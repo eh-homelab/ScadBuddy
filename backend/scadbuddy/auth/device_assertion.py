@@ -13,7 +13,8 @@ the label of the route core sends it to (:data:`ROUTE_ANSWER`, :data:`ROUTE_PHOT
 checks one verifies with its own, and an answer's assertion is no photo's. The answer route
 checks :data:`ROUTE_ANSWER` and the attachment route :data:`ROUTE_PHOTO`; core mints
 :data:`ROUTE_IMAGE` for the image read and :data:`ROUTE_LABELS` for a task's labels file
-(#10360), which this API serves without reading the header. An
+(#10360), which this API serves without reading the header. The printers' read checks
+:data:`ROUTE_PRINTERS` (#11911): it is of no task, and names :data:`PRINTERS` in its place. An
 assertion is not single-use: within its 60 seconds it can be sent again to the same task and
 route, which only core does (a retry). A task id holds no ``.``, which core refuses. Go's copy
 is `tools/go/core/internal/devices/assert.go`; both are held to
@@ -39,11 +40,15 @@ DEVICE_ASSERTION_HEADER = "x-scadbuddy-device-assertion"
 #: The HKDF label of :func:`device_assertion_key`.
 DEVICE_ASSERTION_KEY_INFO = b"scadbuddy:devices:task-answer:v1"
 #: The routes' labels in the MAC (Go's `RouteAnswer`, `RoutePhoto`, `RouteImage`,
-#: `RouteLabels`).
+#: `RouteLabels`, `RoutePrinters`).
 ROUTE_ANSWER = "device-answer"
 ROUTE_PHOTO = "device-photo"
 ROUTE_IMAGE = "device-image"
 ROUTE_LABELS = "device-labels"
+ROUTE_PRINTERS = "device-printers"
+#: What a :data:`ROUTE_PRINTERS` assertion names where the others name a task (Go's
+#: `assertedPrinters`).
+PRINTERS = "printers"
 #: Where `auth/check.py` puts the ``(label, task id, DeviceAnswerer)`` of an assertion it
 #: admitted (#8626), which the route then takes as is, so a check at the route that would
 #: now fail (its 60 seconds ran out between the two) cannot serve the request as anonymous.

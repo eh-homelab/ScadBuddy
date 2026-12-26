@@ -465,11 +465,14 @@ export function FlowTriggers({
 }) {
   const triggers = useAsync(() => api.listFlowTriggers(name), [name])
   const [params, setParams] = useSearchParams()
-  const asked = params.get('on')
+  // An empty `?on=` names no event: it is as no link.
+  const asked = params.get('on') || null
   const on = entryOf(asked ?? '')?.kind
-  const [creating, setCreating] = useState(on !== undefined && !disabled)
+  const [pressed, setPressed] = useState(false)
+  // The link's trigger stays open until `close` takes `?on=` away, and opens when the flow is unarchived on the page.
+  const creating = pressed || (on !== undefined && !disabled)
   function close() {
-    setCreating(false)
+    setPressed(false)
     if (params.has('on')) {
       setParams(
         (now) => {
@@ -485,7 +488,7 @@ export function FlowTriggers({
       <div className="mb-2 flex items-center gap-2">
         <h2 className="text-[13px] font-medium">Triggers</h2>
         {!disabled && (
-          <Button variant="outline" size="sm" className="ml-auto" onClick={() => setCreating(true)} {...USER_ONLY}>
+          <Button variant="outline" size="sm" className="ml-auto" onClick={() => setPressed(true)} {...USER_ONLY}>
             New trigger…
           </Button>
         )}

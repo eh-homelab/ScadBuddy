@@ -55,7 +55,8 @@ class OperationKind:
     #: task holds the answer, which no record holds, so its route reads the task.
     run: RunFn
     #: 1 unless Bambuddy dedupes the effect (§4.2: a repeat never repeats the effect).
-    #: Above 1, a transient Bambuddy failure is retried too, not only a crash (#1144).
+    #: Above 1, a failure that may pass (`bambuddy/errors.py` `tried_again`) is retried too,
+    #: not only a crash (#1144).
     run_attempts: int = 1
     queue: Queue = "bambuddy"
     #: How long one run may take; the workflow's ``RUN_TIMEOUT`` when None.

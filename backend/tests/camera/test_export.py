@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+from scadbuddy.camera import export
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.export import EXPORT_KEEP, URL_LIFE, exists, export_key, sweep_exports
 from scadbuddy.camera.presign_seal import (
@@ -223,6 +224,46 @@ async def test_the_sweep_deletes_exports_past_their_day_and_nothing_else(
         await uploader.aclose()
     assert (kept, removed) == (0, 2)
     assert [o["Key"] for o in listed["Contents"]] == [segment]
+
+
+async def test_the_sweep_reaches_old_files_past_a_page_of_young_ones(
+    moto: RecorderSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keys sort by name, so young ones can fill the listing's first page (#11903)."""
+    monkeypatch.setattr(export, "SWEEP_MAX", 2)
+    young = [export_key("rec", RECORDING, f"{n:064x}") for n in range(5)]
+    old = [export_key("rec", RECORDING, f"f{n:063x}") for n in range(3)]
+    uploader = Uploader(moto)
+    try:
+        client = await uploader.client()
+
+        class Aged:
+            """The bucket, which stamps each file at its put, with the ``old`` ones past their
+            time."""
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(client, name)
+
+            async def list_objects_v2(self, **kwargs: Any) -> Any:
+                listed = await client.list_objects_v2(**kwargs)
+                for found in listed.get("Contents", []):
+                    if found["Key"] in old:
+                        found["LastModified"] -= EXPORT_KEEP + URL_LIFE + timedelta(minutes=1)
+                return listed
+
+        for key in (*young, *old):
+            await client.put_object(Bucket=moto.camera_s3_bucket, Key=key, Body=b"x")
+        aged: Any = Aged()
+        # At most SWEEP_MAX go in one sweep; the next takes the rest.
+        removed = [
+            await sweep_exports(aged, moto.camera_s3_bucket, "rec", datetime.now(UTC))
+            for _ in range(3)
+        ]
+        listed = await client.list_objects_v2(Bucket=moto.camera_s3_bucket)
+    finally:
+        await uploader.aclose()
+    assert removed == [2, 1, 0]
+    assert [o["Key"] for o in listed["Contents"]] == young
 
 
 async def test_an_export_past_its_day_is_kept_while_a_url_may_name_it(

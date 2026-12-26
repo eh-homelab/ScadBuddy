@@ -602,10 +602,32 @@ func (d *dir) unsent(name string) (*fs.Inode, *file) {
 	if child == nil {
 		return nil, nil
 	}
-	if n, ok := child.Operations().(*file); ok && (n.current().ID == 0 || n.entry() != nil) {
+	if n, ok := child.Operations().(*file); ok && (n.entry() != nil || n.creating(d.id, name)) {
 		return child, n
 	}
 	return nil, nil
+}
+
+// creating is whether the node is a file created here as name in folderID, not uploaded
+// or queued yet and not removed since. go-fuse's tree alone cannot say: a lookup in
+// flight during an unlink or a rename adds the node back under the name it had.
+func (n *file) creating(folderID int, name string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.file.ID == 0 && n.queued == nil && !n.removed && n.file.Name == name && n.file.FolderID == folderID
+}
+
+// markRemoved records that child, if it is a file, is unlinked or that another took its name,
+// so a write still open on it sends nothing (pending.upload).
+func markRemoved(child *fs.Inode) {
+	if child == nil {
+		return
+	}
+	if n, ok := child.Operations().(*file); ok {
+		n.mu.Lock()
+		n.removed = true
+		n.mu.Unlock()
+	}
 }
 
 func (d *dir) Readdir(ctx context.Context) (_ fs.DirStream, errno syscall.Errno) {
@@ -632,7 +654,7 @@ func (d *dir) Readdir(ctx context.Context) (_ fs.DirStream, errno syscall.Errno)
 	for name, child := range d.Children() {
 		_, isListed := l.files[name]
 		if _, isQueued := l.queued[name]; !isListed && !isQueued {
-			if n, ok := child.Operations().(*file); ok && n.current().ID == 0 && n.entry() == nil {
+			if n, ok := child.Operations().(*file); ok && n.creating(d.id, name) {
 				entries = append(entries, fuse.DirEntry{Name: name, Mode: syscall.S_IFREG, Ino: child.StableAttr().Ino})
 			}
 		}
@@ -670,6 +692,9 @@ type file struct {
 	// for a lookup and not added yet is not forgotten, where Inode.Forgotten says it is.
 	// go-fuse may add the node again after it, so read it through dropped.
 	forgotten atomic.Bool
+	// removed is set once the file is unlinked or another is renamed over it. go-fuse's tree
+	// cannot tell: a lookup in flight meanwhile adds the node back under its name (#11418).
+	removed bool
 }
 
 // OnForget marks the node forgotten, so a later lookup of its queued write makes a new

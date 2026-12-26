@@ -107,6 +107,10 @@ function sourceText(item: NeedsYouItem): string {
   }
 }
 
+/** What to do about an awaited spool: the prints that wait for it may be on several printers. */
+const loadSpoolText = (prints: number): string =>
+  prints > 1 ? 'Load it into a tray of a printer that waits for it, and the prints there start.' : 'Load it into a tray of the printer and the print starts.'
+
 /** What it asks. */
 function askText(item: NeedsYouItem): string {
   switch (item.kind) {
@@ -127,7 +131,7 @@ function askText(item: NeedsYouItem): string {
         const what = item.tray.label || 'the planned filament'
         return `The tray chosen for this print no longer holds ${what}. Load ${what} into a tray of ${trayWaitPlace(item.tray)} and the print starts.`
       }
-      return `${awaitedSpoolTitle(item.spool)}${item.spool.names?.location ? `. It is stored in ${item.spool.names.location}` : ''}. Load it into a tray of the printer and the print starts.`
+      return `${awaitedSpoolTitle(item.spool)}${item.spool.names?.location ? `. It is stored in ${item.spool.names.location}` : ''}. ${loadSpoolText(item.spool.awaited_by?.length ?? 0)}`
     case 'task':
       return "A flow run waits for your answer. Open the task to answer it on the run's page."
     case 'mesh-check':

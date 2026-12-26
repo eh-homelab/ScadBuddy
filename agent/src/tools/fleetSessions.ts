@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { ownerOf } from '../approvals/mcp.js'
 import { fleetClient, type ActionInput, type FleetAction, type FleetMachine, type FleetMachines } from '../api/fleetSessions.js'
+import { UNREDACTED, unredactedQuery } from './fleetReader.js'
 import { defineTool, json, type Tool, ToolError, type ToolContext } from './registry.js'
 
 // #9454, #11773: what the Fleet page lets a person do, as tools, through Go core
@@ -10,7 +11,7 @@ import { defineTool, json, type Tool, ToolError, type ToolContext } from './regi
 // person. That approval is the gate, so these tools park for no second one here (`approval: 'none'`),
 // as device_call_confirm.
 //
-// A text (a prompt, a message, a summary) stays out of the audit log: `withoutFleetText`
+// A text (a prompt, a command, a message, a summary) stays out of the audit log: `withoutFleetText`
 // gives its length and SHA-256.
 
 /** core `SummaryMax`. */
@@ -29,11 +30,19 @@ const HINTS: Record<string, string> = {
   'machine-offline': ' The machine is not live (fleet_machines): ask the user to turn it on or start fleetd there.',
   'unknown-machine': ' Read fleet_machines for the machines.',
   'unknown-session': ' Read fleet_sessions_list for the live sessions.',
+  'unknown-shell': ' There is no such shell, or the person who approved it may not use it: only the person who opened it and the machine\'s person may.',
   'unknown-dir': " The directory is not one of the machine's `dirs` (fleet_machines).",
   'not-in-tmux': ' The session does not run in tmux: fleet_session_adopt brings a live one there.',
   'too-many-actions': ' Ask the user to decide the actions that wait.',
   'too-many-commands': ' The machine already holds as many commands as it may: try again in a few minutes.',
+  'too-many-shells': ' Stop a shell that runs there first (fleet_shells_list, fleet_shell_stop).',
+  'relay-off': ' The server does not relay live terminals.',
+  'too-many-terminals': ' Close a terminal of the Fleet page first.',
   'continue-too-soon': ' Each target takes one continue a minute: confirm it again in a minute.',
+  'fleetd-too-old': " The machine's fleetd has no recorded shells: update it.",
+  'start-timeout': ' The machine did not start the shell in time, and it will not start later.',
+  'asker-signed-out': ' Whoever asks for a shell or a command must be signed in: a user in ScadBuddy, an MCP client with a token of its own.',
+  'approver-not-asker': ' Only the person who asked for it may approve it.',
   'not-migrated': ' ScadBuddy still updates its database: try again in a minute.',
   'approval-mismatch': ' Pass the same input as in the call that asked.',
   'approval-not-a-person': ' A person must approve it in the ScadBuddy UI. Ask again without action_id.',
@@ -63,7 +72,7 @@ const NEXT: Record<string, string> = {
     'whole input). Then call this tool again with this action_id and the same input. The approval ends after 10 minutes.',
   approved: 'Approved, not run: call the tool again with this action_id and the same input.',
   running: 'It runs. Read fleet_action_get in a few seconds.',
-  unknown: 'It may or may not have run: read the fleet (fleet_sessions_list) before you ask again.',
+  unknown: 'It may or may not have run: read the fleet (fleet_sessions_list, fleet_shells_list) before you ask again.',
   expired: 'It ended with nothing done: no one approved it in time.',
   used: 'It was already used, and how it ended is no longer kept. To do it again, ask again without action_id.',
   denied: 'The user denied it. Nothing happened.',
@@ -129,7 +138,13 @@ function nextOf(action: FleetAction): string | undefined {
     }
     return undefined
   }
+  if (action.tool === 'fleet_command_run' && its !== 'ended') {
+    return its === 'running'
+      ? 'The command runs. Read fleet_action_get for its output so far and, once it ended, its exit code. fleet_shell_stop stops it.'
+      : 'The machine has not been heard from about it for a while: read fleet_action_get later.'
+  }
   if (action.tool === 'fleet_machine_rescan' && result.pending === true) return 'Read fleet_action_get in a minute: the machine has not checked yet.'
+  if (action.tool === 'fleet_shell_open') return 'A person uses it on the Fleet page (/fleet on ScadBuddy). fleet_shell_stop stops it.'
   return undefined
 }
 
@@ -145,7 +160,7 @@ function shown(action: FleetAction) {
 }
 
 /** The inputs that hold a person's or the assistant's own words. */
-const TEXTS = ['prompt', 'text']
+const TEXTS = ['prompt', 'text', 'command']
 
 /** A fleet tool's input as the audit log keeps it: each text's length and SHA-256, never the text. */
 export function withoutFleetText(tool: string, input: Record<string, unknown>): Record<string, unknown> {
@@ -174,6 +189,24 @@ const chars = (value: string) => `${[...value].length} characters`
 
 const ACTION_ID = z.string().uuid().optional().describe('The `action_id` of the call that asked, once the user approved it')
 
+/**
+ * Refuses a call that is not a direct MCP caller's. A call from an assistant session runs as the session's
+ * owner, but another browser caller may have written the turn (sessions/protocol.ts `sameOwner`), and a
+ * flow's has no asker either, so no one can say who asks for the shell or reads its output.
+ */
+function direct(ctx: ToolContext): void {
+  if (!isDirect(ctx)) {
+    throw new ToolError(
+      'an assistant session cannot use shells or commands on fleet machines: its calls do not say who wrote the turn. ' +
+        'Use an MCP client with a token of its own, or the Fleet page',
+    )
+  }
+}
+const isDirect = (ctx: ToolContext): boolean =>
+  ctx.gate === undefined && ctx.session === undefined && ctx.flowTurn === undefined && ctx.principal.kind !== 'flow'
+const SHELL_TOOLS = ['fleet_shell_open', 'fleet_command_run', 'fleet_shell_stop']
+const DIRECT = 'Only for a direct MCP caller, not from an assistant session.'
+
 type ActionSpec<S extends z.ZodRawShape> = {
   name: string
   label: string
@@ -193,7 +226,7 @@ function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
     name: spec.name,
     label: spec.label,
     description:
-      `${spec.does} A person must approve it: the first call does nothing and answers \`status: pending_approval\` with ` +
+      `${spec.does} ${SHELL_TOOLS.includes(spec.name) ? `${DIRECT} ` : ''}A person must approve it: the first call does nothing and answers \`status: pending_approval\` with ` +
       '`action_id`; the pending action in the ScadBuddy UI shows the machine and the whole input. Once the user approved it, call ' +
       'again with `action_id` and the same input. That does it once (the same call again answers the same action), as the person ' +
       `who approved it, who must be one who may do it on the Fleet page. fleet_action_get reads the outcome. ${NEEDS}`,
@@ -206,6 +239,7 @@ function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
     title: (args) => spec.title(args as Args),
     summarize: (args) => spec.line(args as Args),
     handler: async (args, ctx) => {
+      if (SHELL_TOOLS.includes(spec.name)) direct(ctx)
       const id = (args as { action_id?: string }).action_id
       const body = { ...(await spec.body(args as Args, ctx)), tool: spec.name, asked_by: ownerOf(ctx.principal) }
       const client = fleetClient(ctx.backend)
@@ -249,7 +283,7 @@ export const fleetSessionTools = [
     label: "List the fleet's machines",
     description:
       "The fleet's machines (each runs fleetd): `machine_id`, `hostname`, `os`, `last_seen`, `live` (it reported in the last " +
-      '10 minutes) and `dirs`, the directories a new session may start in: those its sessions ran in, newest ' +
+      '10 minutes) and `dirs`, the directories a new session, shell or command may start in: those its sessions ran in, newest ' +
       `first. \`spawn\` is whether the setting fleet_tmux_spawn lets fleet_session_start work. ${NEEDS}`,
     input: z.object({}),
     risk: 'read',
@@ -274,6 +308,26 @@ export const fleetSessionTools = [
         signal: ctx.signal,
       })
       return json(await fleetOk(read, "list the fleet's sessions"))
+    },
+  }),
+  defineTool({
+    name: 'fleet_shells_list',
+    label: "List the fleet's recorded shells",
+    description:
+      'The recorded shells and commands that your own approved actions opened on fleet machines (for a person signed in, every shell the Fleet page shows them), the newest first: `shell_id`, `kind` (shell or command), machine, ' +
+      `directory, \`state\`, times and \`exit_code\`. Neither the command nor the output is here. ${DIRECT} ${NEEDS}`,
+    input: z.object(LIST),
+    risk: 'read',
+    source: SOURCE,
+    routes: [],
+    handler: async (args, ctx) => {
+      direct(ctx)
+      const { kind, id } = ownerOf(ctx.principal)
+      const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/shells', {
+        params: { query: { ...(await listQuery(args, ctx)), asked_by_kind: kind, asked_by_id: id } },
+        signal: ctx.signal,
+      })
+      return json(await fleetOk(read, "list the fleet's shells"))
     },
   }),
   action({
@@ -392,6 +446,39 @@ export const fleetSessionTools = [
     line: ({ session_id, text: summary }) =>
       summary === undefined ? `Clear the summary of session ${session_id}` : `Set the summary of session ${session_id} (${chars(summary)})`,
   }),
+  action({
+    name: 'fleet_shell_open',
+    label: 'Open a shell on a fleet machine',
+    does:
+      'Open a recorded login shell on a fleet machine for the person who approves it, who then types in it on the Fleet page; no tool ' +
+      'types into it. To run something yourself, use fleet_command_run. That person must be signed in themselves. Needs the setting ' +
+      'fleet_tmux_shell on.',
+    input: { machine: MACHINE, dir: DIR.optional().describe("One of the machine's `dirs`, exactly; left out, the home directory") },
+    body: async ({ machine, dir }, ctx) => ({ machine_id: await machineId(machine, ctx), ...(dir === undefined ? {} : { dir }) }),
+    title: ({ machine }) => `Open a shell on ${machine}`,
+    line: ({ machine, dir }) => `Open a shell on ${machine} in ${dir ?? 'the home directory'}`,
+  }),
+  action({
+    name: 'fleet_command_run',
+    label: 'Run a command on a fleet machine',
+    does:
+      "Run one shell command on a fleet machine, in one of the machine's `dirs`, as the user its fleetd runs as. Each command is " +
+      'approved on its own. It runs in a recorded shell: fleet_action_get then gives the end of its output, with the credentials it ' +
+      'knows by their shape redacted, and its `exit_code`. The person who approves must be signed in themselves. Needs the setting fleet_tmux_shell on.',
+    input: { machine: MACHINE, dir: DIR, command: text(8000, 'The whole command, as a shell takes it.') },
+    body: async ({ machine, dir, command }, ctx) => ({ machine_id: await machineId(machine, ctx), dir, text: command }),
+    title: ({ machine }) => `Run a command on ${machine}`,
+    line: ({ machine, dir, command }) => `Run a command of ${chars(command)} on ${machine} in ${dir}`,
+  }),
+  action({
+    name: 'fleet_shell_stop',
+    label: 'Stop a shell on a fleet machine',
+    does: 'Stop a recorded shell or command and all that runs in it. Its recording stays. The person who approves must be signed in themselves.',
+    input: { shell_id: z.string().uuid().describe('The `shell_id` (fleet_shells_list, or the result of fleet_command_run)') },
+    body: async ({ shell_id }) => ({ shell_id }),
+    title: () => 'Stop a shell',
+    line: ({ shell_id }) => `Stop shell ${shell_id}`,
+  }),
   defineTool({
     name: 'fleet_action_get',
     label: "Read a fleet action's outcome",
@@ -399,18 +486,23 @@ export const fleetSessionTools = [
       'Where a fleet action of yours stands, by its `action_id`: `status` is pending_approval, approved, denied, expired, cancelled ' +
       'or revoked before it runs; then running, done, unknown (it may or may not have run) or used (long over). `result` is what it did as it stands ' +
       'now: a tmux command with its own `state` (pending, claimed, done, failed with a `reason`, expired or lost) and ' +
-      '`new_session_id`, a rescan, or a session\'s files that still wait. It does nothing itself.',
-    input: z.object({ action_id: z.string().uuid().describe("The action's `action_id`") }),
+      '`new_session_id`, a shell with its `state` and `exit_code`, and for fleet_command_run `output`, the end of what it wrote ' +
+      '(`output_cut`: there was more), its credentials `[redacted]` unless `unredacted` asks for them. It does nothing itself.',
+    input: z.object({ action_id: z.string().uuid().describe("The action's `action_id`"), unredacted: UNREDACTED }),
     risk: 'read',
-    source: SOURCE,
+    summarize: ({ action_id, unredacted }) =>
+      `Show the output of fleet action ${action_id}${unredacted === true ? ', with its credentials,' : ''} to the client that asks`,
+    source: 'the fleet, and for a command what it wrote on the machine',
     routes: [],
-    handler: async ({ action_id }, ctx) => {
+    handler: async ({ action_id, unredacted }, ctx) => {
       const { kind, id } = ownerOf(ctx.principal)
       const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/actions/{id}', {
-        params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id } },
+        params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id, ...unredactedQuery(unredacted, ctx), ...(isDirect(ctx) ? {} : { no_output: true as const }) } },
         signal: ctx.signal,
       })
-      return json(shown(await fleetOk(read, 'read the action')))
+      const action = await fleetOk(read, 'read the action')
+      if (SHELL_TOOLS.includes(action.tool)) direct(ctx)
+      return json(shown(action))
     },
   }),
 ]

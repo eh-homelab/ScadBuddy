@@ -273,6 +273,11 @@ export type ToolContext = ToolServices & {
    */
   approvedByPerson?: boolean
   /**
+   * The approval that /mcp's confirm_action used up for this call, for core to check by itself who gave
+   * it (#11837). Unset anywhere else.
+   */
+  approvalId?: string
+  /**
    * Under `harness`: the tier the turn's permission seam applied to this call. The
    * seam reads each call's access (#2171, access/live.ts) and records the tier it
    * applied (harness/seamLedger.ts); without a record this is the tier the turn read

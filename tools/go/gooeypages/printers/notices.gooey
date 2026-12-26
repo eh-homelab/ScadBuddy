@@ -1,0 +1,18 @@
+<Gooey xmlns="wonderforge.io/gooey/2026" xmlns:serve="wonderforge.io/gooey/serve">
+  <VStack>
+    <Text Name="Heading" Style="muted" Visibility="{{.HasAny}}">Printers</Text>
+    <Text Name="Trouble" Style="fault" Visibility="{{.HasTrouble}}">{{.Trouble}}</Text>
+    <ItemsView Name="Notices" Items="{{.Notices}}" Key="ID">
+      <ItemsView.ItemTemplate>
+        <VStack>
+          <Grid Cols="*,Auto">
+            <Text Name="Title" Grid.Col="0" Style="{{.State}}">{{.Title}}</Text>
+            <Button Name="Open" Grid.Col="1" Content="{{.OpenLabel}}" Click="{{serve:Command `open` .ID}}"/>
+          </Grid>
+          <ProgressBar Name="Progress" Label="{{.Doing}}" Value="{{.Progress}}" Visibility="{{.HasProgress}}"/>
+          <Text Name="Body" Style="muted" Visibility="{{.HasBody}}">{{.Body}}</Text>
+        </VStack>
+      </ItemsView.ItemTemplate>
+    </ItemsView>
+  </VStack>
+</Gooey>

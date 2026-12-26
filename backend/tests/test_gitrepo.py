@@ -218,6 +218,17 @@ def test_a_killed_gcs_lock_is_removed_so_the_next_one_packs(repo: GitRepo) -> No
     assert repo.maintain(loose_objects=1)
 
 
+def test_a_running_gcs_lock_is_left_alone(repo: GitRepo) -> None:
+    """A `gc` packs refs outside the write lock, so a commit beside it finds its lock."""
+    lock = repo.root / ".git/packed-refs.lock"
+    lock.touch()
+    _aged(lock, MAINTAIN_TIMEOUT)
+    write(repo, "a/f.txt", "one\n")
+    # A commit does not take that lock, so it goes through beside it.
+    assert repo.commit("Add a", "a") is not None
+    assert lock.exists()
+
+
 def test_a_lock_is_never_dead_within_twice_the_git_timeout(repo: GitRepo) -> None:
     lock = repo.root / ".git/index.lock"
     lock.touch()

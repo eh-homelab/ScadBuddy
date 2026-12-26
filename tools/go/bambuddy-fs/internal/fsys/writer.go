@@ -91,6 +91,12 @@ func (n *file) attach(write, created bool) (*pendingHandle, syscall.Errno) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if write && (n.file.ID != 0 || held != nil) {
+		// Opened anew, so the file is shown again: a stored one restored from the library's trash,
+		// or a queued one whose replacement was refused. An older handle may still hold the write
+		// that this one joins.
+		n.removed = false
+	}
 	p := n.pending
 	if p == nil {
 		if !write {
@@ -445,9 +451,12 @@ func (p *pending) upload(ctx context.Context) syscall.Errno {
 		return 0
 	}
 	n, t := p.node, p.node.tree
+	n.mu.Lock()
+	removed := n.removed
+	n.mu.Unlock()
 	name, parent := n.Parent()
-	if parent == nil {
-		slog.Info("not uploaded: the file was removed while open", "name", name)
+	if removed || parent == nil {
+		slog.Info("not uploaded: the file was removed while open", "name", n.current().Name)
 		p.dirty = false
 		return 0
 	}

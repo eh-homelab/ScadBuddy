@@ -182,6 +182,9 @@ func Live(procRoot string, pid int, procStart string) bool {
 	return pid > 0 && procStart != "" && startOf(procRoot, pid) == procStart
 }
 
+// StartOf is when pid started, as a session file's procStart names it, or "".
+func StartOf(procRoot string, pid int) string { return startOf(procRoot, pid) }
+
 // startOf is when pid started, field 22 of /proc/<pid>/stat, or "".
 func startOf(procRoot string, pid int) string {
 	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
@@ -253,23 +256,39 @@ func isFile(p string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-// AccountUUID is claudeAiOauth.accountUuid in <configDir>/.credentials.json, or "". Only
-// that field is decoded; the tokens beside it are skipped by the decoder. Nothing here
-// logs.
+// AccountUUID is claudeAiOauth.accountUuid in <configDir>/.credentials.json, or "".
 func AccountUUID(configDir string) string {
+	account, _ := loginOf(configDir)
+	return account
+}
+
+// LoginIdentity names configDir's login by its account and organization, or is "" when the login does
+// not name its account.
+func LoginIdentity(configDir string) string {
+	account, org := loginOf(configDir)
+	if account == "" {
+		return ""
+	}
+	return account + "|" + org
+}
+
+// loginOf decodes only accountUuid and organizationUuid of <configDir>/.credentials.json; the tokens
+// beside them are skipped by the decoder. Nothing here logs.
+func loginOf(configDir string) (account, org string) {
 	b, err := os.ReadFile(filepath.Join(configDir, ".credentials.json"))
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var f struct {
 		ClaudeAiOauth struct {
-			AccountUUID string `json:"accountUuid"`
+			AccountUUID      string `json:"accountUuid"`
+			OrganizationUUID string `json:"organizationUuid"`
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(b, &f) != nil {
-		return ""
+		return "", ""
 	}
-	return cleanAccount(f.ClaudeAiOauth.AccountUUID)
+	return cleanAccount(f.ClaudeAiOauth.AccountUUID), cleanAccount(f.ClaudeAiOauth.OrganizationUUID)
 }
 
 // Git is a cwd's git facts; empty outside a repo.
@@ -389,15 +408,21 @@ type sessionFile struct {
 // SessionNow is what the session file of live process pid says now: the session it runs and its
 // status. ok is false when the file does not read or names another start of that pid.
 func SessionNow(configDir string, pid int, start string) (session, status string, ok bool) {
+	session, status, _, ok = SessionAt(configDir, pid, start)
+	return session, status, ok
+}
+
+// SessionAt is SessionNow with the session's folder.
+func SessionAt(configDir string, pid int, start string) (session, status, cwd string, ok bool) {
 	b, err := os.ReadFile(filepath.Join(configDir, "sessions", strconv.Itoa(pid)+".json"))
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	var s sessionFile
 	if json.Unmarshal(b, &s) != nil || string(s.ProcStart) != start {
-		return "", "", false
+		return "", "", "", false
 	}
-	return sessionID(s.SessionID), s.Status, true
+	return sessionID(s.SessionID), s.Status, s.Cwd, true
 }
 
 // Running are the live processes that run session, by the session files of configDir.

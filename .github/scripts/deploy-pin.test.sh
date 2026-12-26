@@ -582,7 +582,7 @@ fl_manifest=
 #       under applications/scadbuddy-camera/ with two containers on one image:
 #       both lines move, and the comment that names the API build moves with
 #       them. Optional until clusters has the files; a build with no image for a
-#       part keeps that file's pins (the `camera` job is continue-on-error). The
+#       part keeps that file's pins (the `camera-*` jobs are continue-on-error). The
 #       relay is never moved: its pin moves by hand (camera spec §6.1), so any
 #       relay pin passes in camera-relay.yaml and fails anywhere else.
 #       CAMERA_RELAY_DIGEST stays set, so a relay that moved would show here.

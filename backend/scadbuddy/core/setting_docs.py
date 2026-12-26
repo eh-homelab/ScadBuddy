@@ -592,8 +592,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " grants, and starting or typing into a fleet machine's tmux sessions, which runs"
             " code on that machine. Check `delegated` to let the browser the assistant drives for"
             " a person do them too. It also lets the assistant list the fleet's machines and"
-            " sessions, and ask for what the Fleet page does. Each runs only once a person approves"
-            " it, and acts as that person."
+            " sessions, and ask for what the Fleet page does; only a direct MCP client lists its"
+            " shells or gets a shell or a command. Each runs only once a person approves it, and"
+            " acts as that person."
             " Check `write_token` to let a person's write access token do"
             " them. Each acts as its person, and the fleet's audit rows name which one acted."
             " Check `anonymous` to let a browser that is not signed in do them, and also read"
@@ -650,7 +651,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, a person may open a shell, or run one command, on a fleet machine from the Fleet"
             " page, as the user the machine's service runs as. It can do anything that user can."
             " Each shell is recorded: what it shows, and what is typed when the person asks for"
-            " that. The recording is kept with the sessions' uploads and their limits. With"
+            " that. While `person_routes_also_allow` checks `delegated`, an MCP client may ask for"
+            " one: a person signed in approves each, and a command's output goes to that client."
+            " The recording is kept with the sessions' uploads and their limits. With"
             ' "Let anyone use any fleet machine\'s tmux" also on, every person signed in gets a'
             " shell on every machine. Off, no shell opens or starts and open terminals close; a"
             " shell that runs goes on, and can still be stopped.",
@@ -1362,7 +1365,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Where the API, and a render worker where it is set, keeps its temporary"
             " files: copies of cached downloads and of the library files it reads, the"
             " slicer's and print worker's uploads, a render worker's uploads through core,"
-            " slice files, thumbnail copies and order archive copies. Unset, they go under"
+            " slice files and order archive copies. Unset, they go under"
             " the data volume's cache folder.",
         ),
         "blob_cache_dir": SettingDoc(

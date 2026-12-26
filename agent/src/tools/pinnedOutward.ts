@@ -6,7 +6,8 @@
 // import_print from a `printer` source, #6916: create_model_from_mesh from a print's
 // `printer` source) reaches the printer, so it is parked too. An http_request that names
 // `allow_private_host` (#8178) asks to read a private or loopback host, and the approval of
-// that call is what lets it through, so it is parked too, whatever its method.
+// that call is what lets it through, so it is parked too, whatever its method. A read of a
+// fleet session that asks for its credentials (#11815, `unredacted`) sends them to the caller.
 //
 // Read by every gate: the harness seam (harness/permissions.ts `decide`) and the
 // registry's effective tier (registry.ts `effectiveTool`), which /mcp, confirm_action,
@@ -38,6 +39,9 @@ export function pinnedOutwardReason(toolName: string, input: unknown): string | 
   if (name === 'http_request' && field(input, 'allow_private_host') !== undefined) {
     return `${toolName} asks to reach a private or loopback host (allow_private_host), which needs a human approval in the ScadBuddy UI.`
   }
+  if (showsCredentials(name, input)) {
+    return `${toolName} asks to show credentials that are redacted (unredacted), which needs a human approval in the ScadBuddy UI.`
+  }
   if (name === 'get_print_sources' && ![undefined, false].includes(field(input, 'printer') as undefined | false)) {
     return `${toolName} asks to read the printer's storage, which reaches the printer and needs a human approval in the ScadBuddy UI.`
   }
@@ -46,6 +50,22 @@ export function pinnedOutwardReason(toolName: string, input: unknown): string | 
   }
   return null
 }
+
+/** The tools whose `unredacted` shows what they redact (fleetReads.ts, fleetSessions.ts). */
+export const UNREDACTABLE: ReadonlySet<string> = new Set([
+  'fleet_ended_sessions',
+  'fleet_session_events',
+  'fleet_session_touches',
+  'fleet_session_edits',
+  'fleet_session_files',
+  'fleet_session_file_read',
+  'fleet_session_chats',
+  'fleet_session_chat',
+  'fleet_action_get',
+])
+
+const showsCredentials = (name: string, input: unknown): boolean =>
+  UNREDACTABLE.has(name) && ![undefined, false].includes(field(input, 'unredacted') as undefined | false)
 
 /** The print-file places that never reach the printer (`get_print_sources`' kinds but `printer`). */
 const OFF_PRINTER_KINDS: readonly unknown[] = ['archive', 'archive_source', 'library']
@@ -67,9 +87,9 @@ export function pinnedOutward(toolName: string, input: unknown): boolean {
 /**
  * Whether only a person's own approval of this very call may run it, never a run grant
  * or another decider (#959, #8178): a one-off host off the asset allowlist, and a read of
- * a private or loopback host. Fails closed as `pinnedOutwardReason` does.
+ * a private or loopback host, and a fleet read that shows credentials (#11815). Fails closed as `pinnedOutwardReason` does.
  */
 export function needsPersonsApproval(toolName: string, input: unknown): boolean {
   const name = bareName(toolName)
-  return (name === 'fetch_asset' && field(input, 'allow_host') !== undefined) || (name === 'http_request' && field(input, 'allow_private_host') !== undefined)
+  return showsCredentials(name, input) || (name === 'fetch_asset' && field(input, 'allow_host') !== undefined) || (name === 'http_request' && field(input, 'allow_private_host') !== undefined)
 }

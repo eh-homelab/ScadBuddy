@@ -60,6 +60,26 @@ public static partial class DeepLink
 		return task;
 	}
 
+	static Uri? pendingPage;
+
+	/// <summary>Raised on the main thread with the web page of a printer's notification that was tapped (#11911), a path.</summary>
+	public static event Action<Uri>? PageOpened;
+
+	public static void RaisePage(Uri? page)
+	{
+		if (page is null) return;
+		if (PageOpened is { } opened) MainThread.BeginInvokeOnMainThread(() => opened(page));
+		else pendingPage = page;
+	}
+
+	/// <summary>The tapped notification's page the app was started with, once.</summary>
+	public static Uri? TakePage()
+	{
+		var page = pendingPage;
+		pendingPage = null;
+		return page;
+	}
+
 	/// <summary>The link the app was started with, once.</summary>
 	public static Uri? Take()
 	{

@@ -1685,9 +1685,13 @@ def _update_body(kind: Kind, item: _Item, names: Iterable[str]) -> dict[str, Any
 
 
 def _row_form(name: str, value: Any) -> Any:
-    """A BB row's value as the plan compares it: a hex colour upper case."""
+    """A BB row's value as the plan compares it: a hex colour upper case, and a location's
+    empty ``identifier`` none, as SB holds it. Bambuddy stores an update's empty one as
+    null, but a create's as it is (`create_location`, in the file `_update_body` names)."""
     if name == "color_hex" and isinstance(value, str):
         return value.upper()
+    if name == "identifier" and value == "":
+        return None
     return value
 
 

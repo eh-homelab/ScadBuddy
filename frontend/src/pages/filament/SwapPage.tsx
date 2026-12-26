@@ -11,7 +11,7 @@ import { EntityChip } from '../../components/filament/scan/ScanLogRow'
 import { WriteTag } from '../../components/filament/scan/WriteTag'
 import { openExternal } from '../../lib/embed'
 import { spoolCode } from '../../lib/homeReturns'
-import { useKeptLog } from '../../lib/keptLog'
+import { useKeptGeneration, useKeptLog } from '../../lib/keptLog'
 import { KINDS_WAIT_MS, afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
 import { swapLog, type SwapPart } from '../../lib/swapLog'
 import { offerUndo } from '../../lib/undo'
@@ -70,14 +70,24 @@ const HEADINGS: Record<Phase['kind'], string> = {
 }
 
 /**
+ * The swap of the person signed in: a sign-out with the page open (`swapLog`'s `generation`) starts it over, so the
+ * spools, the places named and the step go with the person (#11586).
+ */
+export function SwapPage() {
+  const person = useKeptGeneration(swapLog)
+  return <Swap key={person} person={person} />
+}
+
+/**
  * #7168 — the swap wizard: the person names a spool, then its new place, and the page moves it;
  * then the next spool. Each step is a tag, a QR code or a pick by hand, never a default (R4).
  * Each move carries where the spool was read (`expected_location_id`); a stale one is shown and
  * waits for the person (D5). A full dry box asks: archive its spool, move that spool first (the
  * chain of `lib/swapChain.ts`), or choose another place. `nfcSupport()` is read once and passed
- * down: in a frame the page offers its own tab and uses no tag and no camera.
+ * down: in a frame the page offers its own tab and uses no tag and no camera. A move's answer that
+ * comes after `person` signed out sends no further move and lists nothing.
  */
-export function SwapPage() {
+function Swap({ person }: { person: number }) {
   const [nfc] = useState<Support>(nfcSupport)
   const [session] = useState(() => (nfc === 'ok' ? new NfcSession() : null))
   const [chain, setChainState] = useState<Chain>(EMPTY)
@@ -144,7 +154,8 @@ export function SwapPage() {
     setChainState(next)
   }
   const placeName = (id: string | null, fallback?: string | null) => (id === null ? 'no place' : (names.get(id) ?? fallback ?? 'a place'))
-  const note = (parts: SwapPart[]) => swapLog.set((rows) => [{ key: (logKey.current += 1), parts }, ...rows])
+  const note = (parts: SwapPart[]) => swapLog.set((rows) => [{ key: (logKey.current += 1), parts }, ...rows], person)
+  const signedOut = () => person !== swapLog.generation()
   /** Lists a move that went through, and the spool it archived; `there` is the place's name. */
   const noteMove = (next: Move, code: string, there: string, archives?: string) => {
     note([{ kind: 'spool', id: next.spoolId, label: code }, '→', next.target === null ? there : { kind: 'location', id: next.target, label: there }])
@@ -192,6 +203,7 @@ export function SwapPage() {
   }
 
   async function send(next: Move, archives?: string, said?: string) {
+    if (signedOut()) return
     setPhase({ kind: 'sending' })
     setNotice(said ?? null)
     const held = heldOf(chainRef.current, next.spoolId)
@@ -204,6 +216,7 @@ export function SwapPage() {
           ? { ifOccupied: 'replace', expectedOccupantId: next.expectedOccupantId, expectedLocationId: next.expectedLocationId }
           : { ifOccupied: 'refuse', expectedLocationId: next.expectedLocationId },
       )
+      if (signedOut()) return
       // The server's name of the place the spool is in now.
       noteMove(next, code, next.target === null ? 'no place' : (moved.names?.location ?? placeName(next.target)), archives)
       const from = next.expectedLocationId

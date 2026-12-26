@@ -146,6 +146,42 @@ func TestALaterLoginOfAnotherAccountOrOrganizationIsCaptured(t *testing.T) {
 	}
 }
 
+// A final refusal is of one login: a /login to another account in the dir is captured. So is a later
+// /login back to the first account, whose tokens are new, and each is sent once.
+func TestALoginAfterARefusedOneIsCaptured(t *testing.T) {
+	for _, refusal := range []answer{{status: 400}, {422, "expires-too-late"}, {409, "login-disabled"}} {
+		t.Run(strconv.Itoa(refusal.status), func(t *testing.T) {
+			e := newEnv(t, false)
+			e.personDir("acct-z")
+			e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+			e.core.captureKept = true // core answers the capture, and the dir stays with no holding
+			e.core.queue("POST /machines/"+machineID+"/logins", refusal)
+			r := e.rotator()
+			r.Step(context.Background(), e.rows())
+			sent := []string{personLogin}
+			for _, login := range []string{
+				`{"accessToken":"acct-y-access-tok","refreshToken":"acct-y-refresh-tok","accountUuid":"acct-y"}`,
+				`{"accessToken":"again-access-tok","refreshToken":"again-refresh-tok","accountUuid":"acct-z"}`,
+			} {
+				e.setLogin(login)
+				sent = append(sent, login)
+				for range 2 {
+					e.clock.add(NoRecoveryWait)
+					r.Step(context.Background(), e.rows())
+				}
+				bodies := e.core.bodies("POST /machines/" + machineID + "/logins")
+				if len(bodies) != len(sent) {
+					t.Fatalf("%d captures, want %d", len(bodies), len(sent))
+				}
+				var body CaptureBody
+				if err := json.Unmarshal([]byte(bodies[len(bodies)-1].raw), &body); err != nil || string(body.Login) != login {
+					t.Fatalf("captured %s, %v; want %s", body.Login, err, login)
+				}
+			}
+		})
+	}
+}
+
 // A capture answered "kept" (the row of the account holds a newer login, so the dir's hash is
 // still not held) is sent once: the dir is not captured again until a rescan, and is left as it is.
 func TestAKeptCaptureIsNotSentAgain(t *testing.T) {

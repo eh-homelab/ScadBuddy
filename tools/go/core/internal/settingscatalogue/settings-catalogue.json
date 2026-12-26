@@ -641,8 +641,22 @@
       "unit": null,
       "min": null,
       "max": null,
-      "enum_values": [],
-      "enum_labels": [],
+      "enum_values": [
+        "auto_brim",
+        "brim_ears",
+        "outer_only",
+        "inner_only",
+        "outer_and_inner",
+        "no_brim"
+      ],
+      "enum_labels": [
+        "Auto",
+        "Painted",
+        "Outer brim only",
+        "Inner brim only",
+        "Outer and inner brim",
+        "No-brim"
+      ],
       "mode": "simple",
       "page": "Others",
       "group": "Bed adhension",
@@ -1222,8 +1236,16 @@
       "unit": null,
       "min": null,
       "max": null,
-      "enum_values": [],
-      "enum_labels": [],
+      "enum_values": [
+        "none",
+        "partiallybridge",
+        "sacrificiallayer"
+      ],
+      "enum_labels": [
+        "None",
+        "Partially bridged",
+        "Sacrificial layer"
+      ],
       "mode": "advanced",
       "page": "Quality",
       "group": "Advanced",
@@ -1256,8 +1278,22 @@
       "unit": null,
       "min": null,
       "max": null,
-      "enum_values": [],
-      "enum_labels": [],
+      "enum_values": [
+        "Cool Plate",
+        "Engineering Plate",
+        "High Temp Plate",
+        "Textured PEI Plate",
+        "Supertack Plate",
+        "3D Effect Plate"
+      ],
+      "enum_labels": [
+        "Cool Plate",
+        "Engineering Plate",
+        "Smooth PEI Plate / High Temp Plate",
+        "Textured PEI Plate",
+        "Bambu Cool Plate SuperTack",
+        "3D Effect Plate"
+      ],
       "mode": "simple",
       "page": null,
       "group": null,
@@ -7263,8 +7299,22 @@
       "unit": null,
       "min": null,
       "max": null,
-      "enum_values": [],
-      "enum_labels": [],
+      "enum_values": [
+        "0%",
+        "10%",
+        "25%",
+        "50%",
+        "75%",
+        "95%"
+      ],
+      "enum_labels": [
+        "0%",
+        "10%",
+        "25%",
+        "50%",
+        "75%",
+        "95%"
+      ],
       "mode": "advanced",
       "page": null,
       "group": null,
@@ -7280,8 +7330,22 @@
       "unit": null,
       "min": null,
       "max": null,
-      "enum_values": [],
-      "enum_labels": [],
+      "enum_values": [
+        "0%",
+        "10%",
+        "25%",
+        "50%",
+        "75%",
+        "100%"
+      ],
+      "enum_labels": [
+        "0%",
+        "10%",
+        "25%",
+        "50%",
+        "75%",
+        "100%"
+      ],
       "mode": "advanced",
       "page": null,
       "group": null,
@@ -7862,8 +7926,14 @@
       "unit": null,
       "min": null,
       "max": null,
-      "enum_values": [],
-      "enum_labels": [],
+      "enum_values": [
+        "left_right",
+        "front_back"
+      ],
+      "enum_labels": [
+        "Left and right",
+        "Front and back"
+      ],
       "mode": "advanced",
       "page": "Others",
       "group": "Prime tower",
@@ -11046,8 +11116,14 @@
       "unit": null,
       "min": null,
       "max": null,
-      "enum_values": [],
-      "enum_labels": [],
+      "enum_values": [
+        "0",
+        "1"
+      ],
+      "enum_labels": [
+        "Instant",
+        "Smooth"
+      ],
       "mode": "simple",
       "page": "Others",
       "group": "Special mode",

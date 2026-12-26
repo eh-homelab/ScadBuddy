@@ -319,6 +319,10 @@ async def _read_file_process(
     except ApiError as error:
         logger.info("the file's own settings were not read for the analyzers: %s", error.detail)
         return
+    except Exception:
+        # The mesh is read already: no failure of this optional read may cost its checks.
+        logger.warning("the file's own settings were not read for the analyzers", exc_info=True)
+        return
     if local is not None and local.author is not None:
         context.file_process = local.author.settings
 

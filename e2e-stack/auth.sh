@@ -88,6 +88,11 @@ body="$(python3 -c 'import json, os; print(json.dumps({"enabled": True, "client_
 curl --fail --silent --show-error --output /dev/null -X PUT -H 'Content-Type: application/json' \
   --data "$body" "$api/auth/config"
 
+# A signed-out `api` call, whose log line is checked below. It comes before the spec, because
+# the app logs a class and reason at most once each `auth/observe.py` `LOG_INTERVAL`: after the
+# calls of the spec's signed-out pages it could have no line of its own.
+curl --fail --silent --show-error --output /dev/null "$api/models"
+
 # The agent's credential, which the API issued at its start.
 umask 077
 "${compose[@]}" exec -T app /opt/venv/bin/python -c '
@@ -115,11 +120,12 @@ export SB_AUTH_MODE=observe
 "${compose[@]}" run --rm --user "$(id -u):$(id -g)" playwright \
   ./node_modules/.bin/playwright test e2e/real-auth.spec.ts "${engines[@]}" --output test-results/auth
 
-# The signed-out call that `observe` served is logged as one `enforce` would refuse
-# (backend/scadbuddy/auth/observe.py `WouldRefuse`).
+# The signed-out call above, which `observe` served, is logged as one `enforce` would refuse
+# (backend/scadbuddy/auth/observe.py `WouldRefuse`). The line names its route, so another
+# call's refusal does not pass for it.
 app_log=$("${compose[@]}" logs --no-color app 2>&1)
-if ! grep -q 'enforce would refuse a api request (signed_out)' <<<"$app_log"; then
-  echo "observe logged no 'enforce would refuse' line for the signed-out call" >&2
+if ! grep -qE 'enforce would refuse a api request \(signed_out\).*"route": "(/api/v1)?/models"' <<<"$app_log"; then
+  echo "observe logged no 'enforce would refuse' line for the signed-out call to $api/models" >&2
   exit 1
 fi
 

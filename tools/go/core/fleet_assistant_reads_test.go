@@ -22,6 +22,25 @@ func (f *filesAPI) readAs(who, path string) answer {
 	return f.do("GET", base+"/fleet"+path+sep+"on_behalf_of="+url.QueryEscape(who), "", bearer(f.token))
 }
 
+// approval is an approval of tool that asker used up ago ago, given by kind and who; "" for one not used yet.
+func (a *api) approval(tool, asker, kind, who, ago string) string {
+	a.t.Helper()
+	id := uuid()
+	if _, err := a.pool.Exec(a.t.Context(), `INSERT INTO ai_approvals (id, tool_use_id, tool, input_summary, input_hash, tier,
+			requested_by_kind, requested_by_id, requested_by_label, expires_at, decision, decided_by_kind, decided_by_id, decided_by_label,
+			decided_at, usable_until, consumed_at)
+		VALUES ($1::uuid, 'mcp:x', $2, '', '', 'outward', 'bearer', $3, 'X', now() + interval '1 hour', 'approved', $4, $5, 'Y', now(),
+			now() + interval '1 hour', now() - nullif($6, '')::interval)`, id, tool, asker, kind, who, ago); err != nil {
+		a.t.Fatal(err)
+	}
+	return id
+}
+
+// shown is the query of an unredacted read of tool that alice just approved for reader.
+func (f *filesAPI) shown(tool string) string {
+	return "approval=" + f.approval(tool, reader, "browser", alice, "0")
+}
+
 func (f *filesAPI) letRead(who, cookieOf string) {
 	f.t.Helper()
 	expect(f.t, f.do("PUT", filesBase+"/search-readers", object("reader", who), cookie(cookieOf)).status, 200)
@@ -130,6 +149,31 @@ func TestAnAssistantReadsAFileAsTextByPages(t *testing.T) {
 	expect(t, f.readAs(reader, "/sessions/"+f.session+"/file?path=transcript.jsonl").status, 422)
 }
 
+// A file whose path holds a credential is read by the path the asker was shown. The real path finds
+// nothing, as a wrong guess does, and two files shown alike are refused.
+func TestAnAssistantReadsAFileByThePathItWasShown(t *testing.T) {
+	f := newFilesAPI(t)
+	f.letRead(reader, f.cookie)
+	name := func(c string) string { return "scratchpad/ghp_" + strings.Repeat(c, 36) + ".txt" }
+	agent := "subagents/agent-ghp_" + strings.Repeat("c", 36) + ".jsonl"
+	expect(t, f.upload(name("a"), 0, 0, []byte("held"), "text/plain").status, 200)
+	expect(t, f.upload(agent, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "hello")), "").status, 200)
+	read := func(route, path string, more ...string) answer {
+		return f.readAs(reader, "/sessions/"+f.session+route+"?path="+url.QueryEscape(path)+strings.Join(more, ""))
+	}
+	got := read("/file", fleet.Redact(name("a")))
+	expect(t, []any{got.status, got.body["text"], got.body["path"]}, []any{200, "held", fleet.Redact(name("a"))})
+	expect(t, len(read("/events", fleet.Redact(agent)).body["events"].([]any)), 1)
+	for _, got := range []answer{read("/file", name("a")), read("/file", name("b")), read("/events", agent)} {
+		expect(t, []any{got.status, got.body["reason"], got.body["detail"]}, []any{404, "unknown-file", "no file you may read is there"})
+	}
+	expect(t, read("/events", fleet.Redact(name("a"))).status, 422)
+	expect(t, read("/file", name("a"), "&"+f.shown("fleet_session_file_read")).body["text"], any("held"))
+	expect(t, f.upload(name("b"), 0, 0, []byte("other"), "text/plain").status, 200)
+	got = read("/file", fleet.Redact(name("a")))
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "ambiguous-path"})
+}
+
 // A filter on a text that the answer redacts would let the asker guess it piece by piece.
 func TestNoAssistantsReadFiltersByAText(t *testing.T) {
 	f := newFilesAPI(t)
@@ -197,4 +241,93 @@ func TestAnAssistantsReadCutsNoTextBeforeItIsRedacted(t *testing.T) {
 		f.sql(`INSERT INTO fleet_messages (from_session, channel, text) VALUES ($1, $2, $3)`, f.session, channel, text)
 	}
 	expect(t, len(hidden(session + "/chats").body["channels"].([]any)), 2)
+}
+
+// With `unredacted` a person who may read a session, and a client they let, see all that it holds.
+func TestAnUnredactedReadHidesNothing(t *testing.T) {
+	f := newFilesAPI(t)
+	f.letRead(reader, f.cookie)
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	split := token[:12] + "\x1b[0m" + token[12:]
+	lines := said("user", "2026-12-01T10:00:00Z", "key "+token) + said("assistant", "2026-12-01T10:00:00Z", split) +
+		js(map[string]any{"type": "assistant", "uuid": uuid(), "timestamp": "2026-12-01T10:00:00Z", "message": map[string]any{
+			"content": []any{map[string]any{"type": "tool_use", "id": "t", "name": "Edit",
+				"input": map[string]any{"file_path": "/a/" + token, "old_string": "a", "new_string": token}}}}}) + "\n"
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(lines), "").status, 200)
+	session := "/sessions/" + f.session
+	texts := func(got answer) (out []any) {
+		t.Helper()
+		expect(t, got.status, 200)
+		for _, e := range got.body["events"].([]any)[:2] {
+			out = append(out, e.(map[string]any)["text"])
+		}
+		return out
+	}
+	hidden := []any{"key " + fleet.Redacted, fleet.Withheld}
+	shown := []any{"key " + token, split}
+	page := func(path string) answer { return f.page(path, cookie(f.cookie)) }
+	expect(t, texts(page("/events?unredacted=true")), shown)
+	expect(t, texts(f.readAs(reader, session+"/events")), hidden)
+	expect(t, texts(f.readAs(reader, session+"/events?before=end&"+f.shown("fleet_session_events"))), shown)
+	// The agent's word is not enough.
+	for _, query := range []string{"unredacted=true", "approval=perhaps"} {
+		expect(t, f.readAs(reader, session+"/events?"+query).status, 422)
+	}
+	expect(t, page("/events?unredacted=perhaps").status, 422)
+	expect(t, strings.Contains(page("/events").raw, token), false)
+	file := "?file=" + url.QueryEscape("/a/"+token)
+	for _, got := range []answer{page("/touches/edits" + file + "&unredacted=1"), f.readAs(reader, session+"/edits"+file+"&"+f.shown("fleet_session_edits"))} {
+		expect(t, got.body["edits"].([]any)[0].(map[string]any)["new"], any(token))
+	}
+	// The leave still counts.
+	expect(t, f.readAs("token:other", session+"/events?approval="+f.approval("fleet_session_events", "token:other", "browser", alice, "0")).body["reason"], "not_granted")
+
+	// A file reads whole in pages, whatever it holds, and so does a transcript.
+	expect(t, f.upload("transcript.jsonl", 0, int64(len(lines)), []byte(said("user", "2026-12-01T10:00:00Z", strings.Repeat("é", 40<<10))), "").status, 200)
+	raw := page("/files/content?path=transcript.jsonl").raw
+	body := "a" + strings.Repeat("é", 40<<10) + "\x00" + token
+	expect(t, f.upload("scratchpad/a.bin", 0, 0, []byte(body), "application/octet-stream").status, 200)
+	for path, want := range map[string]string{"scratchpad/a.bin": body, "transcript.jsonl": raw} {
+		read, next := "", any(float64(0))
+		for next != nil {
+			got := f.readAs(reader, session+"/file?"+f.shown("fleet_session_file_read")+"&path="+path+"&offset="+js(next))
+			expect(t, got.status, 200)
+			read, next = read+got.body["text"].(string), got.body["next"]
+		}
+		if read != want {
+			t.Errorf("%s reads %d bytes, not the %d it holds", path, len(read), len(want))
+		}
+	}
+}
+
+// Only the owner's own approval of this read, by this asker, just used, shows a session's credentials
+// (#11837). Bobby let the asker as well, and his approval shows none of alice's sessions.
+func TestOnlyTheOwnersOwnApprovalShowsCredentials(t *testing.T) {
+	f := newFilesAPI(t)
+	f.letRead(reader, f.cookie)
+	const bobby = "user:https://idp#bobby"
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", token)), "").status, 200)
+	const tool = "fleet_session_events"
+	read := func(approval string) answer {
+		return f.readAs(reader, "/sessions/"+f.session+"/events?approval="+approval)
+	}
+	for _, c := range []struct{ id, reason string }{
+		{f.approval(tool, reader, "browser", bobby, "0"), "approver-not-owner"},
+		{f.approval(tool, reader, "browser", "browser", "0"), "approver-signed-out"},
+		{f.approval(tool, reader, "bearer", alice, "0"), "approver-signed-out"},
+		{f.approval(tool, "token:other", "browser", alice, "0"), "approval-not-used"},
+		{f.approval("fleet_session_files", reader, "browser", alice, "0"), "approval-not-used"},
+		{f.approval(tool, reader, "browser", alice, ""), "approval-not-used"},
+		{f.approval(tool, reader, "browser", alice, "3 minutes"), "approval-not-used"},
+		{uuid(), "approval-not-used"},
+	} {
+		got := read(c.id)
+		if got.status != 403 || got.body["reason"] != c.reason || strings.Contains(got.raw, token) {
+			t.Errorf("want %s: %d %s", c.reason, got.status, got.raw)
+		}
+	}
+	f.letRead(reader, signIn(f.api, bobby))
+	expect(t, read(f.approval(tool, reader, "browser", bobby, "0")).status, 404)
+	expect(t, strings.Contains(read(f.approval(tool, reader, "browser", alice, "0")).raw, token), true)
 }

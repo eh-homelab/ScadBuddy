@@ -404,6 +404,47 @@ async def test_a_run_waiting_for_its_spools_never_hides_a_run_that_can_print(
     assert await store.queue_place(one, "spools") == 1
 
 
+async def test_a_run_waiting_for_a_supports_answer_never_hides_a_run_that_can_print(
+    store: PrintRunStore, jobs: JobProjection
+) -> None:
+    """#11924: the card shows the first run that waits for no answer about supports, also
+    when a person put the one that does first. With no such run, it shows the one that waits
+    for the answer, before one that waits for its spools."""
+    printers = PrinterStore(jobs.pool, KEK)
+    one = printers.create(PrinterCreate(serial="01P00A000000001", name="One")).id
+    two = printers.create(PrinterCreate(serial="01P00A000000002", name="Two")).id
+    waiting = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
+    supports = waiting.model_copy(update={"lan_awaiting_supports": True})
+    spools = waiting.model_copy(
+        update={"lan_awaiting_spools": [AwaitedSpool(slot_id=1, sb_number=7, label="S-7")]}
+    )
+    for run_id, printer, result in [
+        ("supports", one, supports),
+        ("ready", one, waiting),
+        ("spools", two, spools),
+        ("only-supports", two, supports),
+    ]:
+        await store.insert_accepted(
+            run_id,
+            subject=PrintSubject.output(OUTPUT),
+            key=run_id,
+            slug="demo",
+            workflow_id=f"print-{run_id}",
+            workflow_run_id="w",
+            retention=None,
+            printer=printer,
+        )
+        await store.succeed(run_id, "demo", result)
+    await store.order_waiting(one, ["supports", "ready"])
+    found = await store.lan_waiting([one, two])
+    assert {printer: run.id for printer, run in found.items()} == {
+        one: "ready",
+        two: "only-supports",
+    }
+    # Its place still counts the run before it.
+    assert await store.queue_place(one, "ready") == 2
+
+
 async def test_the_spools_a_waiting_run_names_are_listed_as_awaited(
     store: PrintRunStore, jobs: JobProjection, pg_pool: PgPool
 ) -> None:
@@ -473,6 +514,31 @@ async def test_the_spools_a_waiting_run_names_are_listed_as_awaited(
     assert [(r.run_id, r.print_name, r.printer_name) for r in listed.awaited_by] == [
         ("waits", "Name tag", None),
         ("later", "Name tag", "Garage"),
+    ]
+    # A library file's run is named after the file (#11836).
+    file = 1_000_000_042
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO library_files (id, name, size, sha256, blob_key, media_type)"
+            " VALUES (%s, 'cube.3mf', 1, 'ab', 'library/cube', 'model/3mf')",
+            (file,),
+        )
+    await store.insert_accepted(
+        "from-library",
+        subject=PrintSubject.library(file),
+        key="from-library",
+        slug="",
+        workflow_id="print-from-library",
+        workflow_run_id="w",
+        retention=None,
+        printer=printer,
+    )
+    await store.succeed("from-library", "", awaits(numbers[0], since=since + timedelta(hours=2)))
+    [listed] = spools.list(awaited=True)
+    assert [(r.run_id, r.print_name) for r in listed.awaited_by] == [
+        ("waits", "Name tag"),
+        ("later", "Name tag"),
+        ("from-library", "cube.3mf"),
     ]
     others = spools.list(awaited=False)
     assert [spool.number for spool in others] == numbers[1:]

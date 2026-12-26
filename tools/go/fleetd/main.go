@@ -28,6 +28,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/remotecontrol"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/report"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/rotator"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/terminal"
@@ -480,6 +481,11 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	live := rowsOf(&liveRows)
 	opts.RemoteControl, opts.Commands = tmuxHooks(cfg, client, m.ID, live, rowsOf(&scanned))
+	if len(cfg.ConfigDirs) > 0 {
+		opts.RemoteFolders = remotecontrol.New(remotecontrol.Options{Core: &remotecontrol.HTTPCore{Client: client, MachineID: m.ID},
+			Tmux: tmux.Exec{}, Home: homeDir(), ConfigDir: cfg.ConfigDirs[0], Off: cfg.NoTmux,
+			StateFile: filepath.Join(cfg.StateDir, "remote-control.json")}).Step
+	}
 	// The live terminals (#11247) start after the first scan, so their sweep of the viewer
 	// sessions a crash left behind sees every tmux server a live session runs on.
 	firstScan := make(chan struct{})

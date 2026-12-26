@@ -41,3 +41,19 @@
   font-size: inherit;
   letter-spacing: normal;
 }
+
+/* The bell's list (#11910): as tight as the rows around it. */
+.print-notices .gooey {
+  font-size: 0.8125rem;
+}
+.print-notices .gooey-item {
+  padding-block: 0.375rem;
+}
+.print-notices .gooey-grid {
+  align-items: center;
+}
+.print-notices .gooey-button {
+  min-height: 1.75rem;
+  padding: 0.125rem 0.625rem;
+  font-size: 0.75rem;
+}

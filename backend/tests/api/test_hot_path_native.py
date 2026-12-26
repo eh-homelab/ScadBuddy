@@ -1254,8 +1254,9 @@ def test_a_sliced_library_file_prints_natively_without_bambuddy(
 def test_an_h3cs_sliced_file_prints_from_its_slots(
     native_app: TestClient, fake_lan: FakeLan, tmp_path: Path
 ) -> None:
-    """#10333: the printer gets each filament's AMS-3H slot, and a slot whose hotend is not
-    the one the file was sliced for is refused before the start."""
+    """#10333: the printer gets each filament's AMS-3H slot. A slot whose hotend is not the
+    one the file was sliced for holds Print in the check, and the run is refused before it
+    is recorded (#11791)."""
     h3c_state(fake_lan.printer.state, p5="HH01 0.4")
     row = lan_row(native_app, fake_lan, model="H3C")
     path = tmp_path / "two.gcode.3mf"
@@ -1274,14 +1275,24 @@ def test_an_h3cs_sliced_file_prints_from_its_slots(
             "choices": {"nozzles": [{"size": "0.4"}], "tier": "standard"},
         }
 
-    checked = native_app.post(f"{base}/check", json=body(0, 4))
-    assert checked.status_code == 200, checked.text
-    assert checked.json()["start_refusal"] is None
+    def refusal(*slots: int) -> str | None:
+        checked = native_app.post(f"{base}/check", json=body(*slots))
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["errors"] == [], checked.text
+        said: str | None = checked.json()["start_refusal"]
+        return said
 
-    wrong = native_app.post(f"{base}/run", json=body(0, 1), headers=press())
-    assert wrong.status_code == 202, wrong.text
-    failed = follow_run(native_app, wrong.json()["id"])
-    assert failed["status"] == "failed" and "AMS-3H slot 2 feeds" in failed["error"]["detail"]
+    wrong = (
+        "AMS-3H slot 2 feeds a 0.4 mm Standard hotend, and filament 2 is sliced for"
+        " 0.4 mm High Flow."
+    )
+    assert refusal(0, 4) is None
+    assert refusal(0, 1) == wrong
+    assert refusal(0) == "Filament 2 has no AMS slot chosen."
+
+    refused = native_app.post(f"{base}/run", json=body(0, 1), headers=press())
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == wrong
     assert fake_lan.project_files() == []
 
     right = native_app.post(f"{base}/run", json=body(0, 4), headers=press())

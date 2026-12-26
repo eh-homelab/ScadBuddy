@@ -3,9 +3,9 @@ run under its own name, ``op.<kind>.check`` and ``op.<kind>.run``.
 
 A kind's ``ApiError`` leaves as a non-retryable ``ApplicationError`` carrying the
 problem the route answers with, ``REFUSED`` from the check and ``FAILED`` from the run.
-The one exception is a transient Bambuddy failure, or a layout that a busy server did
-not end (#10276), in the run of a kind that may run again (``run_attempts`` above 1,
-`bambuddy/errors.py` `tried_again`): it is retryable, so Temporal tries it again (#1144).
+The exception is a failure that `bambuddy/errors.py` `tried_again` tries again, in the run
+of a kind that may run again (``run_attempts`` above 1): it is retryable, so Temporal tries
+it again (#1144), after the error's ``Retry-After`` when it has one.
 """
 
 from __future__ import annotations
@@ -162,6 +162,13 @@ async def _heartbeating[T](work: Awaitable[T], *, where: str) -> T:
                 await asyncio.wait({task}, timeout=CANCEL_GRACE)
 
 
+def _asked_delay(error: ApiError) -> timedelta | None:
+    """The ``Retry-After`` seconds the kind gave ``error``, in place of the workflow's
+    backoff: a rate limit outlasts that. Set on the failure, so no workflow command changes."""
+    asked = error.headers.get("Retry-After", "")
+    return timedelta(seconds=int(asked)) if asked.isdigit() else None
+
+
 def _kind_activities(kind: OperationKind) -> list[Callable[..., Any]]:
     @activity.defn(name=check_activity(kind.name))
     async def check(request: dict[str, Any]) -> dict[str, Any]:
@@ -218,7 +225,12 @@ def _kind_activities(kind: OperationKind) -> list[Callable[..., Any]]:
                 and not isinstance(error, FinalApiError)
                 and tried_again(error)
             )
-            raise raised_as(error, FAILED, non_retryable=not again) from None
+            raise raised_as(
+                error,
+                FAILED,
+                non_retryable=not again,
+                next_retry_delay=_asked_delay(error) if again else None,
+            ) from None
         except CrudRefusedError as refused:
             # The API's 4xx through a CRUD route (#5298): the same answer every time.
             final = ApiError(refused.status, str(refused.problem.get("detail", refused)))

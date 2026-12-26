@@ -249,6 +249,26 @@ async def test_a_usage_start_reads_the_usage_rows_and_their_archives_alone() -> 
     assert [a.id for a in api.body("usage").archives] == [40]
 
 
+PULLED, BOOKED = "pulled Bambuddy's spools", "booked Bambuddy's usage rows"
+
+
+@pytest.mark.parametrize(
+    ("over", "said", "unsaid"),
+    [
+        ({"pulls": None, "usage": True, "reconcile": False}, BOOKED, PULLED),
+        ({}, PULLED, BOOKED),
+    ],
+)
+async def test_the_log_says_which_run_it_was(
+    caplog: pytest.LogCaptureFixture, over: dict[str, Any], said: str, unsaid: str
+) -> None:
+    """A run that read only the usage rows pulled no spool, and its log says so (#11574)."""
+    with respx.mock(assert_all_called=False) as router, caplog.at_level("INFO"):
+        _bambuddy(router, usage=[USAGE])
+        await run_pull(FakeApi(), _load, _start(**over))
+    assert said in caplog.messages and unsaid not in caplog.messages
+
+
 async def test_a_usage_start_whose_read_fails_is_a_logged_failure(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

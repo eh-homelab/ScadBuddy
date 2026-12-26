@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,6 +132,71 @@ func TestANulHidesNoCredential(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": text}})
 		expect(t, len(fleet.TextsOf(b)), 0)
 	}
+}
+
+// A credential that a terminal sequence or an invisible character splits is not searchable, and the
+// words beside it are.
+func TestASplitCredentialIsNotSearchable(t *testing.T) {
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	for _, split := range []string{"\x1b[0m", "\x1b[31;1m", "\u200b", "\x07", "\r"} {
+		for _, at := range []int{0, 2, 12, 34, len(token)} {
+			b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{
+				"content": "before \x1b[32m" + token[:at] + split + token[at:] + "\x1b[0m after"}})
+			got := fleet.TextsOf(b)
+			expect(t, len(got), 1)
+			if body := got[0].Body; strings.Contains(body, "aB3") || !strings.HasPrefix(body, "before ") || !strings.HasSuffix(body, " after") {
+				t.Errorf("%q at %d reads %q", split, at, body)
+			}
+		}
+	}
+}
+
+// Of the texts an older version of the index made, only a chunk with one that can hold a split credential
+// is read again: the rest of its file stays searchable, and is not written again.
+func TestTheSearchIndexRenewsOnlyWhatCanHoldASplitCredential(t *testing.T) {
+	f := newFilesAPI(t)
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	offset := int64(0)
+	for _, text := range []string{"first words", "key " + token[:9] + "\x1b[0m" + token[9:] + " beside", "\x1b[32mgreen\x1b[0m words",
+		"long " + strings.Repeat("filler ", 5000), "half " + token + "\x1b[0mrest apart", "last words"} {
+		body := []byte(said("user", "2026-12-01T10:00:00Z", text))
+		expect(t, f.upload("transcript.jsonl", 0, offset, body, "").status, 200)
+		offset += int64(len(body))
+	}
+	expect(t, f.index().Chunks, int64(6))
+	// As version 0 left them.
+	const split = "key ghp_aB3aB\x1b[0m3aB3aB3aB3aB3aB3aB3aB3aB3aB3 beside"
+	f.sql(`UPDATE fleet_transcript_texts SET body = $1 WHERE body LIKE 'key %'`, split)
+	f.sql(`UPDATE fleet_transcript_texts SET body = E'\x1b[32m' || body WHERE body LIKE 'green%'`)
+	// Version 0 redacted the part before the escape alone.
+	f.sql(`UPDATE fleet_transcript_texts SET body = E'half [redacted]\x1b[0mrest apart' WHERE body LIKE 'half %'`)
+	f.sql(`UPDATE fleet_transcript_text_chunks SET version = 0`)
+	left := func() string {
+		return f.text(`SELECT string_agg(id::text, ' ' ORDER BY id) FROM fleet_transcript_texts
+			WHERE body IN ('first words', E'\x1b[32mgreen words', 'last words')`)
+	}
+	before := left()
+	expect(t, len(strings.Fields(before)), 3)
+
+	slot := "renew_" + strings.ReplaceAll(f.session, "-", "_")
+	f.sql(`SELECT pg_create_physical_replication_slot($1, true)`, slot)
+	drop := sync.OnceFunc(func() { f.sql(`SELECT pg_drop_replication_slot($1)`, slot) })
+	t.Cleanup(drop)
+	f.sql(`SELECT pg_logical_emit_message(false, 'test', 'some WAL')`)
+	_, err := (&fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, KeptWAL: 1}).Run(context.Background())
+	expect(t, err, nil)
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_text_chunks WHERE version = 0`), 6)
+	// A text that waits for renew shows none of it.
+	expect(t, f.snippets("beside"), []string{fleet.Redacted})
+	expect(t, f.snippets("green"), []string{"\x1b[32mgreen words"})
+	drop()
+
+	expect(t, f.index(), fleet.Indexed{Chunks: 3, Texts: 3})
+	expect(t, left(), before)
+	expect(t, f.snippets("beside"), []string{"key " + fleet.Redacted + " beside"})
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_texts`), 6)
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_text_chunks WHERE version = 0`), 0)
+	expect(t, f.index(), fleet.Indexed{})
 }
 
 // The fixture transcript holds sample credentials: none is searchable.

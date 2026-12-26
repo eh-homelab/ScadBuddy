@@ -212,9 +212,9 @@ func (f *Files) Public() []auth.Public {
 		read("GET /api/v1/fleet/transcripts/search", crud.Serve(f.search, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/urls", crud.Serve(f.urls, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/content", http.HandlerFunc(f.content)),
-		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(unredactable(f.events), 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/touches", crud.Serve(f.touches, 0)),
-		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(f.edits, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(unredactable(f.edits), 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/chats", crud.Serve(f.sessionChats, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/chat", crud.Serve(f.sessionChat, 0)),
 		person("GET", "/api/v1/fleet/chat/channels", f.chatChannels),
@@ -1001,7 +1001,8 @@ func (f *Files) one(r *http.Request) (fileInfo, int64, string, *string, error) {
 	return f.oneAt(r, r.URL.Query().Get("path"))
 }
 
-// oneAt is the readable file of the request's session at path, else a 404.
+// oneAt is the readable file of the request's session at path, else a 404. An assistant's read names a
+// path as it was shown it (pathShown).
 func (f *Files) oneAt(r *http.Request, path string) (fileInfo, int64, string, *string, error) {
 	ctx := r.Context()
 	principals, err := f.readers(ctx)
@@ -1012,7 +1013,11 @@ func (f *Files) oneAt(r *http.Request, path string) (fileInfo, int64, string, *s
 	if err != nil {
 		return fileInfo{}, 0, "", nil, err
 	}
-	if kindOf(path) == "" {
+	if byShown(ctx) {
+		if path, err = f.pathShown(ctx, principals, session, path); err != nil {
+			return fileInfo{}, 0, "", nil, err
+		}
+	} else if kindOf(path) == "" {
 		return fileInfo{}, 0, "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "Input should be a session file's path"})
 	}
 	var (

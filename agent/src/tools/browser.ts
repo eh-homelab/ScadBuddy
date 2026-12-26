@@ -77,6 +77,10 @@ export type TabTool =
   | 'get_form'
   | 'set_field'
   | 'test_connection'
+  | 'get_gooey_page'
+  | 'set_gooey_value'
+  | 'change_gooey_page'
+  | 'reset_gooey_page'
 
 const paramValue = z.union([z.boolean(), z.number(), z.string()])
 const waitMs = (max: number, fallback: number) =>
@@ -624,5 +628,61 @@ export const browserTools: Tool[] = [
     input: z.object({}),
     risk: 'read',
     bambuddyScope: ['Read Status'],
+  }),
+  // Gooey's control plane for a page that runs in the tab (#11905). The printer
+  // status page's commands (`open` and `read`, tools/go/gooeypages/printers) open a printer and
+  // read again, so new markup there reaches nothing that `browser_click` does not.
+  forwarded({
+    tool: 'get_gooey_page',
+    label: 'Read the Gooey page in your tab',
+    description:
+      PREFIX +
+      'on a Gooey page (/printers/status), its markup as it runs now, the values it binds, and whether an ' +
+      'agent changed it.',
+    input: z.object({}),
+    risk: 'read',
+  }),
+  forwarded({
+    tool: 'set_gooey_value',
+    label: 'Set a value of the Gooey page in your tab',
+    description:
+      PREFIX +
+      'on a Gooey page (/printers/status), set one of the values it shows, in this tab only. It keeps its type; ' +
+      'a list cannot be set. The page sets its values itself as it reads news, so it may set this one again: to ' +
+      'change what the page says for good, change its markup.',
+    input: z.object({
+      name: z.string().min(1).describe("A name from browser_get_gooey_page's values"),
+      value: paramValue,
+    }),
+    risk: 'write',
+    summarize: ({ name, value }) => `Set ${name} to ${JSON.stringify(value)} on the Gooey page`,
+  }),
+  forwarded({
+    tool: 'change_gooey_page',
+    label: 'Change the Gooey page in your tab',
+    description:
+      PREFIX +
+      'on a Gooey page (/printers/status), change its markup while it runs, in this tab only: one element, or ' +
+      'the whole page. Its data and commands stay. Nothing is saved, and a reload brings the original back. ' +
+      'Markup that Gooey refuses changes nothing, and the answer says why. Read browser_get_gooey_page first.',
+    input: z.object({
+      markup: z
+        .string()
+        .min(1)
+        .describe(
+          'Gooey markup, rooted at <Gooey xmlns="wonderforge.io/gooey/2026">. With element: the root has one ' +
+            'child, the new element, with that same Name.',
+        ),
+      element: z.string().min(1).optional().describe('The Name of the one element to replace. Without it, the whole page'),
+    }),
+    risk: 'write',
+    summarize: ({ element }) => (element === undefined ? 'Change the whole Gooey page' : `Change ${element} on the Gooey page`),
+  }),
+  forwarded({
+    tool: 'reset_gooey_page',
+    label: 'Put the Gooey page back in your tab',
+    description: PREFIX + 'on a Gooey page (/printers/status), put it back as ScadBuddy made it. What is typed in it is lost.',
+    input: z.object({}),
+    risk: 'write',
   }),
 ]

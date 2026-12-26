@@ -277,6 +277,10 @@ func (r Runner) Run(ctx context.Context, d Definition, req Request) (Reply, erro
 	return reply, nil
 }
 
+// Takes is whether d runs for req: no step that req goes through refuses, and each choice is one
+// a menu has (checkRequest).
+func (d Definition) Takes(req Request) bool { return checkRequest(d, req) == nil }
+
 // checkRequest refuses an input whose step the definition refuses, and a value no menu has.
 func checkRequest(d Definition, req Request) error {
 	refuses := func(step Step) error {

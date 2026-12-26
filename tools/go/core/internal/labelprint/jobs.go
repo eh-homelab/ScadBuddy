@@ -53,7 +53,7 @@ func (c *Client) NotCompleted(ctx context.Context) ([]WaitingJob, error) {
 		StrAttr(TagOperation, "which-jobs", TagKeyword, "not-completed"),
 		StrAttr(TagOperation, "requested-attributes", TagKeyword, jobAttrs...),
 	}}
-	reply, err := c.do(ctx, c.listTimeout(), c.path("/"), req)
+	reply, err := c.do(ctx, c.listTimeout(), c.path("/"), req, nil)
 	if err != nil {
 		return nil, err
 	}

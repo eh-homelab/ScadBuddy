@@ -966,6 +966,44 @@ def _speck_library_file(tmp_path: Path) -> None:
     )
 
 
+def _authors_file(tmp_path: Path, author: dict[str, Any]) -> None:
+    """Library file 89 on Bambuddy's path: a tee whose project states ``author``."""
+    plain, path = tmp_path / "plain.3mf", tmp_path / "tee.3mf"
+    write_bambu_3mf([ColourPart(1, "Color 1", "#FFFFFF", tee())], plain, thumbnails=None)
+    with zipfile.ZipFile(plain) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            content = old.read(name)
+            if name == PROJECT_SETTINGS_NAME:
+                content = json.dumps({**json.loads(content), **author}).encode()
+            new.writestr(name, content)
+    library_routes(89, path.read_bytes())
+
+
+@respx.mock
+def test_plate_fit_judges_no_library_file(client: TestClient, tmp_path: Path) -> None:
+    """#11724: SB4001 reads an output, so it never says that a library file fits: it is
+    skipped with the reason, whatever prime tower the file's author set. The print check
+    judges that tower (`tests/api/test_library_file_settings.py`)."""
+    configure(client)
+    bambuddy_routes()
+    _authors_file(
+        tmp_path,
+        {
+            "wipe_tower_no_sparse_layers": "1",
+            "different_settings_to_system": ["wipe_tower_no_sparse_layers", "", ""],
+            "filament_type": ["PLA"],
+        },
+    )
+
+    report = _run_library(client, 89, detail="advanced")
+
+    [fit] = [row for row in report["skipped"] if row["id"] == "SB4001"]
+    assert [(row["name"], row["reason"]) for row in fit["missing"]] == [
+        ("output", LIBRARY_NO_OUTPUT)
+    ]
+    assert "SB4001" not in _ids(report)
+
+
 @respx.mock
 def test_a_library_files_own_supports_end_its_support_findings(
     client: TestClient, tmp_path: Path
@@ -974,20 +1012,14 @@ def test_a_library_files_own_supports_end_its_support_findings(
     says that supports are off; with the file's settings off, it does."""
     configure(client)
     bambuddy_routes()
-    plain, path = tmp_path / "plain.3mf", tmp_path / "tee.3mf"
-    write_bambu_3mf([ColourPart(1, "Color 1", "#FFFFFF", tee())], plain, thumbnails=None)
-    author = {
-        "enable_support": "1",
-        "different_settings_to_system": ["enable_support", "", ""],
-        "filament_type": ["PLA"],
-    }
-    with zipfile.ZipFile(plain) as old, zipfile.ZipFile(path, "w") as new:
-        for name in old.namelist():
-            content = old.read(name)
-            if name == PROJECT_SETTINGS_NAME:
-                content = json.dumps({**json.loads(content), **author}).encode()
-            new.writestr(name, content)
-    library_routes(89, path.read_bytes())
+    _authors_file(
+        tmp_path,
+        {
+            "enable_support": "1",
+            "different_settings_to_system": ["enable_support", "", ""],
+            "filament_type": ["PLA"],
+        },
+    )
 
     assert "SB1003" not in _ids(_run_library(client, 89))
     presets_alone = _run_library(client, 89, request={"file_settings": False})

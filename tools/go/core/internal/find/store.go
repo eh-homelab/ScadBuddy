@@ -34,6 +34,11 @@ const (
 // idPattern is finder_definitions' check on an id.
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
 
+// nulEscape is a NUL in marshalled JSON: \u0000 after no backslash or after pairs of them, each
+// pair an escaped backslash. After an odd one, the six characters are a text's own. It needs a
+// character before the escape, which an object's opening brace is.
+var nulEscape = regexp.MustCompile(`[^\\](?:\\\\)*\\u0000`)
+
 // Store is the definitions as people edited them: a row of finder_definitions in place of
 // the seed of its id, or a definition of its own. A trigger publishes each change as a
 // finder_definition.changed event, and the history subscriber (internal/history) keeps it.
@@ -163,7 +168,7 @@ func (s Store) Put(ctx context.Context, id string, d Definition, by authorship.A
 	if err != nil {
 		return err
 	}
-	if bytes.Contains(body, []byte(`\u0000`)) {
+	if nulEscape.Match(body) {
 		return invalid("a text holds a NUL, which the database cannot store")
 	}
 	return s.write(ctx, by, func(tx pgx.Tx, actor []byte) error {

@@ -756,6 +756,43 @@ def test_an_authors_manual_plate_map_gives_way_to_the_stated_nozzles(
             assert not settings.keys() & AUTHORS_NOZZLES.keys()
 
 
+def test_a_pinned_map_of_another_count_still_takes_the_authors_map_out(written: Path) -> None:
+    """#11742: a map chosen by hand that does not fit the file is not stated, but the print
+    still states its nozzles, so the author's manual maps give way to the slicer's grouping."""
+    payload = _authors_project(add_plate(written, 2).read_bytes(), "Nozzle Manual", "Nozzle Manual")
+    one = FilamentMap(("1",), ("0",), pinned=True)
+    for stated in _for_high_flow(payload, one):
+        plates = _plates_of(stated)
+        assert len(plates) == 2
+        for plate in plates:
+            assert not [key for key in plate if key.startswith("filament_")]
+        settings = _settings_of_bytes(stated)
+        assert settings["filament_map_mode"] == "Auto For Flush"
+        assert not settings.keys() & AUTHORS_NOZZLES.keys()
+
+
+def test_plate_settings_that_are_not_utf_8_come_back_as_they_were(written: Path) -> None:
+    """#11742: an author's part name may hold any bytes. They stay, and the plate's manual
+    map is still taken out."""
+    name = b'<metadata key="name" value="Gr\xf6\xdfe \xff"/>'
+    config = "Metadata/model_settings.config"
+    payload = _authors_project(written.read_bytes(), "Manual", "Manual")
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        before = archive.read(config).replace(b"</config>", name + b"\n</config>")
+    maps = [line for line in before.splitlines() if b'"filament_' in line]
+    assert before.count(name) == 1 and len(maps) == 3
+
+    stated = state_nozzles(
+        _with_entries(payload, {config: before}),
+        nozzle_stats=["High Flow#1", "High Flow#1"],
+        nozzle_volume_type=["High Flow", "High Flow"],
+    )
+
+    with zipfile.ZipFile(io.BytesIO(stated)) as archive:
+        after = archive.read(config)
+    assert after.splitlines() == [line for line in before.splitlines() if line not in maps]
+
+
 def test_a_plate_the_slicer_groups_keeps_its_map(written: Path) -> None:
     payload = _authors_project(written.read_bytes(), "Auto For Match", "Auto For Match")
     for stated in _for_high_flow(payload, None):

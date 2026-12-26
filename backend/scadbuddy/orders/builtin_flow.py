@@ -30,7 +30,13 @@ import logging
 from typing import Any
 
 from scadbuddy.flow_triggers.store import TriggerStore
-from scadbuddy.flows.builtin import DATA_SOURCE, BuiltinFlow, ensure_builtin, move_builtin_triggers
+from scadbuddy.flows.builtin import (
+    DATA_SOURCE,
+    REFUSAL_SOURCE,
+    BuiltinFlow,
+    ensure_builtin,
+    move_builtin_triggers,
+)
 from scadbuddy.flows.builtin import NEWER_NOTICE as NEWER_NOTICE
 from scadbuddy.flows.builtin import script_calls as script_calls
 from scadbuddy.flows.builtin import unread_tool_calls as unread_tool_calls
@@ -266,26 +272,9 @@ async def settle(order_id, printed, hours):
         wait = min(wait * 2, POLL_MAX_S)
 
 
-def send_refusal(err):
-    """The agent's refusal of the send, or None when its outcome is not known. The script
-    sees a host call's failure as `Exception("<type>: <text>")` (the harness's
-    `_script_outcome`): a tool's failure is `ToolFailedError`, whatever its activity type,
-    and a denied approval `ToolApprovalDenied`. A refusal is one of the agent's own texts:
-    the tool's `<slug>: ...` (`already_notified`, `messaging_plugin_unavailable`, ...), a
-    backend 4xx, a call that "was not run", or one with no approval. Anything else (a
-    timeout, a lost answer, a 5xx) may have sent it."""
-    kind, _, text = str(err).partition(": ")
-    if kind == "ToolApprovalDenied":
-        return "the send was not approved: " + text
-    if kind != "ToolFailedError":
-        return None
-    slug, colon, _ = text.partition(": ")
-    if colon and slug and slug.replace("_", "").isalpha() and slug == slug.lower():
-        return text
-    for mark in (" was not run: ", "needs an approval", "failed (HTTP 4"):
-        if mark in text:
-            return text
-    return None
+'''
+    + REFUSAL_SOURCE
+    + '''\
 
 
 async def send_ready_message(order_id, settings, message):

@@ -23,7 +23,12 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from scadbuddy.api import models as models_api
 from scadbuddy.api.deps import AppState
-from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, SCOPE_PROBLEM, UNAVAILABLE_PROBLEM
+from scadbuddy.bambuddy.errors import (
+    FONT_SOURCE_PROBLEM,
+    LAYOUT_BUSY_PROBLEM,
+    SCOPE_PROBLEM,
+    UNAVAILABLE_PROBLEM,
+)
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError
@@ -331,6 +336,8 @@ BAMBUDDY_500 = ApiError(
 SCOPE = ApiError(409, "Bambuddy refused the API key", type_=SCOPE_PROBLEM, bambuddy_status=403)
 #: #10276: a layout that a busy server did not end (`bambuddy/layout_child.py`).
 LAYOUT_BUSY = ApiError(503, "this server was too busy", type_=LAYOUT_BUSY_PROBLEM)
+#: #11915: a font source's rate limit (`api/fonts.py` `install_run`).
+FONT_REFUSED = ApiError(502, "the font source answered 429", type_=FONT_SOURCE_PROBLEM)
 
 
 async def test_a_crud_refusal_fails_the_run_for_good() -> None:
@@ -360,6 +367,8 @@ async def test_a_crud_refusal_fails_the_run_for_good() -> None:
         (3, NO_ANSWER, True),
         (3, LAYOUT_BUSY, True),
         (1, LAYOUT_BUSY, False),
+        (3, FONT_REFUSED, True),
+        (1, FONT_REFUSED, False),
         (3, REFUSED_CONNECT, True),
         (3, BAMBUDDY_500, False),
         (3, SCOPE, False),
@@ -367,7 +376,7 @@ async def test_a_crud_refusal_fails_the_run_for_good() -> None:
         (1, NO_ANSWER, False),
     ],
 )
-async def test_only_a_transient_bambuddy_failure_of_a_kind_that_may_run_again_is_retryable(
+async def test_only_a_failure_that_may_pass_of_a_kind_that_may_run_again_is_retryable(
     attempts: int, error: ApiError, retryable: bool
 ) -> None:
     """#1144: ``send`` and ``register_sidebar`` take 3 attempts, but every Bambuddy error
@@ -389,6 +398,33 @@ async def test_only_a_transient_bambuddy_failure_of_a_kind_that_may_run_again_is
     assert caught.value.type == FAILED
     assert caught.value.non_retryable is not retryable
     assert problem_of(caught.value).status == error.status
+
+
+@pytest.mark.parametrize(
+    ("attempts", "headers", "delay"),
+    [
+        (3, {"Retry-After": "60"}, timedelta(seconds=60)),
+        (3, {}, None),
+        (1, {"Retry-After": "60"}, None),
+    ],
+)
+async def test_a_failure_that_names_its_wait_is_tried_again_after_it(
+    attempts: int, headers: dict[str, str], delay: timedelta | None
+) -> None:
+    """#11953: a rate limit outlasts the workflow's own backoff of a few seconds."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        raise ApiError(502, "answered 429", type_=FONT_SOURCE_PROBLEM, headers=headers)
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=attempts)
+    )
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(activity_run, RunOp(request={}, checked={}))
+    assert caught.value.next_retry_delay == delay
 
 
 async def test_a_final_failure_is_not_tried_again_whatever_its_type() -> None:

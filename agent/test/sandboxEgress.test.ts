@@ -1,5 +1,5 @@
-import { createServer, type Server } from 'node:http'
-import { connect, createServer as netServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net'
+import type { Server } from 'node:http'
+import { connect, createServer as netServer, type AddressInfo, type Server as NetServer, Socket } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { connectTarget, type EgressLog, egressProxy, MAX_TUNNELS_PER_SOURCE, notPublic } from '../src/sandbox/egressProxy.js'
 
@@ -163,17 +163,18 @@ describe('the sandbox egress proxy', () => {
   })
 
   it('answers 502 when the upstream cannot be reached', async () => {
-    const closed = createServer()
-    const closedPort = await listen(closed)
-    await new Promise((r) => closed.close(() => r(undefined)))
-    servers.splice(servers.indexOf(closed), 1)
     const logs: EgressLog[] = []
-    const proxy = egressProxy({ resolve: async () => ['93.184.216.34'], log: (e) => logs.push(e), connect: () => connect(closedPort, '127.0.0.1') })
+    const proxy = egressProxy({
+      resolve: async () => ['93.184.216.34'],
+      log: (e) => logs.push(e),
+      // A socket that fails by itself: a port closed for the test can be handed out again.
+      connect: () => new Socket().destroy(new Error('connect ECONNREFUSED')),
+    })
     const port = await listen(proxy)
     const { status, socket } = await tunnel(port, 'example.com:443')
     socket.destroy()
     expect(status).toContain('502')
-    expect(logs[0]).toMatchObject({ outcome: 'failed' })
+    expect(logs[0]).toMatchObject({ outcome: 'failed', reason: 'connect ECONNREFUSED' })
   })
 
   it('names what is not public', () => {

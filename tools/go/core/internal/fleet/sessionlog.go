@@ -118,7 +118,10 @@ type Parsed struct {
 
 // ParseLine reads one transcript line. A line that is not JSON, or of a type the page does not
 // show, gives nothing.
-func ParseLine(raw []byte, cursor string) Parsed {
+func ParseLine(raw []byte, cursor string) Parsed { return parseLine(raw, cursor, Redact) }
+
+// parseLine is ParseLine with each text as show gives it, before it is cut.
+func parseLine(raw []byte, cursor string, show func(string) string) Parsed {
 	var l line
 	if json.Unmarshal(raw, &l) != nil {
 		return Parsed{}
@@ -141,7 +144,7 @@ func ParseLine(raw []byte, cursor string) Parsed {
 		if json.Unmarshal(l.Message.Content, &text) == nil {
 			if strings.TrimSpace(text) != "" {
 				e := ev("person")
-				e.Text, e.Truncated = capText(text, messageMax)
+				e.Text, e.Truncated = capText(show, text, messageMax)
 				out.Events = append(out.Events, e)
 				refs(text)
 			}
@@ -161,7 +164,7 @@ func ParseLine(raw []byte, cursor string) Parsed {
 				e := ev("tool_result")
 				e.ToolUseID = b.ToolUseID
 				e.IsError = b.IsError
-				e.Text, e.Truncated = capText(resultText(b.Content), resultMax)
+				e.Text, e.Truncated = capText(show, resultText(b.Content), resultMax)
 				if agent != "" {
 					e.Subagent = &Subagent{AgentID: agent, Path: "subagents/agent-" + agent + ".jsonl"}
 				}
@@ -170,7 +173,7 @@ func ParseLine(raw []byte, cursor string) Parsed {
 		}
 		if joined := strings.Join(texts, "\n"); strings.TrimSpace(joined) != "" {
 			e := ev("person")
-			e.Text, e.Truncated = capText(joined, messageMax)
+			e.Text, e.Truncated = capText(show, joined, messageMax)
 			out.Events = append(out.Events, e)
 			refs(joined)
 		}
@@ -186,7 +189,7 @@ func ParseLine(raw []byte, cursor string) Parsed {
 					continue
 				}
 				e := ev("assistant")
-				e.Text, e.Truncated = capText(b.Text, messageMax)
+				e.Text, e.Truncated = capText(show, b.Text, messageMax)
 				out.Events = append(out.Events, e)
 				refs(b.Text)
 			case "tool_use":
@@ -194,8 +197,8 @@ func ParseLine(raw []byte, cursor string) Parsed {
 				e.ToolUseID, e.Name = b.ID, b.Name
 				var input map[string]any
 				_ = json.Unmarshal(b.Input, &input)
-				e.Summary, _ = capText(summaryOf(b.Name, input), summaryMax)
-				e.Edits = EditsOf(b.Name, input)
+				e.Summary, _ = capText(show, summaryOf(b.Name, input), summaryMax)
+				e.Edits = editsOf(show, b.Name, input)
 				out.Events = append(out.Events, e)
 				for _, p := range pathsOf(b.Name, input) {
 					out.Touches = append(out.Touches, Touch{Path: p, Tool: b.Name, At: when})
@@ -209,7 +212,7 @@ func ParseLine(raw []byte, cursor string) Parsed {
 		if l.Attachment.Type == "queued_command" && strings.TrimSpace(l.Attachment.Prompt) != "" {
 			e := ev("person")
 			e.Queued = true
-			e.Text, e.Truncated = capText(l.Attachment.Prompt, messageMax)
+			e.Text, e.Truncated = capText(show, l.Attachment.Prompt, messageMax)
 			out.Events = append(out.Events, e)
 		}
 	case "system":
@@ -312,13 +315,13 @@ func summaryOf(name string, in map[string]any) string {
 	return ""
 }
 
-// EditsOf is the changes an editing call asked for, each side redacted and capped.
-func EditsOf(name string, in map[string]any) []Edit {
+// editsOf is the changes an editing call asked for, each side as show gives it and capped.
+func editsOf(show func(string) string, name string, in map[string]any) []Edit {
 	edit := func(path, old, new string) Edit {
-		e := Edit{Path: Redact(path), Tool: name}
+		e := Edit{Path: show(path), Tool: name}
 		var t1, t2 bool
-		e.Old, t1 = capText(old, editMax)
-		e.New, t2 = capText(new, editMax)
+		e.Old, t1 = capText(show, old, editMax)
+		e.New, t2 = capText(show, new, editMax)
 		e.Truncated = t1 || t2
 		return e
 	}
@@ -433,9 +436,9 @@ func refOf(repo string, number int64) (Ref, bool) {
 	return Ref{Repo: repo, Number: number}, true
 }
 
-// capText is text redacted, then cut to at most max bytes on a rune boundary.
-func capText(text string, max int) (string, bool) {
-	text = Redact(strings.ToValidUTF8(text, "�"))
+// capText is text as show gives it, then cut to at most max bytes on a rune boundary.
+func capText(show func(string) string, text string, max int) (string, bool) {
+	text = show(strings.ToValidUTF8(text, "�"))
 	if len(text) <= max {
 		return text, false
 	}

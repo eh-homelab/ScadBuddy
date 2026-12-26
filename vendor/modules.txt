@@ -1,5 +1,5 @@
 ## workspace
-# github.com/WonderForgeLabs/gooey v0.0.0-20261225201746-77bec81f7e13
+# github.com/WonderForgeLabs/gooey v0.0.0-20261226031238-795296cf7e4a
 ## explicit; go 1.27.5
 github.com/WonderForgeLabs/gooey
 github.com/WonderForgeLabs/gooey/components
@@ -34,6 +34,8 @@ github.com/creack/pty
 # github.com/eh-homelab/ScadBuddy/tools/go/claudecreds v0.0.0-00010101000000-000000000000 => ./tools/go/claudecreds
 ## explicit; go 1.27.5
 # github.com/eh-homelab/ScadBuddy/tools/go/fleetchat v0.0.0-00010101000000-000000000000 => ./tools/go/fleetchat
+## explicit; go 1.27.5
+# github.com/eh-homelab/ScadBuddy/tools/go/gooeypages v0.0.0-00010101000000-000000000000 => ./tools/go/gooeypages
 ## explicit; go 1.27.5
 # github.com/eh-homelab/ScadBuddy/tools/go/pgkit v0.0.0-00010101000000-000000000000 => ./tools/go/pgkit
 ## explicit; go 1.27.5
@@ -510,7 +512,7 @@ golang.org/x/sys/windows/registry
 # golang.org/x/term v0.45.0
 ## explicit; go 1.26.0
 # golang.org/x/term v0.49.0
-## go 1.26.0
+## explicit; go 1.26.0
 golang.org/x/term
 # golang.org/x/text v0.44.0
 ## explicit; go 1.26.0

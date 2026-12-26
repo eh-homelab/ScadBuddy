@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -9,11 +10,14 @@ import respx
 from scadbuddy.library.googlefonts import (
     DEVELOPER_API_URL,
     METADATA_URL,
+    RATE_LIMIT_WAIT,
     REPO_BASE_URL,
+    RETRY_AFTER_MAX,
     FamilyFiles,
     FontVariant,
     GoogleFontsClient,
     GoogleFontsError,
+    GoogleFontsRequestError,
     licence_slug,
     parse_developer_api,
     parse_family_metadata,
@@ -246,6 +250,74 @@ async def test_a_family_the_repository_does_not_carry_is_an_error() -> None:
         await GoogleFontsClient().fetch_family_files("Pacifico")
 
 
+@pytest.mark.parametrize(
+    ("answer", "status", "says"),
+    [
+        ({"return_value": httpx.Response(429)}, 429, "answered 429"),
+        ({"return_value": httpx.Response(503)}, 503, "answered 503"),
+        ({"side_effect": httpx.ReadTimeout("")}, None, "unreachable: ReadTimeout"),
+    ],
+)
+@respx.mock
+async def test_a_directory_that_refuses_is_not_read_as_a_missing_family(
+    answer: dict[str, Any], status: int | None, says: str
+) -> None:
+    """#11915: the font is there, so neither the next directory nor "not in the
+    repository" is the answer to a rate limit, a gateway's error or a timeout."""
+    respx.get(f"{REPO_BASE_URL}/ofl/pacifico/METADATA.pb").mock(**answer)
+    later = respx.get(url__startswith=f"{REPO_BASE_URL}/apache/").mock(
+        return_value=httpx.Response(404)
+    )
+    with pytest.raises(GoogleFontsRequestError, match=says) as caught:
+        await GoogleFontsClient().fetch_family_files("Pacifico")
+    assert caught.value.status == status
+    assert not caught.value.missing
+    assert not later.called
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "passing", "wait"),
+    [
+        (None, {}, True, None),
+        (408, {}, True, None),
+        (500, {}, True, None),
+        (503, {}, True, None),
+        (503, {"Retry-After": "7"}, True, 7.0),
+        (429, {}, True, RATE_LIMIT_WAIT),
+        (429, {"Retry-After": "20"}, True, 20.0),
+        (429, {"Retry-After": "3600"}, True, RETRY_AFTER_MAX),
+        (429, {"Retry-After": "9" * 400}, True, RETRY_AFTER_MAX),
+        (429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, True, RATE_LIMIT_WAIT),
+        (429, {"Retry-After": "-5"}, True, RATE_LIMIT_WAIT),
+        # GitHub's rate limit as a 403, and any other 403: a rejected key.
+        (403, {"X-RateLimit-Remaining": "0"}, True, RATE_LIMIT_WAIT),
+        (403, {"Retry-After": "20"}, True, 20.0),
+        (403, {"X-RateLimit-Remaining": "41"}, False, None),
+        (403, {}, False, None),
+        (400, {}, False, None),
+        (401, {"Retry-After": "20"}, False, None),
+        (404, {}, False, None),
+    ],
+)
+def test_only_an_answer_that_may_change_is_passing(
+    status: int | None, headers: dict[str, str], passing: bool, wait: float | None
+) -> None:
+    """#11953: a rejected key or a bad request is answered the same every time, and a rate
+    limit outlasts the few seconds between a run's attempts."""
+    error = GoogleFontsRequestError("refused", status=status, headers=headers)
+    assert (error.passing, error.wait) == (passing, wait)
+
+
+@respx.mock
+async def test_the_answers_headers_say_how_long_to_wait() -> None:
+    respx.get(f"{REPO_BASE_URL}/ofl/pacifico/METADATA.pb").mock(
+        return_value=httpx.Response(429, headers={"Retry-After": "20"})
+    )
+    with pytest.raises(GoogleFontsRequestError) as caught:
+        await GoogleFontsClient().fetch_family_files("Pacifico")
+    assert caught.value.wait == 20.0
+
+
 @respx.mock
 async def test_a_metadata_file_naming_no_fonts_is_an_error() -> None:
     respx.get(f"{REPO_BASE_URL}/ofl/pacifico/METADATA.pb").mock(
@@ -280,6 +352,31 @@ async def test_an_unexpected_licence_name_falls_through_the_known_filenames() ->
     files = FamilyFiles(family="Pacifico", directory="ofl", licence="")
 
     assert await GoogleFontsClient().fetch_licence(files) == ("LICENSE.txt", "Apache License")
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ({"return_value": httpx.Response(429)}, 429),
+        ({"return_value": httpx.Response(503)}, 503),
+        ({"side_effect": httpx.ReadTimeout("")}, None),
+    ],
+)
+@respx.mock
+async def test_a_licence_that_is_refused_is_not_read_as_no_licence(
+    answer: dict[str, Any], status: int | None
+) -> None:
+    """#11953: the repository holds it, so neither the next name nor the note that stands in
+    for a licence is the answer."""
+    respx.get(f"{REPO_BASE_URL}/ofl/pacifico/OFL.txt").mock(**answer)
+    later = respx.get(f"{REPO_BASE_URL}/ofl/pacifico/LICENSE.txt").mock(
+        return_value=httpx.Response(200, text="Apache License")
+    )
+    files = FamilyFiles(family="Pacifico", directory="ofl", licence="OFL")
+    with pytest.raises(GoogleFontsRequestError) as caught:
+        await GoogleFontsClient().fetch_licence(files)
+    assert caught.value.status == status
+    assert not later.called
 
 
 @respx.mock

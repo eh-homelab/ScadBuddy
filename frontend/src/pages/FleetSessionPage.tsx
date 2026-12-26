@@ -18,6 +18,8 @@ import { SessionTouched } from '../components/fleet/session/SessionTouched'
 import { UploadsNote } from '../components/fleet/UploadsMark'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageProblem } from '../components/PageState'
+import { Label } from '../components/ui/label'
+import { Switch } from '../components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { formatCost } from '../lib/decimal'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -73,6 +75,9 @@ export function FleetSessionPage() {
       ),
     [setParams],
   )
+  // #11815 — core hides credentials in messages and changes until the person asks for them, one session at a time.
+  const [shownOf, setShownOf] = useState<string>()
+  const unredacted = shownOf === id
   // Each change on the session's topic, and each resync, bumps this; every panel reads on from it.
   const [signal, setSignal] = useState(0)
   useSubscription(
@@ -107,9 +112,15 @@ export function FleetSessionPage() {
             <ArrowLeftIcon aria-hidden="true" className="size-4" />
             Fleet
           </Link>
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
-            <h1 className="text-lg font-semibold tracking-tight">Session {id.slice(0, 8)}</h1>
-            <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+              <h1 className="text-lg font-semibold tracking-tight">Session {id.slice(0, 8)}</h1>
+              <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
+            </div>
+            <span className="flex items-center gap-2">
+              <Label htmlFor="session-credentials">Show passwords and keys</Label>
+              <Switch id="session-credentials" checked={unredacted} onCheckedChange={(on) => setShownOf(on ? id : undefined)} />
+            </span>
           </div>
           {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} sessionId={id} host={host} onArchived={touches.setArchived} onRefreshed={touches.setPush} />)}
           {touches.page && <SessionFacts page={touches.page} />}
@@ -129,7 +140,7 @@ export function FleetSessionPage() {
           </div>
           {/* Kept mounted while hidden, so the pages read with "Show older messages" and the open subagents stay. */}
           <TabsContent value="messages" forceMount hidden={tab !== 'messages'} className="pt-4">
-            <SessionMessages key={id} sessionId={id} signal={signal} />
+            <SessionMessages key={id} sessionId={id} signal={signal} unredacted={unredacted} />
           </TabsContent>
           <TabsContent value="touched" className="pt-4">
             {touches.error ? (
@@ -137,7 +148,7 @@ export function FleetSessionPage() {
                 Could not read what the session touched: {touches.error.message}
               </p>
             ) : touches.page ? (
-              <SessionTouched sessionId={id} touches={touches.page} />
+              <SessionTouched sessionId={id} touches={touches.page} unredacted={unredacted} />
             ) : (
               <p role="status" className="text-muted-foreground">
                 Reading what the session touched
@@ -287,7 +298,7 @@ function SessionFacts({ page }: { page: TouchesPage }) {
       )}
       {page.cost_usd != null && (
         <span title="What Claude Code counted when the session last closed, at API prices. A Claude plan is not charged per session.">
-          <span className="text-muted-foreground">Cost</span> {formatCost(String(page.cost_usd), 'USD', 2)}
+          <span className="text-muted-foreground">Cost</span> {formatCost(String(Number(page.cost_usd.toFixed(6))), 'USD', 2)}
         </span>
       )}
     </div>

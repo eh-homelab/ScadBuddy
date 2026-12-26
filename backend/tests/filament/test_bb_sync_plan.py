@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg.types.json import Jsonb
 
-from scadbuddy.bambuddy.models import BbSupplier
+from scadbuddy.bambuddy.models import BbLocation, BbSupplier
 from scadbuddy.bambuddy.models import Spool as BbSpool
 from scadbuddy.core.settings import FilamentSync, SyncDirection
 from scadbuddy.filament.bb_sync_models import BbSnapshot, BbWrite, SyncPlan, seen_row
@@ -31,6 +31,7 @@ from scadbuddy.filament.bb_sync_plan import (
     desired_spool,
     field_hash,
     plan,
+    row_seen,
     sb_changed_at,
 )
 from scadbuddy.filament.catalog import CatalogStore
@@ -543,7 +544,16 @@ def test_a_location_with_no_identifier_clears_bambuddys(pg_pool: PgPool) -> None
     (update,) = _plan(f, _snap([], locations=[bb]), sync).writes
     assert (update.op, update.bb_id, update.body) == ("update", 4, {"identifier": ""})
     assert update.hashes == {"identifier": field_hash(None)}
-    assert _plan(f, _snap([], locations=[bb | {"identifier": None}]), sync).writes == []
+    # Bambuddy's update stores null; a location made there with an empty one answers "".
+    for cleared in (None, ""):
+        assert _plan(f, _snap([], locations=[bb | {"identifier": cleared}]), sync).writes == []
+
+
+def test_a_locations_empty_identifier_compares_as_none() -> None:
+    row = BbLocation.model_validate({"id": 4, "name": "Shelf A", "identifier": ""})
+    assert row_seen(row, _LOCATION_FIELDS) == {"name": "Shelf A", "identifier": None}
+    row = row.model_copy(update={"identifier": "L-65"})
+    assert row_seen(row, _LOCATION_FIELDS) == {"name": "Shelf A", "identifier": "L-65"}
 
 
 def test_two_way_keeps_a_newer_bambuddy_edit(pg_pool: PgPool) -> None:

@@ -18,7 +18,7 @@ static class TaskNotifications
 {
 	public const string QuestionsChannel = "questions";
 	/// <summary>The logo's orange (frontend/public/logo.svg), the small icon's tint.</summary>
-	static readonly int LogoOrange = Android.Graphics.Color.ParseColor("#F97316");
+	internal static readonly int LogoOrange = Android.Graphics.Color.ParseColor("#F97316");
 	public const string ListeningChannel = "listening";
 	/// <summary>The extra a tap's intent carries: the task to open.</summary>
 	public const string TaskExtra = "task_id";
@@ -88,15 +88,21 @@ static class TaskNotifications
 			manager.Cancel(tag, QuestionId);
 	}
 
+	/// <summary>
+	/// Whether the app may post. Android 13+ asks the first time there is something to post
+	/// (spec §6.3): a task, or a printer's notice (<see cref="PrintNotifications"/>).
+	/// </summary>
+	internal static bool MayPost(Context context)
+	{
+		if (Build.VERSION.SdkInt < BuildVersionCodes.Tiramisu || context.CheckSelfPermission(Android.Manifest.Permission.PostNotifications) == Android.Content.PM.Permission.Granted) return true;
+		askWaiting = true;
+		MainThread.BeginInvokeOnMainThread(() => _ = AskIfWaiting());
+		return false;
+	}
+
 	static void Post(Context context, DeviceTask task)
 	{
-		if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && context.CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Android.Content.PM.Permission.Granted)
-		{
-			// Android 13+ asks the first time a task arrives (spec §6.3).
-			askWaiting = true;
-			MainThread.BeginInvokeOnMainThread(() => _ = AskIfWaiting());
-			return;
-		}
+		if (!MayPost(context)) return;
 		var publicVersion = new Notification.Builder(context, QuestionsChannel)
 			.SetSmallIcon(Resource.Drawable.ic_stat_scadbuddy)
 			.SetColor(LogoOrange)
@@ -127,7 +133,7 @@ static class TaskNotifications
 		manager.Cancel(id, QuestionId);
 	}
 
-	/// <summary>Asks for POST_NOTIFICATIONS once a task wanted it, when an activity is in front.</summary>
+	/// <summary>Asks for POST_NOTIFICATIONS once something wanted it, when an activity is in front.</summary>
 	public static async Task AskIfWaiting()
 	{
 		// Only from a resumed activity: an activity behind may never show the request, and a

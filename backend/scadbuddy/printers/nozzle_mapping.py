@@ -40,6 +40,7 @@ from pydantic import BaseModel
 
 from scadbuddy.bambuddy.extruders import RACK_SIDE
 from scadbuddy.bambuddy.filaments import FilamentWarning, SpoolOption
+from scadbuddy.bambuddy.filaments3mf import SlicedNozzle
 from scadbuddy.bambuddy.models import (
     FilamentGroup,
     FilamentRequirement,
@@ -137,6 +138,19 @@ class SlicedRack(BaseModel):
     @property
     def on_rack(self) -> bool:
         return any(f.group is not None and f.group.on_rack for f in self.filaments)
+
+    @property
+    def slot_nozzles(self) -> dict[int, SlicedNozzle] | None:
+        """The nozzle each printed slot is sliced for, on a ``direct`` file; else ``None``."""
+        if not self.direct:
+            return None
+        return {
+            f.slot_id: SlicedNozzle(
+                diameter=f.group.nozzle_diameter, volume_type=f.group.volume_type
+            )
+            for f in self.filaments
+            if f.group is not None
+        }
 
 
 class _UnresolvedError(ValueError):

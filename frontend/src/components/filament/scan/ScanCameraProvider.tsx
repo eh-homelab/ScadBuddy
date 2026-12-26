@@ -105,11 +105,12 @@ export function ScanCameraProvider({ children }: { children: ReactNode }) {
   )
 
   const scanStill = useCallback(async (still: Blob, source: ScanSource, given?: Promise<Fix | null>): Promise<CapturedScan> => {
+    const from = codeScanLog.generation()
     // The fix (the caller's, else one asked for now) is waited for after the upload, at most LOCATION_WAIT_MS.
     const place = given ?? whereNow()
     const image = await storeScanImage(still)
     const scan = await decodeScan({ key: image.key, source, location: await place })
-    codeScanLog.set((now) => [scan, ...now])
+    codeScanLog.set((now) => [scan, ...now], from)
     return { key: image.key, mediaType: image.media_type, scan }
   }, [])
 

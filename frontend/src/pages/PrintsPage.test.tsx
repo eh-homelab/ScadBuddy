@@ -55,8 +55,8 @@ function searchBox(): HTMLElement {
 async function offered(user: UserEvent, key: string): Promise<string[]> {
   await user.clear(searchBox())
   await addToQueryBox(user, 'Search prints', `${key}:`)
-  await screen.findAllByRole('option')
-  return screen.getAllByRole('option').map((option) => option.textContent ?? '')
+  // The options found, not looked up again: a render in between can take them away for a moment.
+  return (await screen.findAllByRole('option')).map((option) => option.textContent ?? '')
 }
 
 function render(route = '/history') {
@@ -1610,6 +1610,37 @@ describe("ScadBuddy's waiting prints (#11777)", () => {
 
     await user.click(screen.getByRole('button', { name: 'Start Library file 41 later' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not change the order: Not now.')
+  })
+
+  it('offers no second move until the first is answered, so neither undoes the other (#11924)', async () => {
+    noLiveJobs()
+    const third: WaitingPrint = { ...queued, control: { ...queued.control, run_id: 'r-third' }, library_file_id: 43 }
+    const prints = { now: [spoolWait, queued, third] }
+    serve(prints)
+    const sent: string[][] = []
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    server.use(
+      http.put('/api/v1/print/runs/waiting/order', async ({ request }) => {
+        const { run_ids } = (await request.json()) as { run_ids: string[] }
+        sent.push(run_ids)
+        if (sent.length === 1) await answered
+        prints.now = run_ids.map((id) => [spoolWait, queued, third].find((print) => print.control.run_id === id)!)
+        return HttpResponse.json(prints.now)
+      }),
+    )
+    const { user } = render()
+    await user.click(await screen.findByRole('button', { name: 'Start Library file 41 earlier' }))
+    await user.click(screen.getByRole('button', { name: 'Start Library file 43 earlier' }))
+    await waitFor(() => expect(sent).toEqual([['r-queued', 'r-spool', 'r-third']]))
+    expect(screen.getByRole('button', { name: 'Start Library file 43 earlier' })).toBeDisabled()
+
+    answer()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start Library file 43 earlier' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Start Library file 43 earlier' }))
+    await waitFor(() => expect(sent[1]).toEqual(['r-queued', 'r-third', 'r-spool']))
   })
 
   it('stops a waiting print, and takes its row away once the run says so', async () => {

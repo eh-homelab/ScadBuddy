@@ -30,6 +30,7 @@ from scadbuddy.library.googlefonts import (
     FontFile,
     FontVariant,
     GoogleFontsError,
+    GoogleFontsRequestError,
 )
 
 PACIFICO = CatalogueFont(
@@ -183,6 +184,36 @@ async def test_an_unreadable_cache_is_refetched_rather_than_fatal(tmp_path: Path
     fonts.cache_file.write_text("{ not json", encoding="utf-8")
 
     assert len((await fonts.catalogue()).fonts) == 2
+
+
+class RefusingClient(FakeClient):
+    """Answers a rate limit for the request that ``refused`` names: a file, or the licence."""
+
+    def __init__(self, refused: str) -> None:
+        super().__init__()
+        self.refused = refused
+
+    async def fetch_file(self, url: str) -> bytes:
+        if url.endswith(self.refused):
+            raise GoogleFontsRequestError(f"{url} answered 429", status=429)
+        return await super().fetch_file(url)
+
+    async def fetch_licence(self, files: FamilyFiles) -> tuple[str, str] | None:
+        if self.refused == "licence":
+            raise GoogleFontsRequestError("the licence answered 429", status=429)
+        return await super().fetch_licence(files)
+
+
+@pytest.mark.parametrize("refused", [REPO_FILES["Roboto"].files[-1].filename, "licence"])
+async def test_an_install_that_is_refused_midway_leaves_none_of_the_family(
+    tmp_path: Path, refused: str
+) -> None:
+    """#11953: fontconfig would list a family of which some faces were written, and the next
+    attempt would answer it as installed, with the other faces or the licence missing."""
+    fonts = service(tmp_path, RefusingClient(refused))
+    with pytest.raises(GoogleFontsRequestError, match="answered 429"):
+        await fonts.install("Roboto")
+    assert not fonts.family_dir("Roboto").exists()
 
 
 async def test_installing_writes_the_files_the_licence_and_a_manifest(tmp_path: Path) -> None:

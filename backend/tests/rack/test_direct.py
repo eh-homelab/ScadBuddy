@@ -8,12 +8,23 @@ from typing import Any
 
 import pytest
 
+from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.filaments3mf import (
+    SLOT_NOZZLES_VERSION,
+    LocalFilaments,
+    SlicedNozzle,
+    SlicedPlate,
+    SlicedProfile,
+)
 from scadbuddy.bambuddy.models import PrinterStatus
+from scadbuddy.bambuddy.print_run import PreparedRun, sliced_hotend_refusal
+from scadbuddy.bambuddy.print_source import LibrarySource
 from scadbuddy.bambuddy.trays import EXTERNAL, tray_spool_id
 from scadbuddy.printers.status import status_from_report
 from scadbuddy.rack.direct import (
     SlicedFor,
     direct_unit,
+    file_refusals,
     fitting_hotends,
     flow_name,
     hotend_refusals,
@@ -55,6 +66,76 @@ def test_prods_report_puts_each_slots_filament_in_the_hotend_of_its_number() -> 
             assert hotend is not None
             fed[entry["snow"] & 0xFF] = hotend.serial_number == entry["sn"]
     assert fed == {slot: True for slot in (0, 1, 3, 4, 5, 8)}
+
+
+FLOWS = {
+    1: SlicedNozzle(diameter="0.40", volume_type="Standard"),
+    2: SlicedNozzle(diameter="0.40", volume_type="High Flow"),
+}
+
+
+def _trays(*slots: int) -> dict[int, int]:
+    return {number: tray_spool_id(32, slot) for number, slot in enumerate(slots, start=1)}
+
+
+def test_a_sliced_file_is_judged_by_the_nozzle_each_filament_names() -> None:
+    """The rule the print check and the start share (#11791)."""
+    status = _status(p5="HH01 0.4")
+    assert file_refusals(status, "Garage", _trays(0, 4), FLOWS) == []
+    assert file_refusals(status, "Garage", _trays(0, 1), FLOWS) == [
+        "AMS-3H slot 2 feeds a 0.4 mm Standard hotend, and filament 2 is sliced for"
+        " 0.4 mm High Flow."
+    ]
+    assert file_refusals(status, "Garage", _trays(0), FLOWS) == [
+        "Filament 2 has no AMS slot chosen."
+    ]
+    [unsaid] = file_refusals(status, "Garage", _trays(0, 4), None)
+    assert "does not say which of Garage's nozzles" in unsaid
+    [unknown] = file_refusals(status.model_copy(update={"ams": []}), "Garage", _trays(0), FLOWS)
+    assert "Garage reports no AMS-3H" in unknown
+
+
+@pytest.mark.parametrize(
+    ("model", "version", "judged"),
+    [
+        ("H3C", SLOT_NOZZLES_VERSION, True),
+        # Read by an older API, which names no nozzle: the start judges the file.
+        ("H3C", SLOT_NOZZLES_VERSION - 1, False),
+        ("H2C", SLOT_NOZZLES_VERSION, False),
+    ],
+)
+def test_the_check_judges_a_sliced_file_it_can_read_the_nozzles_of(
+    model: str, version: int, judged: bool
+) -> None:
+    """#11791: each plate the run prints, by the nozzles its own table names."""
+    status = _status(p5="HH01 0.4")
+    if model != "H3C":
+        status = status.model_copy(update={"ams": []})
+    source = LibrarySource(
+        file_id=1_000_000_042,
+        colours=["#FF6AC1", "#1F6FEB"],
+        plates=[1],
+        file_type="gcode.3mf",
+        local=LocalFilaments(
+            version=version,
+            profile=SlicedProfile(plates=[SlicedPlate(index=1, slot_nozzles=FLOWS)]),
+        ),
+    )
+    prepared = PreparedRun(
+        plate_ids=[1],
+        printer_id=1,
+        catalogue=None,
+        printer_status=status,
+        printer_name="Garage",
+        printer_model=model,
+    )
+    wrong = FilamentPlan.model_validate(
+        {"slots": [{"slot_id": slot, "spool_id": tray} for slot, tray in _trays(0, 1).items()]}
+    )
+
+    said = sliced_hotend_refusal(source, prepared, wrong)
+
+    assert (said is not None and "AMS-3H slot 2 feeds" in said) is judged
 
 
 def test_the_ams_3h_is_the_direct_unit_and_an_ams_is_not() -> None:

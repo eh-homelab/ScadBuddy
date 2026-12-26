@@ -10,7 +10,7 @@ import { mockSettings } from '../../handlers'
 // A module cycle (`orders/priceBook.ts` imports `inventoryRows` from here): use it only inside functions.
 import { typeFilament } from '../orders/priceBook'
 // Also a cycle (`purchasing.ts` calls `addInvoicedSpools`): only inside functions.
-import { invoiceRefOf, typeSuppliersOf } from '../purchasing'
+import { addShoppingForEmpty, invoiceRefOf, removeShoppingForUndo, typeSuppliersOf } from '../purchasing'
 import { printersState } from '../printers'
 import { unlinkMockSlot } from '../printerAmsSlots'
 import { H2C, L, LK, seed, spoolId, type Catalogs, type Seed, type SpoolRow } from './seed'
@@ -1231,7 +1231,25 @@ function weighOn(at: number, body: { kind: 'weighed'; source?: S['SpoolEventAdd'
   }
   const drift = typeof data.drift_g === 'number' ? data.drift_g : null
   state.spools[at] = { ...state.spools[at]!, grams_left: grams, last_weighed_g: grams, last_weighed_at: when, last_drift_g: drift }
-  return addEvent(row.id, 'weighed', { at: when, source: body.source ?? 'person', grams_before: row.grams_left, grams_after: grams, data })
+  const weighed = addEvent(row.id, 'weighed', { at: when, source: body.source ?? 'person', grams_before: row.grams_left, grams_after: grams, data })
+  // `ledger._check_empty` (#6868): an unarchived spool whose grams go from above 0 to 0.
+  if (row.archived_at === null && row.grams_left != null && row.grams_left > 0 && grams != null && grams <= 0) shopForEmpty(row, 'ran_out', when)
+  return weighed
+}
+
+/**
+ * The shopping list gets the type of a spool that moved into empty (`addShoppingForEmpty`). The backend checks
+ * each event it books (`ledger._check_empty`). The mocks play two that take a spool's grams, and both call this:
+ * a weighing (`weighOn`) and an archive (`setArchived`). No mock route books a print's grams, an AMS reading or
+ * an edit of the grams (`PATCH_FIELDS.spool` refuses `grams_left`), so a mock that starts to calls this too.
+ */
+function shopForEmpty(row: SpoolRow, cause: 'ran_out' | 'archived', at: string) {
+  const names = view(row).names
+  addShoppingForEmpty(
+    { id: row.id, number: row.number, type_id: row.type_id, material: names?.material ?? null, subtype: names?.subtype ?? null, brand: names?.brand ?? null, colour_name: row.colour_name },
+    cause,
+    at,
+  )
 }
 
 /**
@@ -1276,12 +1294,17 @@ function setArchived(
   }
   const by = auto ? { actor: AUTO_ARCHIVE_ACTOR } : {}
   const marks = auto ? { auto: true, trigger: { kind: 'weighed', event_id: auto.weighed.id } } : {}
-  addEvent(row.id, 'archived', { ...by, data: { ...closing, non_print_waste_g: waste, ...marks } })
+  const event = addEvent(row.id, 'archived', { ...by, data: { ...closing, non_print_waste_g: waste, ...marks } })
+  // `ledger._check_empty` (#6868): a spool that was empty already adds nothing more.
+  if (row.grams_left == null || row.grams_left > 0) shopForEmpty(row, 'archived', event.at)
 }
 
-/** `spools.py` `undo_archive` (#11547): the archive taken back with its waste and its tag. */
+/**
+ * `spools.py` `undo_archive` (#11547): the archive taken back with its waste, its tag and the
+ * shopping item it added. A spool that the final weighing emptied is still empty, so its item stays.
+ */
 function undoArchive(at: number) {
-  const id = state.spools[at]!.id
+  const { id, archived_at: since } = state.spools[at]!
   const last = state.events.filter((event) => event.spool_id === id).at(-1)!
   const waste = state.events.filter((event) => event.spool_id === id && event.kind === 'non_print_waste').at(-1)
   if (last.data?.non_print_waste_g != null && waste) {
@@ -1291,6 +1314,8 @@ function undoArchive(at: number) {
   setArchived(at, false)
   const tag = state.bindings.filter((one) => one.spool_id === id && one.reason === 'archived').at(-1)
   if (tag && !openBinding(tag.tag_id)) Object.assign(tag, { unbound_at: null, reason: null })
+  const left = state.spools[at]!.grams_left
+  if (since && (left == null || left > 0)) removeShoppingForUndo(id, since)
 }
 
 /** `spools.py` `AUTO_ARCHIVE_ACTOR`: who a weighing's archive is booked by (#9437). */

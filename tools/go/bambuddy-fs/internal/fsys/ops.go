@@ -86,7 +86,12 @@ func (d *dir) Unlink(ctx context.Context, name string) (errno syscall.Errno) {
 		return syscall.EROFS
 	}
 	ctx, op := telemetry.StartOp(ctx, "unlink", telemetry.FolderID(d.id))
-	defer func() { op.End(errno) }()
+	defer func() {
+		if errno == 0 {
+			markRemoved(d.GetChild(name))
+		}
+		op.End(errno)
+	}()
 	l, errno := d.tree.view(ctx, d.id, current)
 	if errno != 0 {
 		return errno
@@ -108,7 +113,7 @@ func (d *dir) Unlink(ctx context.Context, name string) (errno syscall.Errno) {
 			return d.tree.unqueue(ctx, e)
 		}
 		if child != nil {
-			// Never uploaded: its writer finds it unlinked and sends nothing. What a
+			// Never uploaded: its writer finds it removed and sends nothing. What a
 			// rename landed it on goes with it.
 			n.mu.Lock()
 			var shadowed []base
@@ -253,7 +258,16 @@ func (d *dir) Rename(ctx context.Context, name string, newParent fs.InodeEmbedde
 		return syscall.ENOENT
 	case dstDir:
 		return syscall.EISDIR
-	case srcIsFile:
+	}
+	// A lookup in flight can put another node under newName, so its node is read before the rename.
+	if replaced, moved := to.GetChild(newName), d.GetChild(name); replaced != nil && replaced != moved {
+		defer func() {
+			if errno == 0 {
+				markRemoved(replaced)
+			}
+		}()
+	}
+	if srcIsFile {
 		return d.renameStored(ctx, name, srcFile, to, newName, dstFile, dstIsFile, dstQ)
 	}
 	return d.renameUnsent(ctx, srcN, srcE, to, newName, dstFile, dstIsFile, dstQ)
