@@ -260,7 +260,8 @@ func TestTheRouteAnswersOnlyANativeLibrary(t *testing.T) {
 }
 
 // Only the files a word matched are scored (#11575): the plan holds the candidates (`base`)
-// as a CTE of its own. Inlined, the planner scored every file of the library first.
+// as a CTE of its own, and the words pick them inside it. Inlined, the planner scored every
+// file of the library first.
 func TestOnlyTheCandidatesAreScored(t *testing.T) {
 	pool := seed(t)
 	rows, err := pool.Query(t.Context(), "EXPLAIN (COSTS OFF) "+searchSQL, []string{"dragon"}, "dragon", 1,
@@ -272,7 +273,21 @@ func TestOnlyTheCandidatesAreScored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(plan, func(line string) bool { return strings.TrimSpace(line) == "CTE base" }) {
+	at := slices.IndexFunc(plan, func(line string) bool { return strings.TrimSpace(line) == "CTE base" })
+	if at < 0 {
 		t.Fatalf("the candidates are not a CTE of the plan:\n%s", strings.Join(plan, "\n"))
+	}
+	// base's own steps are the lines under it that are indented deeper.
+	indent := func(line string) int { return len(line) - len(strings.TrimLeft(line, " ")) }
+	base := plan[at+1:]
+	if end := slices.IndexFunc(base, func(line string) bool { return indent(line) <= indent(plan[at]) }); end >= 0 {
+		base = base[:end]
+	}
+	steps := strings.Join(base, "\n")
+	// The files that a word names, those in a folder that it names, and those of a model.
+	for _, scan := range []string{"CTE Scan on words", " on library_folders d", "CTE Scan on hit_models"} {
+		if !strings.Contains(steps, scan) {
+			t.Errorf("no %q among the steps that make the candidates:\n%s", scan, steps)
+		}
 	}
 }
