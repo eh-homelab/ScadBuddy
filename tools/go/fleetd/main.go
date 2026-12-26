@@ -446,7 +446,7 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	var settings *settingsRead
 	rep := report.New(client, m, cfg.Refresh)
-	rep.Address = func() string { return discover.OutboundAddress(serverOf(cfg.API)) }
+	rep.Address = func(ctx context.Context) string { return discover.OutboundAddress(ctx, serverOf(cfg.API)) }
 	rep.Keep(filepath.Join(cfg.StateDir, "sessions-known.json"))
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends

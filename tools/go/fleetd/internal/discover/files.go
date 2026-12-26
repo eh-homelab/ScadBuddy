@@ -53,7 +53,7 @@ type Result struct {
 	// FullAt is when the last full scan began: Files has each file an ended session had then.
 	FullAt time.Time
 	// Unsendable is, by session, how many of its files are not in Files because core takes
-	// none like them (skip logs each).
+	// none like them, or has another file at their path (skip logs each).
 	Unsendable map[string]int
 }
 
@@ -65,6 +65,8 @@ const (
 	headMax = 256 << 10
 	// tailMax is how much of a transcript's end is read for a continued-in entry.
 	tailMax = 64 << 10
+	// pathBytes is the longest path core keeps a file under.
+	pathBytes = 1024
 	// walkDepth bounds a scratchpad's, task dir's or upload dir's depth.
 	walkDepth = 8
 	// packagesDir is the dir npm installs a project's packages in: a walk leaves it out at any
@@ -505,13 +507,35 @@ func (s *Scanner) files(ctx context.Context, id string, live bool, p place) []Fi
 			out = append(out, s.walk(ctx, id, live, s.o.TmpRoot, filepath.Join(tmp, name), name)...)
 		}
 	}
-	// Two of the dirs may hold a file of the same name: the first of them is the session's.
+	// Core has one file for a path, and two of the dirs may hold one of the same name.
 	had := make(map[string]bool, len(out))
-	return slices.DeleteFunc(out, func(f File) bool {
-		dup := had[f.Path]
+	kept := out[:0]
+	for _, f := range out {
+		if had[f.Path] {
+			f.Path = s.pathByProject(f)
+		}
+		if f.Path == "" || had[f.Path] {
+			s.skip(f.Abs, "another file of the session has its path")
+			s.unsendable[id]++
+			continue
+		}
 		had[f.Path] = true
-		return dup
-	})
+		kept = append(kept, f)
+	}
+	return kept
+}
+
+// pathByProject is the path of a file under TmpRoot with its project's slug in it,
+// <kind>/<project slug>/<rest>, or "" when core takes no such path or f is not under TmpRoot.
+func (s *Scanner) pathByProject(f File) string {
+	rel, ok := strings.CutPrefix(f.Abs, filepath.Clean(s.o.TmpRoot)+"/")
+	slug, _, _ := strings.Cut(rel, "/")
+	kind, rest, _ := strings.Cut(f.Path, "/")
+	path := kind + "/" + slug + "/" + rest
+	if !ok || !segment.MatchString(slug) || strings.HasSuffix(slug, " ") || len(path) > pathBytes {
+		return ""
+	}
+	return path
 }
 
 // walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and not a
@@ -593,7 +617,7 @@ func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, pr
 					continue
 				}
 				p := prefix + rel + "/" + name
-				if len(p) > 1024 {
+				if len(p) > pathBytes {
 					unsendable(path, "its path is too long")
 					continue
 				}
