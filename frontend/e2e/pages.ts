@@ -104,6 +104,9 @@ export const PAGES = [
   '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980',
   // One recorded shell of a fleet machine (#11495), the mocked build's own (src/mocks/features/fleetShells.ts).
   '/fleet/shells/5e110000-0000-4000-8000-000000000001',
+  // The remote desktops (#11899), and one that is gone: the mock has none open at the start.
+  '/fleet/desktops',
+  '/fleet/desktops/0-gone',
   // The Inventory area (#7067), with the mock's seeded items (src/mocks/features/inventorySeed.ts).
   '/inventory',
   '/inventory/kinds',

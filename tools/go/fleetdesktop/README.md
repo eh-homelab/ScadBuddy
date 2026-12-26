@@ -62,9 +62,9 @@ The limits are `desktop.go` `Defaults`.
 - **Frames.** The server asks `deskview` for a frame only while somebody watches, and for the next
   one after the last one came. So a slow connection skips frames and never falls behind, and a
   desktop that stands still sends nothing but its last frame every `Limits.Repeat`.
-- **Each frame goes out with the boundary after it.** A browser shows a part of a multipart stream
-  once that boundary has come, so without it a desktop that then stands still would show the frame
-  before.
+- **Each frame goes out with the start of the next part.** Chromium shows a part of a multipart
+  stream once the next part's headers have come, so without them a desktop that then stands still
+  would show the frame before (`frontend/e2e/fleet-desktops.spec.ts` holds a browser to it).
 - **Keys.** RDP takes a US keyboard's keys, whatever keyboard the person has: a character that a
   US keyboard has is typed as that key, and any other as a Unicode character where the machine
   takes those (`keys.go`). A text with a character that cannot be typed is refused whole.

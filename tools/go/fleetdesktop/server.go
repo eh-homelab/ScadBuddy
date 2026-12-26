@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -175,9 +174,10 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, owner string) {
 
 // picture streams the frames until the viewer leaves or the desktop ends.
 //
-// A browser shows a part of a multipart stream once the boundary after it has come. So each
-// frame goes out with that boundary, not with the one before it: a desktop that then stands
-// still shows its last frame.
+// A browser shows a part of a multipart stream once the part after it has begun: Chromium once that
+// part's headers are there, not only the boundary. So each frame goes out with the boundary and the
+// headers of the next one, which cannot name its length: a desktop that then stands still shows its
+// last frame.
 func (s *Server) picture(w http.ResponseWriter, r *http.Request, d *Desktop) {
 	defer d.watch()()
 	ctx := r.Context()
@@ -194,10 +194,11 @@ func (s *Server) picture(w http.ResponseWriter, r *http.Request, d *Desktop) {
 		}
 		return rc.Flush() == nil
 	}
-	if !write([]byte("--" + Boundary + "\r\n")) {
+	begin := []byte("--" + Boundary + "\r\nContent-Type: image/jpeg\r\n\r\n")
+	if !write(begin) {
 		return
 	}
-	after := []byte("\r\n--" + Boundary + "\r\n")
+	next := append([]byte("\r\n"), begin...)
 	var last []byte
 	repeat := time.NewTimer(d.hub.Limits.Repeat)
 	defer repeat.Stop()
@@ -220,7 +221,7 @@ func (s *Server) picture(w http.ResponseWriter, r *http.Request, d *Desktop) {
 			}
 		}
 		last, seq = frame, at
-		if !write(fmt.Appendf(nil, "Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(frame)), frame, after) {
+		if !write(frame, next) {
 			return
 		}
 		repeat.Reset(d.hub.Limits.Repeat)

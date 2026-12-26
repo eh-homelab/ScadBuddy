@@ -9,6 +9,16 @@ import { pastedText, type Modifier } from '../components/fleet/desktops/input'
 import { reasonText } from '../components/fleet/desktops/reasons'
 import { useDesktop } from '../components/fleet/desktops/useDesktop'
 import { useFullscreen } from '../lib/useFullscreen'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { PortalContainer } from '@/components/ui/portal-container'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -153,15 +163,18 @@ function Desktop({ id }: { id: string }) {
           </div>
         )}
         {asking !== undefined && (
-          <div role="alertdialog" aria-label="Paste several lines" className="flex flex-wrap items-center gap-2 border-t px-3 py-2 text-sm">
-            <span className="flex-1">This has {asking.split('\n').length} lines. Each new line presses Enter.</span>
-            <Button type="button" size="sm" onClick={() => type(asking)}>
-              Paste it
-            </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setAsking(undefined)}>
-              Cancel
-            </Button>
-          </div>
+          <AlertDialog open onOpenChange={(open) => !open && setAsking(undefined)}>
+            <AlertDialogContent {...USER_ONLY}>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Paste several lines?</AlertDialogTitle>
+                <AlertDialogDescription>This has {asking.split('\n').length} lines. Each new line presses Enter.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={() => type(asking)}>Paste it</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         )}
         {said && (
           <p role="status" className="flex items-center gap-2 border-t px-3 py-1.5 text-sm">

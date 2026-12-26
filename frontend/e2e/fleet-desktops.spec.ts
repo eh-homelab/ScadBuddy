@@ -51,19 +51,20 @@ test.describe('in a Tesla', () => {
   })
 })
 
-// The picture is a multipart stream in an <img>. A browser shows a part once the boundary after it has
-// come, so the desktop service (tools/go/fleetdesktop/server.go) sends that boundary with the frame. This
+// The picture is a multipart stream in an <img>. A browser shows a part once the headers of the part after
+// it have come, so the desktop service (tools/go/fleetdesktop/server.go) sends those with the frame. This
 // holds the browser to it: the newest frame shows while the stream then stands still.
 test('an <img> shows the last frame of a stream that stands still', async ({ page }) => {
   const streams: ServerResponse[] = []
   const boundary = 'scadbuddyframe'
+  const begin = `--${boundary}\r\nContent-Type: image/jpeg\r\n\r\n`
   const server = createServer((request, response) => {
     if (request.url !== '/picture') {
       response.writeHead(200, { 'Content-Type': 'text/html' }).end('<img id="p" src="/picture">')
       return
     }
     response.writeHead(200, { 'Content-Type': `multipart/x-mixed-replace; boundary=${boundary}`, 'Cache-Control': 'no-store' })
-    response.write(`--${boundary}\r\n`)
+    response.write(begin)
     streams.push(response)
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -86,9 +87,8 @@ test('an <img> shows the last frame of a stream that stands still', async ({ pag
     const [red, blue] = [await frame('rgb(255,0,0)'), await frame('rgb(0,0,255)')]
     const send = (jpeg: Buffer) => {
       const stream = streams.at(-1)!
-      stream.write(`Content-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`)
       stream.write(jpeg)
-      stream.write(`\r\n--${boundary}\r\n`)
+      stream.write(`\r\n${begin}`)
     }
     const colour = () =>
       page.evaluate(`(() => {

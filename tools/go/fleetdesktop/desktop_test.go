@@ -304,6 +304,7 @@ func TestDesktopsAreBounded(t *testing.T) {
 type viewer struct {
 	t     *testing.T
 	parts *multipart.Reader
+	part  *multipart.Part // the one whose headers have come
 	stop  func()
 }
 
@@ -321,21 +322,26 @@ func (w *world) watch(t *testing.T, id string) *viewer {
 	}
 	stop := func() { cancel(); _ = res.Body.Close() }
 	t.Cleanup(stop)
-	return &viewer{t, multipart.NewReader(res.Body, Boundary), stop}
+	return &viewer{t: t, parts: multipart.NewReader(res.Body, Boundary), stop: stop}
 }
 
-// frame is the next frame. multipart reads a part's end only once its boundary came, as a browser
-// does, so this also holds the server to sending each boundary with its frame.
+// frame is the next frame, once the headers of the part after it have come: a browser shows it no
+// sooner, so this also holds the server to sending them with the frame.
 func (v *viewer) frame() string {
 	v.t.Helper()
 	got := make(chan string, 1)
 	go func() {
-		p, err := v.parts.NextRawPart()
-		if err != nil {
-			got <- "error: " + err.Error()
-			return
+		var b []byte
+		var err error
+		if v.part == nil {
+			v.part, err = v.parts.NextRawPart()
 		}
-		b, err := io.ReadAll(p)
+		if err == nil {
+			b, err = io.ReadAll(v.part)
+		}
+		if err == nil {
+			v.part, err = v.parts.NextRawPart()
+		}
 		if err != nil {
 			got <- "error: " + err.Error()
 			return
