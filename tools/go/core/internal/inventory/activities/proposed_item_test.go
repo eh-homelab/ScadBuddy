@@ -2,7 +2,6 @@ package activities
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -64,7 +63,7 @@ func TestAConfirmRefusesALotThatAnotherInvoiceTook(t *testing.T) {
 	confirmInvoice(f, first)
 	before := stockCounts(f)
 	out := confirmRefused(f, second, 409, "invoice_line_refused")
-	if out["position"] != float64(1) || !strings.HasSuffix(str(out["detail"]), "line 1: it adopts "+taken+", which an invoice line has") {
+	if out["position"] != float64(1) || out["detail"] != "line 1: it adopts "+taken+", which an invoice line has" {
 		t.Errorf("stock that another invoice took: %v", out)
 	}
 

@@ -43,3 +43,11 @@ it('sums up a machine', () => {
   // Nothing on the machine turns a paused folder on.
   expect(foldersSummary([folder({ state: 'failed', reason: 'paused' })])).toEqual({ text: 'Remote Control in 0 of 1 folder', problem: null })
 })
+
+it('warns on the rows of the servers that do not run and need a person, as the summary names them', () => {
+  const tone = (reason: string | null) => folderText(folder({ state: 'failed', reason })).tone
+  const named = (reason: string | null) => foldersSummary([folder({ state: 'failed', reason })])?.problem
+  expect([tone('paused'), named('paused')]).toEqual(['quiet', null])
+  expect([tone('no-tmux'), named('no-tmux')]).toEqual(['warn', 'Remote Control needs you: forge'])
+  expect([tone(null), named(null)]).toEqual(['warn', 'Remote Control needs you: forge'])
+})

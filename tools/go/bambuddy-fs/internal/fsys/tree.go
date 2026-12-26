@@ -630,6 +630,34 @@ func markRemoved(child *fs.Inode) {
 	}
 }
 
+func (n *file) isRemoved() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.removed
+}
+
+// shown is whether the node's folder shows the node's own file under its name: the library lists
+// its ID, or its queued write has the name.
+func (n *file) shown(ctx context.Context) (bool, syscall.Errno) {
+	name, parent := n.Parent()
+	if parent == nil {
+		return false, 0
+	}
+	d, ok := parent.Operations().(*dir)
+	if !ok {
+		return false, 0
+	}
+	l, errno := n.tree.view(ctx, d.id, anyAge)
+	if errno != 0 {
+		return false, errno
+	}
+	if f, ok := l.files[name]; ok {
+		return f.ID == n.current().ID, 0
+	}
+	e := n.entry()
+	return e != nil && l.queued[name] == e, 0
+}
+
 func (d *dir) Readdir(ctx context.Context) (_ fs.DirStream, errno syscall.Errno) {
 	ctx, op := d.listing(ctx, "readdir")
 	defer func() { op.End(errno) }()

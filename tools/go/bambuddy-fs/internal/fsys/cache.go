@@ -205,7 +205,7 @@ func (n *file) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 		return nil, 0, syscall.EROFS
 	}
 	// While a write is pending, every handle reads and writes its contents.
-	if h, errno := n.attach(write, false); errno != 0 {
+	if h, errno := n.attach(ctx, write, false); errno != 0 {
 		return nil, 0, errno
 	} else if h != nil {
 		return h, 0, 0

@@ -1,9 +1,11 @@
 package fsys
 
 import (
+	"context"
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -132,22 +134,26 @@ func TestAStoredFileRemovedDuringALookupIsNotUploadedAgain(t *testing.T) {
 }
 
 func TestAFileRestoredWhileItsRemovedWriteIsOpenIsUploaded(t *testing.T) {
-	lib := newFakeLibrary()
-	lib.file(10, "a.3mf", 0, []byte("old"))
-	raw, root := bridge(t, lib, Options{})
-	node, first := openWrite(t, raw, "a.3mf")
-	unlinkDuringLookup(t, raw, root, "a.3mf")
+	for name, opts := range map[string]Options{"no cached listings": {}, "cached listings": {TTL: time.Hour}} {
+		t.Run(name, func(t *testing.T) {
+			lib := newFakeLibrary()
+			lib.file(10, "a.3mf", 0, []byte("old"))
+			raw, root := bridge(t, lib, opts)
+			node, first := openWrite(t, raw, "a.3mf")
+			unlinkDuringLookup(t, raw, root, "a.3mf")
 
-	// The library restores it from its trash under its ID before the first handle is closed.
-	lib.file(10, "a.3mf", 0, []byte("old"))
-	restored, second := openWrite(t, raw, "a.3mf")
-	if restored != node {
-		t.Fatalf("node %d, want %d again", restored, node)
-	}
-	closeFile(t, raw, restored, second)
-	closeFile(t, raw, node, first)
-	if !libraryHas(lib, map[string]string{"0/a.3mf": "new"}) {
-		lib.locked(func() { t.Fatalf("%+v", lib.files) })
+			// The library restores it from its trash under its ID before the first handle is closed.
+			lib.file(10, "a.3mf", 0, []byte("old"))
+			restored, second := openWrite(t, raw, "a.3mf")
+			if restored != node {
+				t.Fatalf("node %d, want %d again", restored, node)
+			}
+			closeFile(t, raw, restored, second)
+			closeFile(t, raw, node, first)
+			if !libraryHas(lib, map[string]string{"0/a.3mf": "new"}) {
+				lib.locked(func() { t.Fatalf("%+v", lib.files) })
+			}
+		})
 	}
 }
 
@@ -193,6 +199,88 @@ func TestAFileReplacedByARenameDuringALookupIsNotUploaded(t *testing.T) {
 			t.Errorf("%d queued writes of %d bytes, want the renamed one alone", n, size)
 		}
 	})
+}
+
+// openNode opens a node the kernel has for writing, with no lookup, as open("/proc/<pid>/fd/<n>")
+// does, and writes "again" to it.
+func openNode(t *testing.T, raw fuse.RawFileSystem, node uint64) (fh uint64) {
+	t.Helper()
+	var out fuse.OpenOut
+	h := fuse.InHeader{NodeId: node}
+	ok(t, "open", raw.Open(nil, &fuse.OpenIn{InHeader: h, Flags: syscall.O_WRONLY}, &out))
+	_, s := raw.Write(nil, &fuse.WriteIn{InHeader: h, Fh: out.Fh}, []byte("again"))
+	ok(t, "write", s)
+	return out.Fh
+}
+
+func TestARemovedFileOpenedAgainThroughItsHandleIsNotUploaded(t *testing.T) {
+	for name, c := range map[string]struct {
+		remove func(*testing.T, fuse.RawFileSystem, *dir)
+		want   map[string]string
+	}{
+		"replaced by a rename": {func(t *testing.T, raw fuse.RawFileSystem, root *dir) {
+			renameDuringLookup(t, raw, root, "b.3mf", "a.3mf")
+		}, map[string]string{"0/a.3mf": "other"}},
+		"unlinked": {func(t *testing.T, raw fuse.RawFileSystem, root *dir) {
+			unlinkDuringLookup(t, raw, root, "a.3mf")
+		}, map[string]string{"0/b.3mf": "other"}},
+	} {
+		for ttl, opts := range map[string]Options{"no cached listings": {}, "cached listings": {TTL: time.Hour}} {
+			t.Run(name+", "+ttl, func(t *testing.T) {
+				lib := newFakeLibrary()
+				lib.file(10, "a.3mf", 0, []byte("old"))
+				lib.file(11, "b.3mf", 0, []byte("other"))
+				raw, root := bridge(t, lib, opts)
+				node, first := openWrite(t, raw, "a.3mf")
+				ok(t, "lookup", raw.Lookup(nil, &atRoot, "b.3mf", &fuse.EntryOut{}))
+				c.remove(t, raw, root)
+				second := openNode(t, raw, node)
+				closeFile(t, raw, node, first)
+				closeFile(t, raw, node, second)
+				if !libraryHas(lib, c.want) {
+					lib.locked(func() { t.Fatalf("%+v", lib.files) })
+				}
+			})
+		}
+	}
+}
+
+// uploadedDuringDelete is a library in which another file takes the name of the deleted file id
+// before the delete is answered.
+type uploadedDuringDelete struct {
+	*fakeLibrary
+	id   int
+	then func()
+}
+
+func (l uploadedDuringDelete) DeleteFiles(ctx context.Context, ids ...int) error {
+	err := l.fakeLibrary.DeleteFiles(ctx, ids...)
+	if slices.Contains(ids, l.id) {
+		l.then()
+	}
+	return err
+}
+
+func TestAFileThatTookAnUnlinkedNameDuringTheUnlinkIsUploaded(t *testing.T) {
+	lib := newFakeLibrary()
+	lib.file(10, "a.3mf", 0, []byte("old"))
+	var raw fuse.RawFileSystem
+	var node, fh uint64
+	raw, _ = bridge(t, uploadedDuringDelete{lib, 10, func() {
+		lib.file(12, "a.3mf", 0, []byte("own"))
+		node, fh = openWrite(t, raw, "a.3mf")
+	}}, Options{})
+	ok(t, "lookup", raw.Lookup(nil, &atRoot, "a.3mf", &fuse.EntryOut{}))
+	ok(t, "unlink", raw.Unlink(nil, &atRoot, "a.3mf"))
+	var entry fuse.EntryOut
+	ok(t, "lookup", raw.Lookup(nil, &atRoot, "a.3mf", &entry))
+	if entry.NodeId != node {
+		t.Fatalf("node %d, want %d again", entry.NodeId, node)
+	}
+	closeFile(t, raw, node, fh)
+	if !libraryHas(lib, map[string]string{"0/a.3mf": "new"}) {
+		lib.locked(func() { t.Fatalf("%+v", lib.files) })
+	}
 }
 
 // The library refuses to delete a file a queued print uses, so the rename over it is EIO and the

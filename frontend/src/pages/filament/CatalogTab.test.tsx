@@ -356,4 +356,19 @@ describe('the Colours catalog by colour (#11628)', () => {
     await waitFor(async () => expect(await shown()).toHaveLength(4))
     expect(within(screen.getByRole('group', { name: 'Colour family' })).getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
   })
+
+  it('drops a family that "Only incomplete" leaves no colour of, and does not bring it back', async () => {
+    entityMock.schemas.colour = { type: 'object', properties: { site: { type: 'string' } }, required: ['site'] }
+    for (const row of await listCatalog('colours')) if (row.name !== 'Jade White') seedEntityProperties(`colour:${row.id}`, { site: 'x' })
+    const { user } = renderPage(<CatalogTab />, { route: '/filament/catalog?kind=colours' })
+    await list('Colours')
+    await user.click(within(screen.getByRole('group', { name: 'Colour family' })).getByRole('button', { name: 'Pink' }))
+    expect(await shown()).toEqual(['Hot Pink'])
+    const incomplete = await screen.findByRole('checkbox', { name: 'Only incomplete' })
+    await user.click(incomplete)
+    await waitFor(async () => expect(await shown()).toEqual(['Jade White']))
+    await user.click(incomplete)
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    expect(within(screen.getByRole('group', { name: 'Colour family' })).getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
+  })
 })

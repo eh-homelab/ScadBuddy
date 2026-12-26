@@ -53,7 +53,7 @@ func (d *dir) Create(ctx context.Context, name string, _, _ uint32, out *fuse.En
 		return nil, nil, 0, errno
 	}
 	n := &file{tree: d.tree, file: api.File{Name: name, FolderID: d.id, Created: time.Now().UTC()}}
-	w, _ := n.attach(true, true)
+	w, _ := n.attach(ctx, true, true)
 	n.attr(&out.Attr)
 	// Ino 0: go-fuse numbers it until the upload gives the file an ID.
 	return d.NewInode(ctx, n, fs.StableAttr{Mode: syscall.S_IFREG}), w, 0, 0
@@ -86,16 +86,18 @@ func (d *dir) Unlink(ctx context.Context, name string) (errno syscall.Errno) {
 		return syscall.EROFS
 	}
 	ctx, op := telemetry.StartOp(ctx, "unlink", telemetry.FolderID(d.id))
-	defer func() {
-		if errno == 0 {
-			markRemoved(d.GetChild(name))
-		}
-		op.End(errno)
-	}()
+	defer func() { op.End(errno) }()
 	l, errno := d.tree.view(ctx, d.id, current)
 	if errno != 0 {
 		return errno
 	}
+	// A lookup in flight can put another node under name, so its node is read before the unlink.
+	unlinked := d.GetChild(name)
+	defer func() {
+		if errno == 0 {
+			markRemoved(unlinked)
+		}
+	}()
 	f, ok := l.files[name]
 	if ok {
 		op.Set(telemetry.FileID(f.ID))
@@ -231,6 +233,15 @@ func (d *dir) Rename(ctx context.Context, name string, newParent fs.InodeEmbedde
 	if (dstDir || dstIsFile || dstQ != nil || dstBusy) && (flags&renameNoReplace != 0 || dstBusy) {
 		return syscall.EEXIST
 	}
+	// A lookup in flight can put another node under newName, so its node is read before the rename. It is
+	// marked after the folders are forgotten, so that no older listing shows it again (file.shown).
+	if replaced, moved := to.GetChild(newName), d.GetChild(name); replaced != nil && replaced != moved {
+		defer func() {
+			if errno == 0 {
+				markRemoved(replaced)
+			}
+		}()
+	}
 	defer d.tree.forget(to.id)
 	defer d.tree.forget(d.id)
 
@@ -258,14 +269,6 @@ func (d *dir) Rename(ctx context.Context, name string, newParent fs.InodeEmbedde
 		return syscall.ENOENT
 	case dstDir:
 		return syscall.EISDIR
-	}
-	// A lookup in flight can put another node under newName, so its node is read before the rename.
-	if replaced, moved := to.GetChild(newName), d.GetChild(name); replaced != nil && replaced != moved {
-		defer func() {
-			if errno == 0 {
-				markRemoved(replaced)
-			}
-		}()
 	}
 	if srcIsFile {
 		return d.renameStored(ctx, name, srcFile, to, newName, dstFile, dstIsFile, dstQ)

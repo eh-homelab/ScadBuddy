@@ -72,6 +72,21 @@ def test_grams_left_anchors_then_subtracts() -> None:
     assert grams_left(events, weight_locked=True, label_weight_g=1000) == 750
 
 
+def test_a_use_before_the_weighing_is_in_it() -> None:
+    events = [_sb(1, "print_ended", -50), _event(2, "weighed", "scale", grams_after=800)]
+    assert _left(events) == 800
+
+
+def test_an_estimate_stands_until_its_own_plate_ends() -> None:
+    started = [
+        _event(1, "weighed", "scale", grams_after=500),
+        _sb(2, "print_started", -40, ref="r1"),
+    ]
+    # An end with no grams drops the estimate; another plate's end leaves it.
+    assert _left([*started, _sb(3, "print_ended", None, ref="r1")]) == 500
+    assert _left([*started, _sb(3, "print_ended", -35, ref="r2")]) == 425
+
+
 def test_an_estimate_is_replaced_by_its_actual() -> None:
     run = {"ref_kind": "print_run", "ref_id": "r1"}
     started = [
@@ -104,7 +119,7 @@ def _left(events: list[SpoolEvent]) -> float | None:
     return grams_left(events, weight_locked=False, label_weight_g=1000)
 
 
-def _sb(minute: int, kind: str, delta: float, ref: str = "r/J/0", **over: Any) -> SpoolEvent:
+def _sb(minute: int, kind: str, delta: float | None, ref: str = "r/J/0", **over: Any) -> SpoolEvent:
     source = "print_estimate" if kind == "print_started" else "print_actual"
     return _event(
         minute, kind, source, delta_g=delta, ref_kind=ledger.PRINT_RUN, ref_id=ref, **over
@@ -147,6 +162,16 @@ def test_bb_usage_and_sb_end_of_one_plate_count_once() -> None:
     assert _left(events) == 759
 
 
+def test_a_plate_booked_by_both_leaves_the_next_plate_its_own_grams() -> None:
+    events = [
+        _event(0, "weighed", "scale", grams_after=800),
+        _sb(1, "print_ended", -38),
+        _bb(2, -41),
+        _sb(3, "print_ended", -10, ref="r/K/0"),
+    ]
+    assert _left(events) == 749
+
+
 def _bb_reading(minute: int) -> SpoolEvent:
     return _event(minute, "synced_from_bb", "bb", grams_after=500, ref_kind="bb_spool")
 
@@ -161,6 +186,10 @@ def test_a_bb_reading_holds_its_own_usage_row() -> None:
 def test_a_bb_reading_given_before_its_usage_row_holds_it() -> None:
     events = [_sb(5, "print_ended", -38), _bb_reading(10), _bb(10, -41)]
     assert _left(events) == 500
+
+
+def test_a_bb_usage_row_after_a_bb_reading_counts() -> None:
+    assert _left([_sb(1, "print_ended", -38), _bb_reading(2), _bb(3, -41)]) == 459
 
 
 def test_a_bb_reading_holds_a_pair_whose_sb_end_is_later() -> None:

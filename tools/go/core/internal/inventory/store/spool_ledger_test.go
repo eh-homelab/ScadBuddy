@@ -65,9 +65,9 @@ func bbState(minute int, grams float64) ledgerEvent {
 }
 
 // The grams left on a spool are its newest reading less what was printed after it, each plate
-// counted once. The cases and their grams are those of backend/tests/filament/test_ledger.py,
-// whose rule (ledger.py grams_left) this one ports, so a receive in Go and an edit in Python
-// give one spool one weight.
+// counted once. The rule is a port of backend/scadbuddy/filament/ledger.py grams_left, and these
+// cases are in its test (backend/tests/filament/test_ledger.py) with the same grams, so that a
+// receive in Go and an edit in Python give one spool one weight.
 func TestGramsLeft(t *testing.T) {
 	noGrams := func(e ledgerEvent) ledgerEvent { e.delta = nil; return e }
 	for _, c := range []struct {

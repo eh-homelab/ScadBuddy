@@ -613,8 +613,8 @@ func SweptTableReady(ctx context.Context, q interface {
 }
 
 // ForgetMigrations has the checks it names read the API's ledger again, for a test that takes one of
-// their migrations out of it. A yes is kept for the whole process, so such a test runs beside no
-// other of its package.
+// their migrations out of it. A yes is kept for the whole process, so a test that calls it must
+// not call t.Parallel().
 func ForgetMigrations() {
 	for _, ready := range []*atomic.Bool{&archiveAskReady, &remoteFoldersReady, &unsentReady} {
 		ready.Store(false)

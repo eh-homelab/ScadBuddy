@@ -58,7 +58,7 @@ from scadbuddy.bambuddy.print_source import (
     printable,
 )
 from scadbuddy.print_library.reads import LibraryReads, reads_of
-from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis
+from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis, NoSuchPlateError
 from scadbuddy.render.objects3mf import UnreadableObjectsError
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.view_child import Kind, SourceGoneError, ViewStoppedError, in_child, view_of
@@ -179,9 +179,11 @@ _MAKING: dict[Hashable, asyncio.Task[Any]] = {}
 #: Those of them that a caller stopped waiting for: it was told that the view is pending
 #: and asks again (:func:`_waited`), so a failure must be there when it does.
 _PENDING: set[Hashable] = set()
-#: How long such a failure answers for its file, in seconds, as a failed analysis of an
-#: output does (`slicing/mesh_analysis.py` `FAILED_HOLD`): without it each poll would read
-#: a file again that has just been refused. A changed file or budget is another view.
+#: How long a refusal among them (:func:`_refusal`) answers for its file, in seconds, as a
+#: failed analysis of an output does (`slicing/mesh_analysis.py` `FAILED_HOLD`): without it
+#: each poll would read a file again that has just been refused. A changed file or budget is
+#: another view. Any other failure answers one call: the poll that waits for it learns of
+#: it, and the call after that reads the file again.
 REFUSAL_HOLD_S = 600.0
 #: The failures held, with the `time.monotonic` each is held until.
 _REFUSED: dict[Hashable, tuple[float, BaseException]] = {}
@@ -193,21 +195,41 @@ def _being_made(key: Hashable) -> asyncio.Task[Any] | None:
     return None if making is None or making.get_loop() is not asyncio.get_running_loop() else making
 
 
+def _refusal(error: BaseException) -> bool:
+    """Whether ``error`` is the file's own, which the next read of it would come to again:
+    not a child that was stopped (on a busy node its clock runs out) or a full volume."""
+    return isinstance(error, UnreadableObjectsError | NoSuchPlateError) and not isinstance(
+        error, ViewStoppedError
+    )
+
+
+def _bare[E: BaseException](error: E) -> E:
+    """A copy of ``error`` without the frames it was raised in, which hold the file and its
+    callers' requests. Made without its ``__init__``, whose arguments an exception need not
+    keep (`NoSuchPlateError`)."""
+    bare = type(error).__new__(type(error), *error.args)
+    bare.__dict__.update(error.__dict__)
+    return bare
+
+
 def _hold(key: Hashable, error: BaseException) -> None:
-    """Keep ``error`` as the answer for ``key`` for :data:`REFUSAL_HOLD_S`, without the
-    frames it was raised in, which hold the file."""
+    """Keep ``error`` as the answer for ``key`` for at most :data:`REFUSAL_HOLD_S`."""
     now = time.monotonic()
     for old in [each for each, (until, _) in _REFUSED.items() if until <= now]:
         del _REFUSED[old]
-    error.__cause__ = error.__context__ = None
-    _REFUSED[key] = (now + REFUSAL_HOLD_S, error.with_traceback(None))
+    _REFUSED[key] = (now + REFUSAL_HOLD_S, _bare(error))
 
 
 def _raise_held(key: Hashable) -> None:
-    """Raise the failure held for ``key``, if there is one."""
+    """Raise the failure held for ``key``, if there is one: a refusal as a copy, since the
+    one held would keep the frames it is raised through."""
     until, error = _REFUSED.get(key, (0.0, None))
-    if error is not None and time.monotonic() < until:
-        raise error.with_traceback(None)
+    if error is None or time.monotonic() >= until:
+        return
+    if _refusal(error):
+        raise _bare(error)
+    del _REFUSED[key]
+    raise error
 
 
 async def _waited[T](key: Hashable, view: Awaitable[T], wait: float | None) -> T | None:
@@ -264,8 +286,6 @@ async def _view(
         if children is not None:
             try:
                 return await asyncio.wrap_future(children.submit(kind, payload, plate, budget))
-            except ViewStoppedError as error:
-                raise UnreadableObjectsError(str(error)) from None
             except SourceGoneError as error:
                 logger.warning("a view child could not open its file: %s", error)
         return await asyncio.to_thread(view_of, kind, payload, plate, budget)
@@ -509,6 +529,27 @@ async def plate_glb(payload: bytes, plate: int, budget: ReadBudget | None = None
     )
     assert isinstance(made, bytes)
     return made
+
+
+async def plate_measured(
+    payload: bytes,
+    digest: str,
+    plate: int,
+    budget: ReadBudget | None,
+    keep: Callable[[GeometryAnalysis], None],
+) -> GeometryAnalysis:
+    """Plate ``plate`` of a 3MF whose sha256 is ``digest``, measured as a library file's is
+    (:func:`library_geometry`); its failures are :func:`plate_glb`'s. Callers that ask at
+    once share one read, whose answer is given to ``keep`` even when they all left. While it
+    waits for its child it holds none of the event loop's threads."""
+
+    async def make() -> GeometryAnalysis:
+        made = await _view("analysis", payload, plate, budget)
+        assert isinstance(made, GeometryAnalysis)
+        keep(made)
+        return made
+
+    return await _shared(("analysis", digest, plate, budget), make)
 
 
 def _read_glb(path: Path) -> bytes | None:

@@ -144,8 +144,10 @@ class LanImportStore:
         """The models earlier imports of the file with this SHA-256 were linked to: an
         archive's import (``print_imports``, by the printed file's hash) or a LAN-only
         printer's linked record. A link onto a library file names no model, and the
-        watcher links to models only, as `AutoImportStore.slugs_by_hash`: a later print of
-        that file goes to the inbox unless its name matches a model."""
+        watcher links a print to a model, never to a library file
+        (`test_print_watch_lan_targets.py`
+        `test_a_library_link_names_no_model_for_a_later_print_of_the_same_file`): a later
+        print of that file goes to the inbox unless its name matches a model."""
         return await asyncio.to_thread(self._slugs_by_hash, sha256)
 
     async def record(self, row: LanImport) -> LanImport:
