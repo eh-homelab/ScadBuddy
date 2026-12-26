@@ -212,7 +212,7 @@ With the switch on, the mesh checks judge the repaired mesh (#10191,
 carries the choice, and `api/analyzers.py` `analysis_context` gives the analyzers the
 geometry of the repaired copy that `check_repair` keeps, measured as the stored file is
 (an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
-within the request's read budget, `render/view_child.py` `plate_analysis`) and kept
+within the request's read budget, `bambuddy/library_view.py` `plate_measured`) and kept
 in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
 judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file in which the
 repair found nothing to change), `not_repaired` when the repair did not run on the file
@@ -567,12 +567,15 @@ job) and a library file's mesh analysis in a child process of its own
 layouts, #11650), for a 3MF over `THREAD_VIEW_BYTES`. One child of each kind runs at a
 time in one process. Its memory is limited to a share of the container's
 (`MEMORY_SHARE`) and so is its processor time (`CHILD_CPU_S`): a file past either is
-refused, and the API's process goes on. Requests for the same plate of the same bytes
-share the one that is being made (`bambuddy/library_view.py` `_shared`), and a request
-that is closed does not end it. A run of the checks waits for a library file's analysis
-as for an output's, then answers `geometry_pending`. An analysis that fails after that
+refused, and the API's process goes on. The mesh analysis of a library file's repaired
+copy is made there too (`bambuddy/library_view.py` `plate_measured`). Requests for the
+same plate of the same bytes share the one that is being made (`bambuddy/library_view.py`
+`_shared`), and a request that is closed does not end it. A run of the checks waits for a library file's analysis
+as for an output's, then answers `geometry_pending`. An analysis refused after that
 answers its refusal to the runs of the next ten minutes (`REFUSAL_HOLD_S`), so no poll
-reads the file again; another read budget is another analysis.
+reads the file again; another read budget is another analysis. A failure that is not the
+file's own (a child that was stopped, a full cache volume) answers the next run only, and
+the run after it reads the file again.
 
 Before, each request parsed the file in a thread. On 2026-12-24 in prod one 29.7 MB
 library file, asked for again and again by an open print dialog, took up to four such

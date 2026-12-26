@@ -162,6 +162,14 @@ def test_a_print_with_no_kept_file_is_linked_to_a_library_file(
     # The print's own file is not asked for, but the target still has to stand.
     refused = link(api, record_id, library_file_id=file.id)
     assert refused.status_code == 404, refused.text
+    assert refused.json()["type"].endswith("/print-imports/library-file-gone")
+    assert refused.json()["replacement"] is None
+    # Its bytes added again, the refusal names the live file.
+    live = _upload(api, tmp_path / "king_fisher.3mf")
+    replaced = link(api, record_id, library_file_id=file.id)
+    assert replaced.status_code == 404, replaced.text
+    assert replaced.json()["type"].endswith("/print-imports/library-file-gone")
+    assert replaced.json()["replacement"]["id"] == live.id
     assert [r["state"] for r in lan(api)] == ["inbox"]
     other = library_file(api, tmp_path, "other.3mf")
     assert link(api, record_id, library_file_id=other.id).status_code == 200
