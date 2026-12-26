@@ -236,13 +236,14 @@ type Uploader struct {
 	opened                           time.Time
 	// on is whether core takes uploads; else its setting is asked at settingAt, and offFor is the logged
 	// reason (setting.go). down is whether that is because core did not answer.
-	// wanted is whether the setting was on when it was last read, by an earlier run too.
-	on, down, wanted bool
-	settingAt        time.Time
-	offFor           string
-	now              func() time.Time
-	sleep            func(context.Context, time.Duration) error
-	sent             func(discover.File)
+	// wanted is whether the setting was on when it was last read, by an earlier run too, and unsaved
+	// whether the database has yet to take that.
+	on, down, wanted, unsaved bool
+	settingAt                 time.Time
+	offFor                    string
+	now                       func() time.Time
+	sleep                     func(context.Context, time.Duration) error
+	sent                      func(discover.File)
 }
 
 // New is an Uploader of machine's files to api.

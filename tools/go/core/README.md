@@ -1390,7 +1390,8 @@ and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`
 `fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
 after an hour. A row's `version` is how its texts were read (`searchTextVersion`): a run looks through the texts of an
 older version first (`renew`) and reads again those that can hold a part of a credential, whose snippet is
-`[redacted]` until then. Both tables are derived: delete their rows and the index is built again. A deleted or
+`[redacted]` until then: a text with `[redacted]` or a cut (a long tool result) too. A search misses such a text from
+`renew` until the index reads its chunk again, so matches can go missing for a while after a new version. Both tables are derived: delete their rows and the index is built again. A deleted or
 rewritten transcript is found no more at once, and the next run deletes its texts. So does
 the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
 is gone is neither indexed nor waited for. On 151 MB of
@@ -1543,14 +1544,18 @@ It covers the persons
 who let that principal (`search-readers`), never those who granted the agent service alone. The page's handlers answer,
 without the hosts' logins. Each text is redacted, and one with a control or an invisible character is withheld whole, since
 a credential can hide around it (`safe`); both before a text is cut (`parseFor`, `shownPreview`). `file?path=&offset=` is a session file's text, redacted whole and then cut in
-pages; a file with such a character, or that is no text, is 422 `not-text`.
+pages; a file with such a character, or that is no text, is 422 `not-text`. `path` is a path as the answers show it: one whose
+credential is redacted is not found by its real name, and two files shown alike are 409 `ambiguous-path`.
 
-`unredacted=true` (#11815) shows the texts as they are: on `events` and `touches/edits` for the session's readers, on each
-of the agent's reads, and on `GET /fleet/actions/{id}` for a command's output. Nothing is withheld then, and `file` pages
-through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count bytes). Core takes it from the agent
-service as it takes `on_behalf_of`; the agent sends it only for a call that a person approved
-(`agent/src/tools/pinnedOutward.ts`). The search takes no `unredacted`:
-its index holds no credential of a shape `credshape` knows. Read around a match's `cursor` instead.
+`unredacted=true` (#11815) on the page's `events` and `touches/edits` shows a session's reader the texts as they are. The
+agent's reads, and `GET /fleet/actions/{id}` for a command's output, do so for `approval=<id>` (#11837): an `ai_approvals` row
+that this asker used for this tool within `approvalFresh`, approved in the browser by a person signed in (403
+`approval-not-used`, `approver-signed-out`). A read then covers that person's sessions alone, and a command's output
+needs a person who may read the shell on its page (403 `approver-not-owner`); its audit row is theirs. Nothing is
+withheld then, and `file` pages through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count
+bytes). The agent has such an approval only for a call that a person approved (`agent/src/tools/pinnedOutward.ts`).
+The search takes no `unredacted`: its index holds no credential of a shape `credshape` knows. Read around a match's
+`cursor` instead.
 
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
 the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,

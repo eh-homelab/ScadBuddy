@@ -1001,7 +1001,8 @@ func (f *Files) one(r *http.Request) (fileInfo, int64, string, *string, error) {
 	return f.oneAt(r, r.URL.Query().Get("path"))
 }
 
-// oneAt is the readable file of the request's session at path, else a 404.
+// oneAt is the readable file of the request's session at path, else a 404. An assistant's read names a
+// path as it was shown it (pathShown).
 func (f *Files) oneAt(r *http.Request, path string) (fileInfo, int64, string, *string, error) {
 	ctx := r.Context()
 	principals, err := f.readers(ctx)
@@ -1012,7 +1013,11 @@ func (f *Files) oneAt(r *http.Request, path string) (fileInfo, int64, string, *s
 	if err != nil {
 		return fileInfo{}, 0, "", nil, err
 	}
-	if kindOf(path) == "" {
+	if byShown(ctx) {
+		if path, err = f.pathShown(ctx, principals, session, path); err != nil {
+			return fileInfo{}, 0, "", nil, err
+		}
+	} else if kindOf(path) == "" {
 		return fileInfo{}, 0, "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "Input should be a session file's path"})
 	}
 	var (

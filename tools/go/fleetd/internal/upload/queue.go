@@ -135,7 +135,7 @@ func (u *Uploader) remake(why error) bool {
 	err := removeStore(u.o.QueueFile)
 	if err == nil {
 		if u.store, err = openStore(u.o.QueueFile); err == nil {
-			u.wroteStore(u.store.setUploadsOn(u.wanted))
+			u.unsaved = !u.wroteStore(u.store.setUploadsOn(u.wanted))
 		}
 	}
 	u.copies, u.copied = map[string]discover.File{}, 0
