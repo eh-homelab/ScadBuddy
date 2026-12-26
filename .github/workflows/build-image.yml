@@ -382,8 +382,9 @@ jobs:
               target: ${{ toJSON(matrix.target || '') }}
               platforms: linux/amd64
               provenance: false
-              # The commit, and the label from the step above. /healthz reports both.
-              build-args: ${{ toJSON(matrix.target && format('SCADBUDDY_REVISION={0}{2}SCADBUDDY_VERSION={1}', github.sha, steps.label.outputs.version, fromJSON('"\n"')) || '') }}
+              # The commit, and the label from the step above; for cups its `1.0.N`, the tag
+              # that is deployed. /healthz reports both.
+              build-args: ${{ toJSON(matrix.target && format('SCADBUDDY_REVISION={0}{2}SCADBUDDY_VERSION={1}', github.sha, steps.cups.outputs.version || steps.label.outputs.version, fromJSON('"\n"')) || '') }}
               cache-from: ${{ toJSON(matrix.cache-from) }}
               cache-to: ${{ toJSON(matrix.cache-to || '') }}
 

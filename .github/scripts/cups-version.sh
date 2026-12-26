@@ -91,7 +91,10 @@ path="/v2/$repo/tags/list?n=1000"
 : > "$tmp/tags"
 while [ -n "$path" ]; do
   get -D "$tmp/headers" -H "$auth" "$registry$path" > "$tmp/page" || die "cannot read $path"
-  jq -er '.tags[]' "$tmp/page" >> "$tmp/tags" || die "no tags in $path"
+  # The last page can be empty: null, or an empty list, when the count is a multiple of n.
+  # `input` fails on an empty body.
+  jq -nr 'input | if has("tags") then .tags // [] | .[] else error("no tags") end' "$tmp/page" \
+    >> "$tmp/tags" || die "no tags in $path"
   path=$(sed -nE 's/^[Ll]ink: <([^>]+)>; *rel="next".*/\1/p' "$tmp/headers")
 done
 
