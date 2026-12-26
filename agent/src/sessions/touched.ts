@@ -526,6 +526,12 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   stop_print_run: runTouched,
   confirm_plate_clear: runTouched,
   confirm_print_without_supports: runTouched,
+  // #11779: each run whose place it sets.
+  order_waiting_prints: (input) =>
+    (Array.isArray(input.run_ids) ? input.run_ids : []).flatMap((run) => {
+      const id = str(run)
+      return id ? [{ type: 'print_run', id, action: 'modified' }] : []
+    }),
   // Libraries and fonts.
   pin_library: pinned,
   pin_library_from_url: pinned,

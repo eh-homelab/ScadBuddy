@@ -65,10 +65,10 @@ jobs:
           #   publish leaves a half-written manifest list in GHCR, and the cost
           #   of the entry is zero while the cost of discovering the omission is
           #   not.
-          # - "Claude Code Review" is deliberately NOT skipped: after close its
-          #   sticky comment protects an artifact nobody reads, and the review
-          #   boots a full Claude Code agent — the most expensive thing on the
-          #   branch.
+          # - "Claude review" is deliberately NOT skipped: after close its comment
+          #   protects an artifact nobody reads, and it boots a full Claude Code
+          #   agent, the most expensive thing here. It runs on `main`, so it is
+          #   found by the PR's number in its run name, not by the branch.
           # - "CI" is deliberately NOT skipped either. Its `image` job builds
           #   two container images on the scarce docker pool; reclaiming that on
           #   a PR nobody will merge is the entire point of this workflow.
@@ -104,6 +104,14 @@ jobs:
               --json databaseId,workflowName \
               --jq '.[] | "\(.databaseId)\t\(.workflowName)"' \
               >>"${RUNS_FILE}"
+            gh run list \
+              --repo "${REPO}" \
+              --workflow claude-review.yml \
+              --status "${status}" \
+              --limit 200 \
+              --json databaseId,workflowName,displayTitle \
+              --jq '.[] | select(.displayTitle == "Claude review of #" + env.PR_NUMBER) | "\(.databaseId)\t\(.workflowName)"' \
+              >>"${RUNS_FILE}"
           done
           mapfile -t RUN_ENTRIES < <(sort -u "${RUNS_FILE}")
 
@@ -112,7 +120,7 @@ jobs:
             exit 0
           fi
 
-          echo "Found ${#RUN_ENTRIES[@]} active run(s) on branch"
+          echo "Found ${#RUN_ENTRIES[@]} active run(s)"
           for ENTRY in "${RUN_ENTRIES[@]}"; do
             RUN_ID="${ENTRY%%$'\t'*}"
             WF_NAME="${ENTRY#*$'\t'}"

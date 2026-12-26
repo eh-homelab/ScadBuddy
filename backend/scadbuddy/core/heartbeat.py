@@ -18,13 +18,16 @@ from temporalio import activity
 HEARTBEAT_EVERY = 10.0
 
 
-async def heartbeating[T](work: Coroutine[Any, Any, T], every: float | None = None) -> T:
+async def heartbeating[T](
+    work: Coroutine[Any, Any, T], every: float | None = None, *, details: tuple[Any, ...] = ()
+) -> T:
     """Await ``work``. Inside an activity, heartbeat first and then every ``every``
     seconds (`HEARTBEAT_EVERY` when ``None``) until it ends; outside one, just await it.
-    Cancelled, it cancels ``work`` and waits for it to end."""
+    Each heartbeat carries ``details``, which a retry reads: a heartbeat replaces the last
+    one's. Cancelled, it cancels ``work`` and waits for it to end."""
     if not activity.in_activity():
         return await work
-    activity.heartbeat()
+    activity.heartbeat(*details)
     task = asyncio.create_task(work)
     try:
         while True:
@@ -33,7 +36,7 @@ async def heartbeating[T](work: Coroutine[Any, Any, T], every: float | None = No
             )
             if done:
                 return task.result()
-            activity.heartbeat()
+            activity.heartbeat(*details)
     finally:
         if not task.done():
             task.cancel()

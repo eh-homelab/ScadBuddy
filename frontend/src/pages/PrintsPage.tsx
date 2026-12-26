@@ -8,8 +8,8 @@ import { liveJobs, queueTail, startedOn, type LiveJob } from '../components/prin
 import { usePrintersNow } from '../components/printers/usePrintersNow'
 import { QueueNotes, usePrintQueue } from '../components/prints/PrintQueue'
 import { PrintHistory, PrintsPart, PrintsParts } from '../components/prints/PrintHistory'
-import { useWaitingPrints } from '../components/prints/useWaitingPrints'
-import { WaitingPrintItem } from '../components/prints/WaitingPrintItem'
+import { type MoveWaiting, useWaitingPrints } from '../components/prints/useWaitingPrints'
+import { WaitingPrintItems } from '../components/prints/WaitingPrintItem'
 import { LanPrintsNote } from '../components/prints/LanPrintsNote'
 import { UnsortedImports } from '../components/prints/UnsortedImports'
 import { recordingsPath } from '../components/recordings/recordingText'
@@ -114,13 +114,14 @@ export function PrintsPage() {
                 key={imports}
                 live={jobs}
                 waiting={waiting.prints}
+                onMoveWaiting={waiting.move}
                 recordsOnly={recordsOnly}
                 onNotServed={() => setListServed(false)}
               />
             </>
           ) : (
             <>
-              <WorkingOnly jobs={jobs} waiting={waiting.prints} />
+              <WorkingOnly jobs={jobs} waiting={waiting.prints} move={waiting.move} />
               <Button variant="outline" onClick={() => setAsked(true)} data-testid="print-bambuddy-lists">
                 Show Bambuddy's queue and print history
               </Button>
@@ -136,7 +137,7 @@ export function PrintsPage() {
  * printers' working jobs, from the read the page already made, and ScadBuddy's own waiting
  * prints (#11777), under Happening.
  */
-function WorkingOnly({ jobs, waiting }: { jobs: LiveJob[]; waiting: WaitingPrint[] }) {
+function WorkingOnly({ jobs, waiting, move }: { jobs: LiveJob[]; waiting: WaitingPrint[]; move: MoveWaiting }) {
   const [params] = useSearchParams()
   const view = params.has('view') ? parsePrintsQuery(params).view : (readStoredPrintsView() ?? 'cards')
   if (jobs.length === 0 && waiting.length === 0) return null
@@ -147,9 +148,7 @@ function WorkingOnly({ jobs, waiting }: { jobs: LiveJob[]; waiting: WaitingPrint
           {jobs.map((job) => (
             <LiveJobItem key={job.key} job={job} view={view} />
           ))}
-          {waiting.map((print) => (
-            <WaitingPrintItem key={print.control.run_id} print={print} view={view} />
-          ))}
+          <WaitingPrintItems prints={waiting} view={view} move={move} />
         </PrintsPart>
       </PrintsParts>
     </div>
