@@ -198,9 +198,9 @@ def _being_made(key: Hashable) -> asyncio.Task[Any] | None:
 def _refusal(error: BaseException) -> bool:
     """Whether ``error`` is the file's own, which the next read of it would come to again:
     not a child that was stopped (on a busy node its clock runs out) or a full volume."""
-    return isinstance(
-        error, UnreadableObjectsError | NoSuchPlateError | ReadOutOfMemoryError
-    ) and not isinstance(error, ViewStoppedError)
+    return isinstance(error, UnreadableObjectsError | NoSuchPlateError) and not isinstance(
+        error, ViewStoppedError
+    )
 
 
 def _bare[E: BaseException](error: E) -> E:
