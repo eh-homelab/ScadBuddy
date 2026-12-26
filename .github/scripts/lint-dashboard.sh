@@ -400,14 +400,14 @@ lint_dashboard() { # repo-relative path of one dashboard
   done < <(jq -r "$panels"' [panels | .targets[]? | .expr // empty] + [.templating.list[]? | .query | objects | .query // empty] | .[]' "$dash" \
     | grep -oE '(scadbuddy|temporal|http_server|fleetd)_[a-z0-9_]+' | sort -u)
 
-  # Prometheus stores a pushed histogram's whole bounds with no fraction (`le="10"`, read
-  # on prod 2026-12-21: `count by (le) (http_server_request_duration_seconds_bucket)`), so
-  # `le="10.0"` matches nothing.
+  # Prometheus stores a pushed histogram's bounds in their shortest form (`le="10"`, read on
+  # prod 2026-12-21: `count by (le) (http_server_request_duration_seconds_bucket)`), so
+  # `le="10.0"` and `le="0.50"` match nothing.
   while IFS= read -r bound; do
     [ -n "$bound" ] || continue
-    problem "$rel" "$bound matches no bucket: write a whole bound with no fraction"
+    problem "$rel" "$bound matches no bucket: write the bound with no trailing zero in a fraction"
   done < <(jq -r "$panels"' panels | .targets[]? | .expr // empty' "$dash" \
-    | grep -oE 'le="[0-9]+\.0+"' | sort -u)
+    | grep -oE 'le="[0-9]+\.[0-9]*0"' | sort -u)
 
   # The labels a target's by()/without() grouping and {{label}} legend name must
   # be ones a series in its query declares (`le` comes with a _bucket), or ones

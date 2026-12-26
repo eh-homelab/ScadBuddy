@@ -224,8 +224,18 @@ check 'without() labels the metric declares, and a label of the push, pass' '0:'
 good
 edit '(.panels[] | select(.id == 6) | .targets[0].expr) = "sum(rate(scadbuddy_render_stage_seconds_bucket{le=\"10.0\"}[5m]))"'
 check 'a whole bucket bound written with a fraction fails' \
-  "1:$f: le=\"10.0\" matches no bucket: write a whole bound with no fraction" \
+  "1:$f: le=\"10.0\" matches no bucket: write the bound with no trailing zero in a fraction" \
   "$(run | grep 'matches no bucket' || true)"
+
+good
+edit '(.panels[] | select(.id == 6) | .targets[0].expr) = "sum(rate(scadbuddy_render_stage_seconds_bucket{le=\"0.50\"}[5m]))"'
+check 'a bucket bound written with a trailing zero fails' \
+  "1:$f: le=\"0.50\" matches no bucket: write the bound with no trailing zero in a fraction" \
+  "$(run | grep 'matches no bucket' || true)"
+
+good
+edit '(.panels[] | select(.id == 6) | .targets[0].expr) = "sum(rate(scadbuddy_render_stage_seconds_bucket{le=~\"0.05|10\",le=\"0.5\"}[5m]))"'
+check 'bucket bounds in their shortest form pass' '' "$(run | grep 'matches no bucket' || true)"
 
 good
 edit '(.panels[] | select(.id == 2) | .targets[0].expr) = "sum by (le) (scadbuddy_render_queue_depth)"'

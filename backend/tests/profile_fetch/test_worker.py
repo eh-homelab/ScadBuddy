@@ -1,6 +1,6 @@
 """The profile-fetch worker's process (#6625 Task 6, #6780): it imports no database code and
 no browser driver, waits for its CRUD areas, runs no browser (each step goes to the browser
-service) and answers ``/healthz`` and ``/metrics``."""
+service), answers ``/healthz`` and pushes its metrics over OTLP."""
 
 from __future__ import annotations
 
