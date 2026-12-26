@@ -41,7 +41,7 @@ const HINTS: Record<string, string> = {
   'continue-too-soon': ' Each target takes one continue a minute: confirm it again in a minute.',
   'fleetd-too-old': " The machine's fleetd has no recorded shells: update it.",
   'start-timeout': ' The machine did not start the shell in time, and it will not start later.',
-  'asker-signed-out': ' The user must be signed in to ScadBuddy to ask for a shell or a command.',
+  'asker-signed-out': ' Whoever asks for a shell or a command must be signed in: a user in ScadBuddy, an MCP client with a token of its own.',
   'approver-not-asker': ' Only the person who asked for it may approve it.',
   'not-migrated': ' ScadBuddy still updates its database: try again in a minute.',
   'approval-mismatch': ' Pass the same input as in the call that asked.',
@@ -490,7 +490,8 @@ export const fleetSessionTools = [
       '(`output_cut`: there was more), its credentials `[redacted]` unless `unredacted` asks for them. It does nothing itself.',
     input: z.object({ action_id: z.string().uuid().describe("The action's `action_id`"), unredacted: UNREDACTED }),
     risk: 'read',
-    summarize: ({ action_id }) => `Show the output of fleet action ${action_id}, with its credentials, to the client that asks`,
+    summarize: ({ action_id, unredacted }) =>
+      `Show the output of fleet action ${action_id}${unredacted === true ? ', with its credentials,' : ''} to the client that asks`,
     source: 'the fleet, and for a command what it wrote on the machine',
     routes: [],
     handler: async ({ action_id, unredacted }, ctx) => {

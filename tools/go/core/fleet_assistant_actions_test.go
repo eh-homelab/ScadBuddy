@@ -590,6 +590,9 @@ func TestABrowsersShellIsReleasedByItsAskerAlone(t *testing.T) {
 	} {
 		got := s.agent("POST", actionsPath, body("browser"))
 		expect(t, []any{got.status, got.body["reason"]}, []any{403, "asker-signed-out"})
+		anonymous := strings.Replace(body("anonymous:1"), `"browser"`, `"anonymous"`, 1)
+		got = s.agent("POST", actionsPath, anonymous)
+		expect(t, []any{got.status, got.body["reason"]}, []any{403, "asker-signed-out"})
 		_, got = s.approved(alice, body(bob))
 		expect(t, []any{got.status, got.body["reason"]}, []any{403, "approver-not-asker"})
 	}

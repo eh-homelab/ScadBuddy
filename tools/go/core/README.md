@@ -1051,9 +1051,9 @@ core that stopped, leaves it used and the action reads `unknown`. The rows go af
 terminal with nobody at it, waits until the machine's recorder took the shell, and closes the terminal; the shell
 runs on in tmux. A shell that did not start within `startWait` is ended, so it never starts later. A command's result holds
 the end of its output, without the terminal's control sequences and with credentials redacted by their shape
-(`outputOf`, `credshape.RedactBroken`); each read is audited as `fleet.shell-output`. A browser that asks for a shell,
-a command or a stop must be signed in (403 `asker-signed-out`), and only its own person's approval releases it (403
-`approver-not-asker`). The agent sends none of these for an assistant session, whose turn another browser caller may have
+(`outputOf`, `credshape.RedactBroken`); each read is audited as `fleet.shell-output`. Whoever asks for a shell,
+a command or a stop must be signed in, a browser or an MCP client (403 `asker-signed-out`), and only a browser's own
+person releases what it asked for (403 `approver-not-asker`). The agent sends none of these for an assistant session, whose turn another browser caller may have
 written.
 
 The approval's summary holds the text only while the action can still be approved or confirmed: the confirm takes
@@ -1366,7 +1366,9 @@ chunk of the transcripts' current generations once, the newest first, and keeps 
 `fleet_transcript_texts`: messages whole up to 32 KiB, and the start and the end of a tool call's input
 and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`) before they are kept.
 `fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
-after an hour. Both tables are derived: delete their rows and the index is built again. A deleted or
+after an hour. A row's `version` is how its texts were read (`searchTextVersion`): a run looks through the texts of an
+older version first (`renew`) and reads again those that can hold a part of a credential, whose snippet is
+`[redacted]` until then. Both tables are derived: delete their rows and the index is built again. A deleted or
 rewritten transcript is found no more at once, and the next run deletes its texts. So does
 the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
 is gone is neither indexed nor waited for. On 151 MB of
@@ -1525,7 +1527,8 @@ pages; a file with such a character, or that is no text, is 422 `not-text`.
 of the agent's reads, and on `GET /fleet/actions/{id}` for a command's output. Nothing is withheld then, and `file` pages
 through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count bytes). Core takes it from the agent
 service as it takes `on_behalf_of`; the agent sends it only for a call that a person approved
-(`agent/src/tools/pinnedOutward.ts`). The search index holds no credential: read around a match's `cursor` instead.
+(`agent/src/tools/pinnedOutward.ts`). The search takes no `unredacted`:
+its index holds no credential of a shape `credshape` knows. Read around a match's `cursor` instead.
 
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
 the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,

@@ -392,8 +392,13 @@ func (s *SearchIndex) renew(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if behind, err := s.standbyBehind(ctx); err != nil || behind {
+		behind, err := s.standbyBehind(ctx)
+		if err != nil {
 			return err
+		}
+		if behind {
+			slog.WarnContext(ctx, "a standby is behind: the fleet transcript texts of an older version wait to be renewed")
+			return nil
 		}
 		if err := s.renewChunks(ctx, file, generation, offsets); err != nil {
 			return err
@@ -445,10 +450,14 @@ func (s *SearchIndex) renewChunks(ctx context.Context, file, generation int64, o
 }
 
 // maySplit is whether a text of version 0, which kept the characters that do not show, holds a credential
-// that one splits, or can hold a part of one because it was cut.
+// that one splits, or can hold a part of one: beside Redacted, which can stand for the part before such a
+// character alone, or beside the cut, which can have taken that character away.
 func maySplit(body string) bool {
+	if strings.Contains(body, credshape.Redacted) || strings.Contains(body, cutMark) {
+		return true
+	}
 	text, breaks := plain(body)
-	return len(breaks) > 0 && (strings.Contains(body, cutMark) || credshape.RedactBroken(text, breaks) != text)
+	return len(breaks) > 0 && credshape.RedactBroken(text, breaks) != text
 }
 
 // standbyBehind says whether a replication slot keeps more than KeptWAL.
@@ -556,7 +565,7 @@ func (s *SearchIndex) record(ctx context.Context, chunks []waitingChunk) (int64,
 					"error", c.err.Error())
 				if _, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks (file_id, generation, byte_offset, retry_at, version)
 					VALUES ($1, $2, $3, now() + $4::interval, $5) ON CONFLICT (file_id, generation, byte_offset)
-					DO UPDATE SET retry_at = EXCLUDED.retry_at WHERE fleet_transcript_text_chunks.indexed_at IS NULL`,
+					DO UPDATE SET retry_at = EXCLUDED.retry_at, version = EXCLUDED.version WHERE fleet_transcript_text_chunks.indexed_at IS NULL`,
 					c.file, c.generation, c.offset, searchRetryAfter.String(), searchTextVersion); err != nil {
 					return err
 				}
@@ -850,12 +859,14 @@ func (f *Files) search(r *http.Request) (any, error) {
 			}
 		}
 		rows, err := tx.Query(ctx, fmt.Sprintf(`WITH hit AS MATERIALIZED (
-				SELECT t.id, t.at, t.kind, t.tool, t.uuid, t.line_end, t.generation, t.body, f.session_id, f.machine_id, f.path
+				SELECT t.id, t.file_id, t.at, t.kind, t.tool, t.uuid, t.line_end, t.generation, t.body, f.session_id, f.machine_id, f.path
 				FROM fleet_transcript_texts t
 				JOIN fleet_session_files f ON f.id = t.file_id AND f.generation = t.generation
 				WHERE %s ORDER BY t.at DESC, t.id DESC LIMIT $%d)
 			SELECT hit.id, hit.at, hit.kind, hit.tool, hit.uuid, hit.line_end, hit.generation, hit.body,
-				hit.session_id::text, hit.path, h.name, m.hostname, h.cwd
+				hit.session_id::text, hit.path, h.name, m.hostname, h.cwd, COALESCE((SELECT i.version
+					FROM fleet_transcript_text_chunks i
+					WHERE i.file_id = hit.file_id AND i.generation = hit.generation AND i.byte_offset < hit.line_end ORDER BY i.byte_offset DESC LIMIT 1), 0)
 			FROM hit
 			LEFT JOIN fleet_session_hosts h ON h.session_id = hit.session_id AND h.machine_id = hit.machine_id
 			LEFT JOIN fleet_machines m ON m.id = hit.machine_id
@@ -867,15 +878,20 @@ func (f *Files) search(r *http.Request) (any, error) {
 			id, end, generation int64
 			at                  time.Time
 			body                string
+			version             int
 			x                   match
 		)
 		_, err = pgx.ForEachRow(rows, []any{&id, &at, &x.Kind, &x.Tool, &x.UUID, &end, &generation, &body,
-			&x.SessionID, &x.Path, &x.Name, &x.Hostname, &x.Cwd}, func() error {
+			&x.SessionID, &x.Path, &x.Name, &x.Hostname, &x.Cwd, &version}, func() error {
 			if int64(len(matches)) == limit {
 				next = &last
 				return nil
 			}
 			x.At, x.Cursor, x.Snippet = crud.Time(at), eventCursor(generation, end), excerpt(body, first)
+			if version < searchTextVersion && maySplit(body) {
+				// renew has not come to it yet.
+				x.Snippet = credshape.Redacted
+			}
 			matches, last = append(matches, x), fmt.Sprintf("%d.%d", at.UnixMicro(), id)
 			return nil
 		})

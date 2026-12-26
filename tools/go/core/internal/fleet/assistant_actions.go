@@ -649,8 +649,9 @@ func (s *AssistantActions) ask(r *http.Request, _ crud.Params) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
-	// Every browser that is not signed in has one id, so the id does not say who asks.
-	if a.action.own && a.by == "browser" && !strings.HasPrefix(a.id, "user:") {
+	// Every browser that is not signed in has one id, and so has every MCP client that is not: the id does
+	// not say who asks.
+	if a.action.own && (a.by == "anonymous" || a.by == "browser" && !strings.HasPrefix(a.id, "user:")) {
 		return nil, httpx.WithReason(http.StatusForbidden, "sign in to ask for a shell or a command", "asker-signed-out")
 	}
 	hash, err := a.hash(s.Keys.Current)

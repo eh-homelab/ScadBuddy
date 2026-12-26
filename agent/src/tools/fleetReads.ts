@@ -47,8 +47,8 @@ function read<S extends z.ZodRawShape>({ name, label, description, input, what }
     source: SOURCE,
     routes: [],
     summarize: (args) => {
-      const { unredacted: _, ...rest } = args as Query
-      return `${label}, with its credentials shown to the client that asks: ${JSON.stringify(rest)}`
+      const { unredacted, ...rest } = args as Query & { unredacted?: boolean }
+      return `${label}${unredacted === true ? ', with its credentials shown to the client that asks' : ''}: ${JSON.stringify(rest)}`
     },
     handler: async (args, ctx) => {
       const asker = readerOf(ctx, "read the fleet's sessions")
