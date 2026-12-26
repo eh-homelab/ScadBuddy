@@ -19,7 +19,7 @@ const SUMMARY_MAX = 500
 const MACHINE_ID = /^[0-9a-f]{64}$/
 
 const SETTINGS = 'Settings › System › Administration'
-const NEEDS = `Needs the setting person_routes_also_allow to name \`delegated\` (${SETTINGS}).`
+export const NEEDS = `Needs the setting person_routes_also_allow to name \`delegated\` (${SETTINGS}).`
 
 /** core's reasons, each with what the user can do. A reason not here is not named. */
 const HINTS: Record<string, string> = {
@@ -41,7 +41,7 @@ const HINTS: Record<string, string> = {
   'continue-too-soon': ' Each target takes one continue a minute: confirm it again in a minute.',
   'fleetd-too-old': " The machine's fleetd has no recorded shells: update it.",
   'start-timeout': ' The machine did not start the shell in time, and it will not start later.',
-  'asker-signed-out': ' Whoever asks for a shell or a command must be signed in: a user in ScadBuddy, an MCP client with a token of its own.',
+  'asker-signed-out': ' Whoever asks for a shell, a command or a remote desktop must be signed in: a user in ScadBuddy, an MCP client with a token of its own.',
   'approver-not-asker': ' Only the person who asked for it may approve it.',
   'not-migrated': ' ScadBuddy still updates its database: try again in a minute.',
   'approval-mismatch': ' Pass the same input as in the call that asked.',
@@ -52,6 +52,16 @@ const HINTS: Record<string, string> = {
   'approval-cancelled': '',
   'approval-revoked': '',
   'unknown-action': '',
+  'desktops-off': ` Remote desktops are off (the setting fleet_desktops, ${SETTINGS}); only a person changes it.`,
+  'desktops-unset': ' ScadBuddy runs no desktop service.',
+  'desktops-unreachable': ' The desktop service did not answer: try again in a minute.',
+  'no-desktop-open': ' The person who approved it has none open: ask the user to open one at /fleet/desktops on ScadBuddy, then ask again.',
+  'unknown-desktop':
+    ' It is closed, it is not one of the person who approved, or no fleet_desktop_look of yours showed it: ask for a new look.',
+  'look-over': ' A look is approved for 10 minutes: ask for a new fleet_desktop_look.',
+  'outside-desktop': ' Click inside the `width` and `height` that fleet_desktop_picture answers.',
+  'text-refused': " That machine's keyboard has no key for some of the characters: leave them out.",
+  'picture-too-large': " The user can choose the picture quality Light on the desktop's page.",
 }
 
 /** Why fleetd did not run a tmux command (fleetd `internal/tmuxcmd`), and core's own ends of one. */
@@ -89,7 +99,7 @@ const COMMAND_NEXT: Record<string, string> = {
 type Answer<T> = { data?: T; error?: unknown; response: Response }
 
 /** The route's answer, or a ToolError that names core's reason; core's own detail stays untrusted. */
-async function fleetOk<T>(pending: Promise<Answer<T>>, what: string): Promise<T> {
+export async function fleetOk<T>(pending: Promise<Answer<T>>, what: string): Promise<T> {
   const { data, error, response } = await pending
   if (response.ok) return data as T
   const problem = (typeof error === 'object' && error !== null ? error : {}) as { reason?: unknown; detail?: unknown }
@@ -125,6 +135,8 @@ function nextOf(action: FleetAction): string | undefined {
   const { state, result } = action
   if (state !== 'done') return NEXT[state]
   if (result === null) return undefined
+  if (action.tool === 'fleet_desktop_look') return 'Read each picture with fleet_desktop_picture and this action_id until `until`.'
+  if (action.tool.startsWith('fleet_desktop_')) return 'Sent. fleet_desktop_picture shows what came of it, while your look holds.'
   const its = typeof result.state === 'string' ? result.state : ''
   if ('command_id' in result) {
     if (its === 'failed') {
@@ -183,29 +195,32 @@ const MACHINE = z.string().min(1).max(255).describe("The machine's `machine_id` 
 const DIR = z.string().min(1).max(4096).describe("One of the machine's `dirs` (fleet_machines), exactly")
 const SESSION = z.string().uuid().describe('The `session_id` (fleet_sessions_list)')
 const STOP_WORK = z.boolean().optional().describe('True also stops the work that runs in it; else a session that works is left alone')
-const text = (max: number, what: string) =>
+export const text = (max: number, what: string) =>
   z.string().min(1).max(max).describe(`${what} No control character but a new line and a tab, and no invisible one. The approver reads all of it`)
-const chars = (value: string) => `${[...value].length} characters`
+export const chars = (value: string) => `${[...value].length} characters`
 
 const ACTION_ID = z.string().uuid().optional().describe('The `action_id` of the call that asked, once the user approved it')
 
 /**
  * Refuses a call that is not a direct MCP caller's. A call from an assistant session runs as the session's
  * owner, but another browser caller may have written the turn (sessions/protocol.ts `sameOwner`), and a
- * flow's has no asker either, so no one can say who asks for the shell or reads its output.
+ * flow's has no asker either, so no one can say who asks for the shell or the remote desktop, or reads what it shows.
  */
-function direct(ctx: ToolContext): void {
+export function direct(ctx: ToolContext): void {
   if (!isDirect(ctx)) {
     throw new ToolError(
-      'an assistant session cannot use shells or commands on fleet machines: its calls do not say who wrote the turn. ' +
+      'an assistant session cannot use shells, commands or remote desktops of the fleet: its calls do not say who wrote the turn. ' +
         'Use an MCP client with a token of its own, or the Fleet page',
     )
   }
 }
 const isDirect = (ctx: ToolContext): boolean =>
   ctx.gate === undefined && ctx.session === undefined && ctx.flowTurn === undefined && ctx.principal.kind !== 'flow'
-const SHELL_TOOLS = ['fleet_shell_open', 'fleet_command_run', 'fleet_shell_stop']
-const DIRECT = 'Only for a direct MCP caller, not from an assistant session.'
+const DIRECT_TOOLS = [
+  'fleet_shell_open', 'fleet_command_run', 'fleet_shell_stop',
+  'fleet_desktop_look', 'fleet_desktop_type', 'fleet_desktop_press', 'fleet_desktop_click',
+]
+export const DIRECT = 'Only for a direct MCP caller, not from an assistant session.'
 
 type ActionSpec<S extends z.ZodRawShape> = {
   name: string
@@ -220,13 +235,13 @@ type ActionSpec<S extends z.ZodRawShape> = {
 }
 
 /** An action core holds until a person approved it: called to ask, then again with `action_id`. */
-function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
+export function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
   type Args = z.infer<z.ZodObject<S>>
   return defineTool({
     name: spec.name,
     label: spec.label,
     description:
-      `${spec.does} ${SHELL_TOOLS.includes(spec.name) ? `${DIRECT} ` : ''}A person must approve it: the first call does nothing and answers \`status: pending_approval\` with ` +
+      `${spec.does} ${DIRECT_TOOLS.includes(spec.name) ? `${DIRECT} ` : ''}A person must approve it: the first call does nothing and answers \`status: pending_approval\` with ` +
       '`action_id`; the pending action in the ScadBuddy UI shows the machine and the whole input. Once the user approved it, call ' +
       'again with `action_id` and the same input. That does it once (the same call again answers the same action), as the person ' +
       `who approved it, who must be one who may do it on the Fleet page. fleet_action_get reads the outcome. ${NEEDS}`,
@@ -239,7 +254,7 @@ function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
     title: (args) => spec.title(args as Args),
     summarize: (args) => spec.line(args as Args),
     handler: async (args, ctx) => {
-      if (SHELL_TOOLS.includes(spec.name)) direct(ctx)
+      if (DIRECT_TOOLS.includes(spec.name)) direct(ctx)
       const id = (args as { action_id?: string }).action_id
       const body = { ...(await spec.body(args as Args, ctx)), tool: spec.name, asked_by: ownerOf(ctx.principal) }
       const client = fleetClient(ctx.backend)
@@ -501,7 +516,7 @@ export const fleetSessionTools = [
         signal: ctx.signal,
       })
       const action = await fleetOk(read, 'read the action')
-      if (SHELL_TOOLS.includes(action.tool)) direct(ctx)
+      if (DIRECT_TOOLS.includes(action.tool)) direct(ctx)
       return json(shown(action))
     },
   }),

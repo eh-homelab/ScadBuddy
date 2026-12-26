@@ -92,7 +92,8 @@ how one ended. A person approves each action in the UI, where the pending action
 input. The setting `person_routes_also_allow` must name `delegated`, the action's own setting must be on, and the person
 who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). The shells
 and commands are for a direct MCP client only, not for an assistant session
-([fleet-shell.md](fleet-shell.md)). No tool
+([fleet-shell.md](fleet-shell.md)). The tools for a remote desktop
+([fleet-desktops.md](fleet-desktops.md)) are for a direct MCP client only too. No tool
 reads or changes a login, a grant or a setting.
 
 ### Remote Control in a machine's folders

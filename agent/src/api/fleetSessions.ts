@@ -54,6 +54,12 @@ export interface ActionInput {
   stop_work?: boolean
   archived?: boolean
   all?: boolean
+  desktop_id?: string
+  keys?: string
+  x?: number
+  y?: number
+  button?: string
+  clicks?: number
 }
 
 export type ActionBody = ActionInput & { tool: string; asked_by: { kind: string; id: string; label: string } }
@@ -86,6 +92,13 @@ interface FleetPaths {
     get: {
       parameters: { path: { id: string }; query: { asked_by_kind: string; asked_by_id: string; approval?: string; no_output?: true } }
       responses: { 200: Json<FleetAction>; default: Json<unknown> }
+    }
+  }
+  '/api/v1/internal/crud/agent/fleet/actions/{id}/picture': {
+    get: {
+      parameters: { path: { id: string }; query: { asked_by_kind: string; asked_by_id: string; desktop_id?: string } }
+      /** The header `X-ScadBuddy-Desktop` says what it shows, as a query string. */
+      responses: { 200: { headers: Record<string, unknown>; content: { 'image/jpeg': string } }; default: Json<unknown> }
     }
   }
   '/api/v1/internal/crud/agent/fleet/actions/{id}/confirm': {

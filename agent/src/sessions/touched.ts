@@ -892,6 +892,11 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'fleet_session_refresh',
   'fleet_session_archive',
   'fleet_session_summary',
+  // #11901: nor is a person's remote desktop.
+  'fleet_desktop_look',
+  'fleet_desktop_type',
+  'fleet_desktop_press',
+  'fleet_desktop_click',
   'fleet_shell_open',
   'fleet_command_run',
   'fleet_shell_stop',

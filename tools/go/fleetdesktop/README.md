@@ -10,7 +10,7 @@ come over a WebSocket.
 ```mermaid
 flowchart LR
     B[browser] -->|picture: img, input: WebSocket| C[scadbuddy-core<br/>checks the person]
-    C -->|HTTP, X-ScadBuddy-Principal| D[scadbuddy-fleet-desktop]
+    C -->|mutual TLS, X-ScadBuddy-Principal| D[scadbuddy-fleet-desktop]
     D -->|starts one per desktop:<br/>stdin, stdout, the socket| V[deskview<br/>FreeRDP, libvncclient]
     V -->|RDP or VNC| M[the machine]
 ```

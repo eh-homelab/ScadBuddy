@@ -34,7 +34,6 @@ type desktopPod struct {
 	*httptest.Server
 	mu     sync.Mutex
 	opens  []map[string]any
-	owners []string
 	open   map[string]string // the open desktops' owners, by id
 	refuse string            // the reason every open is refused with
 	status int
@@ -119,6 +118,9 @@ func newDesktopPod(t *testing.T, files *serviceFiles) *desktopPod {
 				return
 			}
 			p.typed <- string(data)
+			if strings.Contains(string(data), "no such key") {
+				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"text-refused","missing":2}`))
+			}
 			if strings.Contains(string(data), "sign me off") {
 				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"state","state":"ended","reason":"signed-off"}`))
 				_ = conn.Close(websocket.StatusNormalClosure, "signed-off")
@@ -247,7 +249,7 @@ func TestATypedHostIsKeptAsAConnection(t *testing.T) {
 	// The same place under the same name again is that connection.
 	again := d.as(d.cookie, "POST", "", rdpTo("host", "TV.lan", "username", "sam", "save", map[string]any{"name": "tv"}))
 	kept, _ = again.body["connection"].(map[string]any)
-	expect(t, []any{again.status, kept["id"], kept["username"], kept["uses"], len(d.connections(d.cookie))}, []any{got.status, made.body["id"], "sam", 2.0, 2})
+	expect(t, []any{again.status, kept["id"], kept["name"], kept["username"], kept["uses"], len(d.connections(d.cookie))}, []any{got.status, made.body["id"], "TV", "sam", 2.0, 2})
 	// The next open to that place carries the certificate it had, with nothing saved.
 	d.opened("host", "TV.lan")
 	expect(t, []any{d.pod.opens[0]["certificate"], d.pod.opens[1]["certificate"]}, []any{"", firstCertificate})

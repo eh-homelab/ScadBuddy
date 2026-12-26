@@ -394,7 +394,11 @@ func (d *Desktops) told(ctx context.Context, action string, more ...httpx.Field)
 
 // place is the request's desktop: its pod and the service's id.
 func (d *Desktops) place(r *http.Request) (pod int, id string, err error) {
-	m := desktopID.FindStringSubmatch(r.PathValue("desktop_id"))
+	return d.placeOf(r.PathValue("desktop_id"))
+}
+
+func (d *Desktops) placeOf(whole string) (pod int, id string, err error) {
+	m := desktopID.FindStringSubmatch(whole)
 	if m == nil {
 		return 0, "", unknownDesktop()
 	}
@@ -578,6 +582,24 @@ func (d *Desktops) frame(ctx context.Context, pod int, owner, id string) ([]byte
 	return jpeg, nil
 }
 
+// dialInput is the service's own input socket of a desktop.
+func (d *Desktops) dialInput(ctx context.Context, pod int, owner, id string) (*websocket.Conn, error) {
+	target := *d.Pods[pod].JoinPath("/desktops/" + id + "/input")
+	target.Scheme = "wss"
+	ctx, cancel := context.WithTimeout(ctx, desktopConnect)
+	defer cancel()
+	conn, res, err := websocket.Dial(ctx, target.String(), &websocket.DialOptions{HTTPClient: d.Client,
+		HTTPHeader: http.Header{desktopOwnerHeader: {owner}}})
+	if err != nil {
+		if res != nil && res.StatusCode == http.StatusNotFound {
+			return nil, unknownDesktop()
+		}
+		return nil, desktopsUnreachable()
+	}
+	conn.SetReadLimit(desktopAnswerMax)
+	return conn, nil
+}
+
 // input joins the page's socket to the desktop's: the page's events in, the desktop's states out. A
 // refusal after the upgrade is a state ended with its reason, since a page cannot read a refused
 // upgrade's status.
@@ -608,22 +630,12 @@ func (d *Desktops) input(w http.ResponseWriter, r *http.Request) {
 		ended(reasonOf(ctx, gate))
 		return
 	}
-	target := *d.Pods[v.pod].JoinPath("/desktops/" + v.id + "/input")
-	target.Scheme = "wss"
-	dial, stop := context.WithTimeout(ctx, desktopConnect)
-	s, res, err := websocket.Dial(dial, target.String(), &websocket.DialOptions{HTTPClient: d.Client,
-		HTTPHeader: http.Header{desktopOwnerHeader: {v.principal}}})
-	stop()
+	s, err := d.dialInput(ctx, v.pod, v.principal, v.id)
 	if err != nil {
-		if res != nil && res.StatusCode == http.StatusNotFound {
-			ended("unknown-desktop")
-		} else {
-			ended("desktops-unreachable")
-		}
+		ended(reasonOf(ctx, err))
 		return
 	}
 	defer s.CloseNow()
-	s.SetReadLimit(desktopAnswerMax)
 	over := make(chan string, 3)
 	pass := func(from, to *websocket.Conn) {
 		for {

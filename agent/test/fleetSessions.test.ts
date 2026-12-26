@@ -76,6 +76,7 @@ const text = (result: { content: unknown }) => JSON.stringify(result.content)
 /** Each action, its input, and what core gets beside the tool and the asker. */
 const ID = { machine: MACHINE, session_id: SESSION }
 const ON = { machine_id: MACHINE, session_id: SESSION }
+const DESKTOP = '0-desktop1'
 const ACTIONS: [string, Record<string, unknown>, Record<string, unknown>][] = [
   ['fleet_session_start', { machine: MACHINE, dir: DIR }, { machine_id: MACHINE, dir: DIR }],
   ['fleet_session_send', { ...ID, text: PROMPT }, { ...ON, text: PROMPT }],
@@ -87,6 +88,10 @@ const ACTIONS: [string, Record<string, unknown>, Record<string, unknown>][] = [
   ['fleet_session_refresh', ID, ON],
   ['fleet_session_archive', { ...ID, archived: false }, { ...ON, archived: false }],
   ['fleet_session_summary', { session_id: SESSION, text: PROMPT }, { session_id: SESSION, text: PROMPT }],
+  ['fleet_desktop_look', {}, {}],
+  ['fleet_desktop_type', { desktop_id: DESKTOP, text: PROMPT }, { desktop_id: DESKTOP, text: PROMPT }],
+  ['fleet_desktop_press', { desktop_id: DESKTOP, keys: 'Control+l' }, { desktop_id: DESKTOP, keys: 'Control+l' }],
+  ['fleet_desktop_click', { desktop_id: DESKTOP, x: 0, y: 40, clicks: 2 }, { desktop_id: DESKTOP, x: 0, y: 40, clicks: 2 }],
   ['fleet_shell_open', { machine: MACHINE }, { machine_id: MACHINE }],
   ['fleet_command_run', { machine: MACHINE, dir: DIR, command: PROMPT }, { machine_id: MACHINE, dir: DIR, text: PROMPT }],
   ['fleet_shell_stop', { shell_id: START }, { shell_id: START }],
@@ -148,7 +153,7 @@ describe('fleet session tools', () => {
   })
 
   // Another browser caller may have written an assistant session's turn, so its owner's id says not who asks.
-  it('gives an assistant session or a flow no shell, no command and no output', async () => {
+  it('gives an assistant session or a flow no shell, no command, no remote desktop and no output', async () => {
     let asked = 0
     const result = { shell_id: SESSION, kind: 'command', state: 'ended', exit_code: 0, output: 'the-output' }
     server.use(
@@ -158,12 +163,13 @@ describe('fleet session tools', () => {
       }),
     )
     const calls = [
-      ...ACTIONS.filter(([name]) => /shell|command/.test(name)).map(([name, input]) => [name, input] as const),
+      ...ACTIONS.filter(([name]) => /shell|command|desktop/.test(name)).map(([name, input]) => [name, input] as const),
       ['fleet_command_run', { machine: MACHINE, dir: DIR, command: PROMPT, action_id: START }] as const,
       ['fleet_shells_list', {}] as const,
       ['fleet_action_get', { action_id: START }] as const,
+      ['fleet_desktop_picture', { action_id: START }] as const,
     ]
-    expect(calls).toHaveLength(6)
+    expect(calls).toHaveLength(11)
     const insides: Partial<ToolContext>[] = [
       { gate: 'harness' },
       { gate: 'workflow' },
@@ -249,6 +255,30 @@ describe('fleet session tools', () => {
     expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME, no_output: 'true' })
     answer = start({ state: 'done', result: command({ state: 'failed', reason: 'no-claude' }) })
     expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining('Claude Code was not found') })
+  })
+
+  it('shows a remote desktop while a look of the caller holds (#11901)', async () => {
+    let query: Record<string, string> = {}
+    server.use(
+      http.get(`${FLEET}/actions/${START}/picture`, ({ request }) => {
+        query = Object.fromEntries(new URL(request.url).searchParams)
+        if (!query.desktop_id) return refuse(409, 'look-over')
+        const about = new URLSearchParams({ id: DESKTOP, protocol: 'rdp', at: 'devbox:3389', width: '1280', height: '800', until: '2026-12-26T12:10:00Z' })
+        return new HttpResponse(new TextEncoder().encode('JPEG'), { headers: { 'content-type': 'image/jpeg', 'x-scadbuddy-desktop': String(about) } })
+      }),
+    )
+    const got = await runTool(tool('fleet_desktop_picture'), { action_id: START, desktop_id: DESKTOP }, ctx())
+    expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME, desktop_id: DESKTOP })
+    expect(got.content).toContainEqual({ type: 'image', data: 'SlBFRw==', mimeType: 'image/jpeg' })
+    expect(text(got)).toContain('"width": 1280')
+    expect(text(got)).toContain('devbox:3389')
+    const over = await runTool(tool('fleet_desktop_picture'), { action_id: START }, ctx())
+    expect(over.isError).toBe(true)
+    expect(text(over)).toContain('fleet_desktop_look')
+  })
+
+  it.each(['Hyper+x', 'ls', 'Control+', ''])('presses no keys called %j', async (keys) => {
+    expect((await runTool(tool('fleet_desktop_press'), { desktop_id: DESKTOP, keys }, ctx())).isError).toBe(true)
   })
 
   it('keeps the prompt out of the audit log, by its length and hash only', () => {

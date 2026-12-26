@@ -1382,9 +1382,6 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			shells := &fleet.Shells{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Meter: tel.Meter()}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, shells.Routes()...)
 			personRoutes = append(personRoutes, shells.Public()...)
-			// The assistant asks for what the Fleet page does, and a person approves each (#9454, #11773).
-			router.Add(fleet.AssistantCaller, (&fleet.AssistantActions{Pool: pool, Keys: keys, Shells: shells,
-				Terminals: terms, Continues: opts.fleetContinues}).Routes()...)
 			personRoutes = append(personRoutes, (&fleet.Snippets{Pool: pool, Meter: tel.Meter()}).Public()...)
 			// A person's remote desktops, over the desktop service (#11898).
 			desktops := &fleet.Desktops{Pool: pool, Terminals: terms}
@@ -1394,6 +1391,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				desktops.Reach(envOf(lookupEnv)(fleet.DesktopsVariable), envOf(lookupEnv)(fleet.DesktopsTLSVariable))
 			}
 			personRoutes = append(personRoutes, desktops.Public()...)
+			// The assistant asks for what the Fleet page does, and a person approves each (#9454, #11773, #11901).
+			router.Add(fleet.AssistantCaller, (&fleet.AssistantActions{Pool: pool, Keys: keys, Shells: shells,
+				Terminals: terms, Continues: opts.fleetContinues, Desktops: desktops}).Routes()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
