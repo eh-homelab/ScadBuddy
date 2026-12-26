@@ -339,3 +339,126 @@ func TestAPluginsDeleteAndSignOutNeedNoKey(t *testing.T) {
 	// A route that opens the KEK stays Python's.
 	expect(t, a.do("GET", base+"/plugins", "").status, 418)
 }
+
+// What a person switched off stays off as long as the review lists it, and only a review that can
+// tell drops it: a tool a server offers is never in the review, and one from before the review
+// listed built-in tools says nothing of them.
+func TestAReviewDropsOnlyWhatItCanTellIsGone(t *testing.T) {
+	a := newAPI(t, packageAreas)
+	a.do("POST", base+"/plugin-packages", install("greeter", "agents", []string{"greeter:helper"},
+		"commands", []string{"greeter:wave"}, "builtin_tools", []any{"Bash", true, 3}, "local_servers", []string{"loc"}))
+	seed := func() {
+		a.sql(`DELETE FROM ai_access`)
+		a.sql(`DELETE FROM ai_tool_listings`)
+		a.seed("package:greeter", "skill:hello", "skill:wave", "subagent:helper", "subagent:hello", "builtin:Bash", "builtin:Write",
+			"builtin:True", "mcp__x__tool")
+		a.seed("package:greeter/mcp:loc", "*")
+		a.seed("package:greeter/mcp:gone", "*")
+		a.seed("package:greeter2/mcp:gone", "*")
+		a.sql(`INSERT INTO ai_tool_listings (source, tools) VALUES ('package:greeter/mcp:gone', '[]'), ('package:greeter/mcp:mem', '[]')`)
+	}
+	pin := object("commit_sha", c1, "content_hash", h1)
+	seed()
+	a.ok("POST", "/plugin-packages/greeter/approve", pin)
+	expect(t, a.access(), "package:greeter builtin:Bash=off,package:greeter builtin:True=off,package:greeter mcp__x__tool=off,"+
+		"package:greeter skill:hello=off,package:greeter skill:wave=off,package:greeter subagent:helper=off,"+
+		"package:greeter/mcp:loc *=off,package:greeter2/mcp:gone *=off")
+	expect(t, a.text(`SELECT string_agg(source, ',') FROM ai_tool_listings`), "package:greeter/mcp:mem")
+
+	// The same pin approved again changes no pin, and still drops what an older replica stored.
+	a.seed("package:greeter", "skill:stale")
+	at := a.text(`SELECT approved_at::text FROM ai_plugin_packages`)
+	a.ok("POST", "/plugin-packages/greeter/approve", pin)
+	expect(t, a.count(`SELECT count(*) FROM ai_access WHERE item = 'skill:stale'`), 0)
+	expect(t, a.text(`SELECT approved_at::text FROM ai_plugin_packages`), at)
+
+	// A review that names no items keeps every row of the package's, and one that names no local
+	// servers keeps every server's.
+	a.sql(`UPDATE ai_plugin_packages SET review = review - 'described' - 'local_servers'`)
+	seed()
+	before := a.access()
+	a.ok("POST", "/plugin-packages/greeter/approve", pin)
+	expect(t, a.access(), before)
+	// One from before built-in tools were listed keeps those, and drops the rest.
+	a.sql(`UPDATE ai_plugin_packages SET review = (review || '{"described": {}}') - 'builtin_tools'`)
+	a.ok("POST", "/plugin-packages/greeter/approve", pin)
+	expect(t, a.count(`SELECT count(*) FROM ai_access WHERE item LIKE 'builtin:%'`), 3)
+	expect(t, a.count(`SELECT count(*) FROM ai_access WHERE item = 'subagent:hello'`), 0)
+}
+
+// An approval that cannot finish approves nothing: a review core cannot read leaves the pin
+// unapproved, the package off, the re-pin pending and each access row in place.
+func TestAnApprovalThatFailsPartWayApprovesNothing(t *testing.T) {
+	a := newAPI(t, packageAreas)
+	a.do("POST", base+"/plugin-packages", install("greeter"))
+	a.seed("package:greeter", "skill:gone")
+	row := func() string {
+		return a.text(`SELECT concat_ws('|', commit_sha, coalesce(approved_at::text, '-'), enabled, coalesce(pending_commit_sha, '-'))
+			FROM ai_plugin_packages`)
+	}
+	for _, broken := range []string{`{"skills": "all"}`, `{"mcp_servers": [{"type": "http"}]}`, `{"local_servers": {}}`, `{"hooks": null}`} {
+		a.sql(`UPDATE ai_plugin_packages SET review = review || $1::jsonb`, broken)
+		before := row()
+		expect(t, a.do("POST", base+"/plugin-packages/greeter/approve", object("commit_sha", c1, "content_hash", h1)).status, 500)
+		expect(t, row(), before)
+		expect(t, a.access(), "package:greeter skill:gone=off")
+		a.sql(`DELETE FROM ai_plugin_packages`)
+		a.do("POST", base+"/plugin-packages", install("greeter"))
+		a.seed("package:greeter", "skill:gone")
+	}
+	a.ok("POST", "/plugin-packages/greeter/approve", object("commit_sha", c1, "content_hash", h1))
+	a.ok("POST", "/plugin-packages/greeter/pending", pendingPin("greeter"))
+	a.seed("package:greeter", "skill:gone")
+	a.sql(`UPDATE ai_plugin_packages SET pending_review = pending_review || '{"agents": 5}'`)
+	before := row()
+	expect(t, a.do("POST", base+"/plugin-packages/greeter/approve", object("commit_sha", c2, "content_hash", h2)).status, 500)
+	expect(t, row(), before)
+	expect(t, a.access(), "package:greeter skill:gone=off")
+}
+
+// A pin that does not fit its source, names no ref, or names itself twice is refused before it is
+// stored, by an install and a re-pin alike.
+func TestAPinThatDoesNotFitItsSourceIsRefused(t *testing.T) {
+	a := newAPI(t, packageAreas)
+	edit := func(body string, set map[string]any) string {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range set {
+			if v == nil {
+				delete(m, k)
+				continue
+			}
+			m[k] = v
+		}
+		return js(m)
+	}
+	sum := strings.Repeat("c", 64)
+	bad := map[string]map[string]any{
+		"no pin":                {"commit_sha": nil},
+		"two pins":              {"bytes_sha256": sum},
+		"bytes of a git source": {"pin_kind": "bytes", "commit_sha": nil, "bytes_sha256": sum},
+		"no hash":               {"content_hash": nil},
+		"a short commit":        {"commit_sha": c1[:7]},
+	}
+	for name, set := range bad {
+		if got := a.do("POST", base+"/plugin-packages", edit(install("greeter"), set)); got.status != 422 {
+			t.Errorf("install, %s: %d %s", name, got.status, got.raw)
+		}
+	}
+	noRef := a.do("POST", base+"/plugin-packages", edit(install("greeter"), map[string]any{"source_ref": ""}))
+	expect(t, noRef.status, 422)
+	expect(t, a.count(`SELECT count(*) FROM ai_plugin_packages`), 0)
+
+	a.do("POST", base+"/plugin-packages", install("greeter"))
+	for name, set := range bad {
+		if got := a.do("POST", base+"/plugin-packages/greeter/pending", edit(pendingPin("greeter"), set)); got.status != 422 {
+			t.Errorf("re-pin, %s: %d %s", name, got.status, got.raw)
+		}
+	}
+	misfit := a.do("POST", base+"/plugin-packages/greeter/pending", edit(pendingPin("greeter"), bad["bytes of a git source"]))
+	expect(t, misfit.body["detail"], "a git source cannot have a bytes pin")
+	expect(t, a.do("POST", base+"/plugin-packages/greeter/pending", edit(pendingPin("greeter"), map[string]any{"ref": ""})).status, 422)
+	expect(t, a.count(`SELECT count(*) FROM ai_plugin_packages WHERE pending_pin_kind IS NULL`), 1)
+}

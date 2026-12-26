@@ -312,11 +312,13 @@ func conditionsLead(ctx context.Context, tx pgx.Tx) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	var v int64
-	if json.Unmarshal(raw, &v) != nil || v < 0 || time.Duration(v)*time.Second > maxConditionsLead {
+	// A pointer, so a JSON null, which leaves an int at 0 with no error, is no integer. The limit
+	// is compared in seconds: a large number of them overflows a Duration.
+	var v *int64
+	if json.Unmarshal(raw, &v) != nil || v == nil || *v < 0 || *v > int64(maxConditionsLead/time.Second) {
 		return defaultConditionsLead, nil
 	}
-	return time.Duration(v) * time.Second, nil
+	return time.Duration(*v) * time.Second, nil
 }
 
 // readAMS reads the printer's AMS sensors from start - lead to end, and the newest reading of

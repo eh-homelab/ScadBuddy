@@ -56,12 +56,13 @@ func secondsSetting(ctx context.Context, pool *pgxpool.Pool, name string, def in
 	if err != nil {
 		return 0, err
 	}
-	var v int
-	if json.Unmarshal(raw, &v) != nil || v < 0 || v > 3600 {
+	// A pointer, so a JSON null, which leaves an int at 0 with no error, is no integer.
+	var v *int
+	if json.Unmarshal(raw, &v) != nil || v == nil || *v < 0 || *v > 3600 {
 		slog.WarnContext(ctx, "ignoring a stored setting this version refuses", "setting", name)
-		v = def
+		return time.Duration(def) * time.Second, nil
 	}
-	return time.Duration(v) * time.Second, nil
+	return time.Duration(*v) * time.Second, nil
 }
 
 // window is a recording's playlist range and whether it may still grow.

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -317,5 +318,26 @@ func TestAUnitWhoseSensorsReadAtOneTimeIsNamedByItsLiveSensor(t *testing.T) {
 		}
 		exec(t, pool, `DELETE FROM filament_sensor_readings WHERE sensor_id = $1`, sensor)
 		exec(t, pool, `DELETE FROM filament_location_sensors WHERE id = $1`, sensor)
+	}
+}
+
+// A lead row that is no number of seconds up to 7 days is the default day, a JSON null and a
+// number too large for a Duration among them.
+func TestAConditionsLeadThisVersionRefusesIsTheDefault(t *testing.T) {
+	pool := seed(t)
+	for value, want := range map[string]time.Duration{
+		"3600": time.Hour, "0": 0, "604800": maxConditionsLead,
+		"null": defaultConditionsLead, `"3600"`: defaultConditionsLead, "1.5": defaultConditionsLead,
+		"-1": defaultConditionsLead, "604801": defaultConditionsLead, "18446744074": defaultConditionsLead,
+	} {
+		exec(t, pool, `INSERT INTO settings (name, value) VALUES ($1, $2::jsonb)
+			ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`, SettingConditionsLead, value)
+		var got time.Duration
+		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) (err error) {
+			got, err = conditionsLead(t.Context(), tx)
+			return err
+		}); err != nil || got != want {
+			t.Errorf("%s: %s %v, want %s", value, got, err, want)
+		}
 	}
 }

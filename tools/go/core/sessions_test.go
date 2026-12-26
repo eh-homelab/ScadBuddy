@@ -518,3 +518,82 @@ func TestTheFlowReadsLeaveOutMalformedEntries(t *testing.T) {
 	checks := a.ok("GET", "/flow-decisions?request_id=r&input_hash=h", "")
 	expect(t, checks.raw, `{"approved":false,"approved_unresolved":false,"by_person":false,"lapsed":false}`)
 }
+
+// An approval is of one call as it was asked: another input's hash is not approved by it, nor is a
+// denied call, and only a person's own answer counts as by a person.
+func TestAnApprovalCoversOnlyTheInputItWasGivenFor(t *testing.T) {
+	a := agentAPI(t)
+	run := uuid()
+	a.sql(`INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('def-1', 'reads', 1, '{}')`)
+	a.sql(`INSERT INTO workflow_runs (id, definition_id, version, name, status, waiting_on, steps,
+		workflow_id, workflow_run_id, started_by, superseded_run_ids)
+		VALUES ($1, 'def-1', 1, 'n', 'running', '[]', '[]', 'flow-' || $1, 'e2', '{}', '{e1}')`, run)
+	for _, d := range [][3]string{{"person", "approved", "browser"}, {"denied", "denied", "browser"}, {"agent", "approved", "session:s1"}} {
+		a.sql(`INSERT INTO workflow_run_decisions (request_id, run_id, workflow_run_id, call_id, kind, outcome, responder, input_hash)
+			VALUES ('flow:' || $1::text, $2, 'e2', $1, 'approval', $3, $4, 'h')`, d[0], run, d[1], d[2])
+	}
+	decision := func(request, hash string) string {
+		return a.ok("GET", "/flow-decisions?request_id=flow:"+request+"&input_hash="+hash, "").raw
+	}
+	none := `{"approved":false,"approved_unresolved":false,"by_person":false,"lapsed":false}`
+	expect(t, decision("person", "h"), `{"approved":true,"approved_unresolved":false,"by_person":true,"lapsed":false}`)
+	expect(t, decision("agent", "h"), `{"approved":true,"approved_unresolved":false,"by_person":false,"lapsed":false}`)
+	expect(t, decision("person", "other"), none)
+	expect(t, decision("denied", "h"), none)
+	expect(t, a.do("GET", base+"/flow-decisions?request_id=flow:person", "").status, 422)
+
+	// An execution a Reset replaced is not the run's open one, and one the row never saw is unrecorded.
+	starter := func(execution string) []any {
+		got := a.ok("GET", "/flow-runs/"+run+"/starter?execution="+execution, "").body["run"].(map[string]any)
+		return []any{got["open"], got["unrecorded"]}
+	}
+	expect(t, starter("e2"), []any{true, false})
+	expect(t, starter("e1"), []any{false, false})
+	expect(t, starter("e3"), []any{true, true})
+	a.sql(`UPDATE workflow_runs SET status = 'succeeded'`)
+	expect(t, starter("e2"), []any{false, false})
+	expect(t, a.ok("GET", "/flow-runs/nope/starter?execution=e1", "").raw, `{"run":null}`)
+}
+
+// The agent answers a parked approval only while its hop to the parent session lives: one whose
+// time passed, one with no readable time and one that waits for a person are left to people.
+func TestOnlyALiveParentHopIsOffered(t *testing.T) {
+	a := agentAPI(t)
+	run := uuid()
+	in := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339) }
+	call := func(id, hop string, until any, extra ...any) map[string]any {
+		m := map[string]any{"call_id": id, "kind": "approval", "fn": "f", "hop": hop, "hop_until": until}
+		for i := 0; i < len(extra); i += 2 {
+			m[extra[i].(string)] = extra[i+1]
+		}
+		return m
+	}
+	a.sql(`INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('def-1', 'reads', 1, '{}')`)
+	a.sql(`INSERT INTO workflow_runs (id, definition_id, version, name, status, waiting_on, steps,
+		workflow_id, workflow_run_id, started_by, superseded_run_ids)
+		VALUES ($1, 'def-1', 1, 'n', 'waiting', $2::jsonb,
+		'[{"seq":1,"fn":"f","call_id":"c1","status":"done"},{"seq":"2.0","fn":"g","call_id":"c2","status":"done","session_id":"s2"}]',
+		'flow-' || $1, 'e1', '{"session":"s"}', '{}')`, run, js([]any{
+		call("live", "parent", in(time.Hour), "people_only", false, "hops", []any{map[string]any{"hop": "parent", "action": "asked", "at": in(0)}}),
+		call("late", "parent", in(-time.Second)), call("never", "parent", "soon"), call("none", "parent", nil),
+		call("person", "person", in(time.Hour)),
+		call("answer", "parent", in(time.Hour), "kind", "answer"),
+	}))
+	runs := a.ok("GET", "/flow-runs/parent-hop-approvals", "").body["runs"].([]any)
+	expect(t, len(runs), 1)
+	calls := runs[0].(map[string]any)["calls"].([]any)
+	expect(t, len(calls), 1)
+	live := calls[0].(map[string]any)
+	expect(t, []any{live["call_id"], live["people_only"], len(live["hops"].([]any))}, []any{"live", false, 1})
+
+	// The run's grant that waits for a person, and its steps.
+	expect(t, a.ok("GET", "/flow-runs/"+run+"/queue", "").body["run"].(map[string]any)["requested_grant"], nil)
+	a.sql(`INSERT INTO flow_grants (id, run_id, status, spec, requested_by) VALUES ('g', $1, 'requested', '{}', '{}')`, run)
+	grant := a.ok("GET", "/flow-runs/"+run+"/queue", "").body["run"].(map[string]any)["requested_grant"].(map[string]any)
+	expect(t, grant["id"], "g")
+	expect(t, a.ok("GET", "/flow-runs/nope/queue", "").raw, `{"run":null}`)
+	steps := a.ok("GET", "/flow-runs/"+run+"/steps", "").body["steps"].([]any)
+	expect(t, len(steps), 2)
+	expect(t, steps[1].(map[string]any)["seq"], 2.0)
+	expect(t, a.ok("GET", "/flow-runs/nope/steps", "").raw, `{"steps":[]}`)
+}
