@@ -977,6 +977,53 @@ function shopView(row: ShopRow): S['InventoryShoppingItem'] {
   return { ...row, item_name: item?.name ?? null, kind_id: item?.kind_id ?? null, type_id: item?.tracking === 'filament' ? item.id : null }
 }
 
+/** `shopping.py` `_CAUSE_WORDS`. */
+const EMPTY_CAUSES = { ran_out: 'ran out', archived: 'was archived' } as const
+
+/** What an emptied spool puts on the list: its type, or its own names when it has none. */
+type EmptiedSpool = { id: string; number: number; type_id: string | null; material: string | null; subtype: string | null; brand: string | null; colour_name: string | null }
+
+/**
+ * `shopping.py` `add_for_empty_on` (#6868): a spool that moved into empty adds its type, once
+ * while an item of it is pending, and only with `filament_shopping_auto_add_empty` on.
+ */
+export function addShoppingForEmpty(spool: EmptiedSpool, cause: keyof typeof EMPTY_CAUSES, at: string): void {
+  if (mockSettings().filament_shopping_auto_add_empty === false) return
+  const names = spool.type_id ? typeInfo(spool.type_id) : spool
+  const material = names?.material
+  if (!names || !material) return
+  const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase()
+  const held = state.shopping.some(
+    (item) =>
+      item.status === 'pending' &&
+      (spool.type_id
+        ? item.item_id === spool.type_id
+        : item.item_id == null && same(item.text, material) && same(item.subtype, names.subtype) && same(item.brand, names.brand) && same(item.colour_name, names.colour_name)),
+  )
+  if (held) return
+  state.shopping.push({
+    id: newId(),
+    item_id: spool.type_id,
+    offer_id: null,
+    text: material,
+    subtype: names.subtype,
+    brand: names.brand,
+    colour_name: names.colour_name,
+    quantity_packs: 1,
+    note: `Spool #${spool.number} ${EMPTY_CAUSES[cause]} on ${at.slice(0, 16).replace('T', ' ')} UTC.`,
+    status: 'pending',
+    purchased_at: null,
+    empty_spool_id: spool.id,
+    created_at: now(),
+    updated_at: now(),
+  })
+}
+
+/** `shopping.py` `remove_for_undo_on` (#11547): the pending item that the spool's archive at `since` added goes. */
+export function removeShoppingForUndo(spoolId: string, since: string): void {
+  state.shopping = state.shopping.filter((item) => !(item.empty_spool_id === spoolId && item.status === 'pending' && item.created_at >= since))
+}
+
 const itemsOrdered = () => {
   const rows = state.shopping.map((item, at) => ({ item, at }))
   return rows.sort((a, b) => Number(a.item.status === 'purchased') - Number(b.item.status === 'purchased') || b.at - a.at).map(({ item }) => item)

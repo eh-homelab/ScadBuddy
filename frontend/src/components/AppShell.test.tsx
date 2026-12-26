@@ -201,6 +201,67 @@ describe('Needs you in the shell (#6399)', () => {
     await waitFor(() => expect(spools()).toContain('spool_offer'))
     expect(spools()).not.toContain('home_return')
   })
+
+  it('takes back the dry box notice of a spool whose offer comes after it (#11592)', async () => {
+    clearFlowGrantRequests()
+    /** The notifications the shell raised, with the page hidden and the permission given. */
+    const raised: { title: string; closed: boolean }[] = []
+    class FakeNotification {
+      static permission: NotificationPermission = 'granted'
+      onclick: (() => void) | null = null
+      private readonly one: { title: string; closed: boolean }
+      constructor(title: string) {
+        this.one = { title, closed: false }
+        raised.push(this.one)
+      }
+      close() {
+        this.one.closed = true
+      }
+    }
+    vi.stubGlobal('Notification', FakeNotification)
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+      hidden.mockRestore()
+    })
+    // Nothing waits at either list's first answer, which announces nothing.
+    let homeReads = 0
+    let offerReads = 0
+    server.use(
+      http.get('/api/v1/filament/spools', ({ request }) => {
+        if (new URL(request.url).searchParams.get('awaiting_home') !== 'true') return undefined
+        homeReads += 1
+        return homeReads === 1 ? HttpResponse.json([]) : undefined
+      }),
+      http.get('/api/v1/filament/spool-offers', () => {
+        offerReads += 1
+        return offerReads === 1 ? HttpResponse.json({ offers: [] }) : undefined
+      }),
+    )
+    renderPage(
+      <Routes>
+        <Route element={<AppShell embedded={false} tabLink={null} />}>
+          <Route path="*" element={<h1>Models</h1>} />
+        </Route>
+      </Routes>,
+    )
+    const home = 'A dry box waits for a spool'
+    const offer = 'A spool may go into a dry box'
+    const ofSpool = (titles: string[]) => titles.filter((title) => title === home || title === offer)
+    const toasts = () => ofSpool(getToasts().map((one) => one.title))
+    const standing = () => ofSpool(raised.filter((one) => !one.closed).map((one) => one.title))
+    await waitFor(() => {
+      expect(homeReads).toBeGreaterThan(0)
+      expect(offerReads).toBeGreaterThan(0)
+    })
+    // The swap's first write: S-11 came out of its tray. Core's match comes after it.
+    seedHomeReturn({ empty: true })
+    await waitFor(() => expect(toasts()).toEqual([home]))
+    await waitFor(() => expect(standing()).toEqual([home]))
+    seedBoxOffer(11, 7)
+    await waitFor(() => expect(toasts()).toEqual([offer]))
+    await waitFor(() => expect(standing()).toEqual([offer]))
+  })
 })
 
 describe('the shell’s orientation (#2454)', () => {
