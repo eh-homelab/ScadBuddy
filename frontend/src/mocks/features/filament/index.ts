@@ -1239,9 +1239,9 @@ function weighOn(at: number, body: { kind: 'weighed'; source?: S['SpoolEventAdd'
 
 /**
  * The shopping list gets the type of a spool that moved into empty (`addShoppingForEmpty`). The backend checks
- * each event it books (`ledger._check_empty`). The mocks play two that take a spool's grams, and both call this:
- * a weighing (`weighOn`) and an archive (`setArchived`). No mock route books a print's grams, an AMS reading or
- * an edit of the grams (`PATCH_FIELDS.spool` refuses `grams_left`), so a mock that starts to calls this too.
+ * each event it books (`ledger._check_empty`). Each mock write that takes a spool's grams calls this: a weighing
+ * (`weighOn`) and an archive (`setArchived`). A mock route that comes to book a print's grams, an AMS reading or
+ * an edit of the grams (`PATCH_FIELDS.spool` refuses `grams_left`) calls it too.
  */
 function shopForEmpty(row: SpoolRow, cause: 'ran_out' | 'archived', at: string) {
   const names = view(row).names

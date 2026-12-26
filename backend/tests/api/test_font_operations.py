@@ -14,7 +14,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.api.fonts import install_run
 from scadbuddy.bambuddy.errors import FONT_SOURCE_PROBLEM
+from scadbuddy.core.problems import ApiError
+from scadbuddy.library.font_operations import FONT_INSTALL_TIMEOUT, FONT_INSTALL_TOTAL
 from scadbuddy.library.googlefonts import FamilyFiles, GoogleFontsRequestError
 from tests.api.test_fonts import FakeBackedService, FakeClient
 from tests.api.test_model_operations import _workflow_ids
@@ -180,6 +183,32 @@ def test_an_install_that_the_source_keeps_refusing_says_what_it_answered(
     assert response.json()["type"] == FONT_SOURCE_PROBLEM
     assert "answered 429" in response.json()["detail"]
     assert fetches == ["Pacifico"] * 3
+
+
+@pytest.mark.parametrize(("asked", "header"), [({"Retry-After": "20"}, "20"), ({}, "60")])
+async def test_a_refused_install_hands_the_run_the_wait(
+    app: FastAPI,
+    fonts: FakeBackedService,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: dict[str, str],
+    header: str,
+) -> None:
+    """#11986: the run's next attempt waits as long as this header says."""
+
+    async def refused(family: str) -> FamilyFiles:
+        raise GoogleFontsRequestError("the source answered 429", status=429, headers=asked)
+
+    monkeypatch.setattr(fonts.client, "fetch_family_files", refused)
+    with pytest.raises(ApiError) as raised:
+        await install_run("Pacifico", False, getattr(app.state, STATE_ATTR))
+    assert (raised.value.type, raised.value.headers) == (
+        FONT_SOURCE_PROBLEM,
+        {"Retry-After": header},
+    )
+
+
+def test_an_attempt_ends_within_the_installs_whole_time() -> None:
+    assert FONT_INSTALL_TIMEOUT <= FONT_INSTALL_TOTAL
 
 
 def test_a_font_file_that_is_not_there_is_not_asked_for_again(

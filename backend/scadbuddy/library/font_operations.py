@@ -16,9 +16,9 @@ if TYPE_CHECKING:
 #: Every face's download, then `fc-cache`.
 FONT_INSTALL_TIMEOUT = timedelta(minutes=5)
 #: All of an install's attempts, with the waits between them (`googlefonts.py`
-#: ``RETRY_AFTER_MAX``). With the run's ``CANCEL_GRACE`` (30 s) and the reconciler's
-#: ``LOST_RUN_INTERVAL`` (300 s, ``main.py``) the install ends within 1230 s, under the
-#: browser's ``operationFollowMs`` (1260 s, frontend ``client.ts``).
+#: ``RETRY_AFTER_MAX``). With the run's ``CANCEL_GRACE`` (`workflows/operation_activities.py`)
+#: and the reconciler's ``LOST_RUN_INTERVAL`` (``main.py``) the install must end within the
+#: browser's ``operationFollowMs`` (frontend ``client.ts``): change them together.
 FONT_INSTALL_TOTAL = timedelta(minutes=15)
 
 

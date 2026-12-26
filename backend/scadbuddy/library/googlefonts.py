@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -50,6 +51,8 @@ RATE_LIMIT_WAIT = 60.0
 #: The longest ``Retry-After`` that is waited out, in seconds. An install waits between its
 #: attempts, which `library/font_operations.py` bounds together.
 RETRY_AFTER_MAX = 120.0
+#: The digits of an epoch second that is still a date.
+_EPOCH = re.compile(r"[0-9]{1,11}")
 
 CatalogueSource = Literal["developer-api", "google-fonts-metadata"]
 
@@ -91,8 +94,11 @@ class GoogleFontsRequestError(GoogleFontsError):
     a rate limit. GitHub answers a rate limit with 429, or with a 403 whose headers say so
     (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api); any
     other 403 is final, as a rejected key is. ``wait`` is how many seconds to leave before
-    the next request: the answer's ``Retry-After`` in seconds, up to `RETRY_AFTER_MAX`, or
-    `RATE_LIMIT_WAIT` for a rate limit that names none. None when nothing says so.
+    the next request: the answer's ``Retry-After`` in seconds, up to `RETRY_AFTER_MAX`, the
+    time until a spent limit's ``x-ratelimit-reset``, or `RATE_LIMIT_WAIT` for a rate limit
+    that names neither. None when nothing says so. A limit that lifts later than
+    `RETRY_AFTER_MAX` from now would refuse each attempt of a run, so it is not ``passing``,
+    and the message says when it lifts (#11986).
     """
 
     def __init__(
@@ -102,7 +108,6 @@ class GoogleFontsRequestError(GoogleFontsError):
         status: int | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> None:
-        super().__init__(message)
         self.status = status
         told = httpx.Headers(headers or {})
         limited = status == httpx.codes.TOO_MANY_REQUESTS or (
@@ -113,11 +118,22 @@ class GoogleFontsRequestError(GoogleFontsError):
             status is None or limited or status == httpx.codes.REQUEST_TIMEOUT or status >= 500
         )
         asked = told.get("retry-after", "").strip()
+        lifts = told.get("x-ratelimit-reset", "").strip()
         self.wait: float | None = None
         if self.passing and asked.isascii() and asked.isdigit():
             self.wait = min(float(asked), RETRY_AFTER_MAX)
         elif limited:
             self.wait = RATE_LIMIT_WAIT
+            if told.get("x-ratelimit-remaining") == "0" and _EPOCH.fullmatch(lifts):
+                left = int(lifts) - time.time()
+                if left > RETRY_AFTER_MAX:
+                    self.passing, self.wait = False, None
+                    at = datetime.fromtimestamp(int(lifts), UTC)
+                    message += f"; its rate limit lifts at {at:%Y-%m-%d %H:%M} UTC"
+                else:
+                    # A second more: the header names whole seconds.
+                    self.wait = max(left, 0.0) + 1
+        super().__init__(message)
 
     @property
     def missing(self) -> bool:
