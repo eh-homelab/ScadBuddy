@@ -453,7 +453,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   A run waits for the tail (`camera_print_tail_seconds`) plus 30 s for the last segments'
   index, then calls the agent tool `print_video_produce` (core's
   `POST …/{id}/video`), which freezes the video and publishes `print.video.produced`. A
-  call that fails with no refusal (an agent replica stops at each deploy) is asked again
+  call that fails with no refusal (`flows/builtin.py` `REFUSAL_SOURCE`, the order flow's
+  check too; an agent replica stops at each deploy) is asked again
   (`ASK_AGAIN_S`, #11657), here and in `print-timelapse`: every tool they call is safe to
   repeat. No
   step is outward, and a second produce changes nothing. A fire runs as the browser actor.

@@ -35,6 +35,7 @@ from scadbuddy.flow_triggers.store import TriggerStore
 from scadbuddy.flows.builtin import (
     DATA_SOURCE,
     NEWER_NOTICE,
+    REFUSAL_SOURCE,
     BuiltinFlow,
     ensure_builtin,
     move_keeping_grant,
@@ -53,16 +54,16 @@ TIMELAPSE_POLL_S = 60
 TIMELAPSE_POLLS = 6 * 60
 #: The waits, in seconds, before a camera flow asks again for a call that failed (#11657).
 ASK_AGAIN_S = (30, 120, 600)
-#: Put after `DATA_SOURCE` in both scripts: a call's data, asked for again when it failed with
-#: no refusal (an HTTP 4xx), such as an agent replica that stopped at a deploy. Every tool
-#: these flows call is safe to repeat.
+#: Put after `DATA_SOURCE` and `REFUSAL_SOURCE` in both scripts: a call's data, asked for again
+#: when it failed with no refusal (`send_refusal`), such as an agent replica that stopped at a
+#: deploy. The tools these flows call are safe to repeat.
 ASK_SOURCE = f"""\
 async def ask(name, args):
     for wait in {ASK_AGAIN_S}:
         try:
             return data(await tool(name, args))
         except Exception as err:
-            if "failed (HTTP 4" in str(err):
+            if send_refusal(err) is not None:
                 raise
         await sleep(wait)
     return data(await tool(name, args))
@@ -81,6 +82,8 @@ DEFAULT_TAIL_S = 60
 
 
 {DATA_SOURCE}
+
+{REFUSAL_SOURCE}
 
 {ASK_SOURCE}
 
@@ -129,6 +132,8 @@ POLLS = {TIMELAPSE_POLLS}
 
 
 {DATA_SOURCE}
+
+{REFUSAL_SOURCE}
 
 {ASK_SOURCE}
 
