@@ -33,7 +33,6 @@ type desktopPod struct {
 	*httptest.Server
 	mu     sync.Mutex
 	opens  []map[string]any
-	owners []string
 	open   map[string]string // the open desktops' owners, by id
 	refuse string            // the reason every open is refused with
 	status int
@@ -118,6 +117,9 @@ func newDesktopPod(t *testing.T) *desktopPod {
 				return
 			}
 			p.typed <- string(data)
+			if strings.Contains(string(data), "no such key") {
+				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"text-refused","missing":2}`))
+			}
 			if strings.Contains(string(data), "sign me off") {
 				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"state","state":"ended","reason":"signed-off"}`))
 				_ = conn.Close(websocket.StatusNormalClosure, "signed-off")

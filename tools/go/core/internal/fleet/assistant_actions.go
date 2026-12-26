@@ -72,6 +72,8 @@ type AssistantActions struct {
 	Pool      *pgxpool.Pool
 	Keys      *seal.Keys
 	Continues ContinueStarter
+	// Desktops are the remote desktops its person has open (desktop_actions.go).
+	Desktops *Desktops
 }
 
 // Routes are the assistant's routes, under /api/v1/internal/crud/agent:
@@ -81,6 +83,7 @@ type AssistantActions struct {
 //	POST /fleet/actions               {tool, asked_by: {kind, id, label}, …the tool's fields}
 //	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=
 //	POST /fleet/actions/{id}/confirm  the ask's body again
+//	GET  /fleet/actions/{id}/picture?desktop_id=&asked_by_kind=&asked_by_id=
 func (s *AssistantActions) Routes() []crud.Route {
 	return []crud.Route{
 		{Method: "GET", Path: "/fleet/machines", Handle: s.machines},
@@ -88,6 +91,7 @@ func (s *AssistantActions) Routes() []crud.Route {
 		{Method: "POST", Path: "/fleet/actions", Handle: s.ask, MaxBody: sendBodyMax + pathMax},
 		{Method: "GET", Path: "/fleet/actions/{id}", Handle: s.get},
 		{Method: "POST", Path: "/fleet/actions/{id}/confirm", Handle: s.confirm, MaxBody: sendBodyMax + pathMax},
+		{Method: "GET", Path: "/fleet/actions/{id}/picture", Handle: s.desktopPicture},
 	}
 }
 
@@ -196,7 +200,7 @@ func online(ctx context.Context, q rowQuerier, machine string) (string, error) {
 }
 
 // actionInput is every field an action may take, as the ask gives it and as the approval's hash
-// holds it.
+// holds it. A field added later is left out while it is absent, so that it changes no waiting action's hash.
 type actionInput struct {
 	Machine  *string `json:"machine_id"`
 	Session  *string `json:"session_id"`
@@ -205,6 +209,12 @@ type actionInput struct {
 	StopWork *bool   `json:"stop_work"`
 	Archived *bool   `json:"archived"`
 	All      *bool   `json:"all"`
+	Desktop  *string `json:"desktop_id,omitempty"`
+	Keys     *string `json:"keys,omitempty"`
+	X        *int64  `json:"x,omitempty"`
+	Y        *int64  `json:"y,omitempty"`
+	Button   *string `json:"button,omitempty"`
+	Clicks   *int64  `json:"clicks,omitempty"`
 }
 
 // asked is an action and who asked for it (the agent's principal).
@@ -294,7 +304,7 @@ func reopenBody(a actionInput) map[string]any {
 func says(line string) func(actionInput) string { return func(actionInput) string { return line } }
 
 // assistantTable are the actions, by their tool's name.
-var assistantTable = byTool([]assistantAction{
+var assistantTable = byTool(slices.Concat(desktopActions, []assistantAction{
 	{
 		tool: "fleet_session_start", needs: []string{"machine_id", "dir"}, takes: []string{"text"}, textMax: sendTextMax,
 		settings: []string{TmuxSpawnSetting}, may: inKnownDir, line: says("Start Claude Code"),
@@ -418,7 +428,7 @@ var assistantTable = byTool([]assistantAction{
 		},
 		run: func(s *AssistantActions) func(*http.Request) (any, error) { return summaryHandler(s.Pool) },
 	},
-})
+}))
 
 func byTool(list []assistantAction) map[string]*assistantAction {
 	out := map[string]*assistantAction{}
@@ -428,7 +438,8 @@ func byTool(list []assistantAction) map[string]*assistantAction {
 	return out
 }
 
-var actionFields = []string{"machine_id", "session_id", "dir", "text", "stop_work", "archived", "all"}
+var actionFields = []string{"machine_id", "session_id", "dir", "text", "stop_work", "archived", "all",
+	"desktop_id", "keys", "x", "y", "button", "clicks"}
 
 func readAsk(r *http.Request) (asked, error) {
 	var a asked
@@ -461,6 +472,9 @@ func readAsk(r *http.Request) (asked, error) {
 	a.Dir = b.OptText("dir", 1, pathMax, absolutePattern)
 	a.Text = b.OptText("text", 1, max(1, a.action.textMax), nil)
 	a.StopWork, a.Archived, a.All = b.OptBool("stop_work"), b.OptBool("archived"), b.OptBool("all")
+	a.Desktop, a.Keys = b.OptText("desktop_id", 1, 80, desktopID), b.OptText("keys", 1, 40, desktopKeys)
+	a.X, a.Y = b.OptIntRange("x", 0, desktopSideMax), b.OptIntRange("y", 0, desktopSideMax)
+	a.Button, a.Clicks = b.OptChoice("button", "left", "middle", "right"), b.OptIntRange("clicks", 1, 2)
 	if a.Text != nil {
 		if problem := SendTextProblem(*a.Text); problem != "" {
 			b.Fail([]string{"text"}, problem)
@@ -524,13 +538,16 @@ func (a asked) shown(w where) string {
 	if len(w.hosts) > 0 {
 		parts = append(parts, "Machine: "+strings.Join(w.hosts, ", "))
 	}
+	if w.desktop != "" {
+		parts = append(parts, "Desktop: "+w.desktop)
+	}
 	if w.name != "" {
 		parts = append(parts, "Session name: "+w.name)
 	}
 	for _, f := range []struct {
 		name  string
 		value *string
-	}{{"Machine id", a.Machine}, {"Directory", a.Dir}, {"Session", a.Session}} {
+	}{{"Machine id", a.Machine}, {"Directory", a.Dir}, {"Session", a.Session}, {"Desktop id", a.Desktop}} {
 		if f.value != nil {
 			parts = append(parts, f.name+": "+*f.value)
 		}
@@ -554,6 +571,8 @@ func (a asked) shown(w where) string {
 type where struct {
 	hosts []string
 	name  string
+	// desktop is the address of the input's desktop.
+	desktop string
 }
 
 func (a asked) where(ctx context.Context, tx pgx.Tx) (w where, err error) {
@@ -577,6 +596,14 @@ func (a asked) where(ctx context.Context, tx pgx.Tx) (w where, err error) {
 		}
 	}
 	w.hosts = names
+	if a.Desktop != nil {
+		if w.desktop, err = a.lookedAt(ctx, tx); err != nil {
+			return w, err
+		}
+		if w.desktop == "" && a.action.tool != desktopLook {
+			return w, httpx.WithReason(http.StatusNotFound, "no look of yours showed that desktop", "unknown-desktop")
+		}
+	}
 	if a.Session != nil {
 		err := tx.QueryRow(ctx, `SELECT coalesce((SELECT name FROM fleet_session_hosts WHERE session_id = $1::uuid
 			AND name IS NOT NULL AND ($2::text IS NULL OR machine_id = $2) ORDER BY last_seen DESC LIMIT 1), '')`,

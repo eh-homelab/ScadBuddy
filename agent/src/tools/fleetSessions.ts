@@ -18,7 +18,7 @@ const SUMMARY_MAX = 500
 const MACHINE_ID = /^[0-9a-f]{64}$/
 
 const SETTINGS = 'Settings › System › Administration'
-const NEEDS = `Needs the setting person_routes_also_allow to name \`delegated\` (${SETTINGS}).`
+export const NEEDS = `Needs the setting person_routes_also_allow to name \`delegated\` (${SETTINGS}).`
 
 /** core's reasons, each with what the user can do. A reason not here is not named. */
 const HINTS: Record<string, string> = {
@@ -43,6 +43,16 @@ const HINTS: Record<string, string> = {
   'approval-cancelled': '',
   'approval-revoked': '',
   'unknown-action': '',
+  'desktops-off': ` Remote desktops are off (the setting fleet_desktops, ${SETTINGS}); only a person changes it.`,
+  'desktops-unset': ' ScadBuddy runs no desktop service.',
+  'desktops-unreachable': ' The desktop service did not answer: try again in a minute.',
+  'no-desktop-open': ' The person who approved it has none open: ask the user to open one at /fleet/desktops on ScadBuddy, then ask again.',
+  'unknown-desktop':
+    ' It is closed, it is not one of the person who approved, or no fleet_desktop_look of yours showed it: ask for a new look.',
+  'look-over': ' A look is approved for 10 minutes: ask for a new fleet_desktop_look.',
+  'outside-desktop': ' Click inside the `width` and `height` that fleet_desktop_picture answers.',
+  'text-refused': " That machine's keyboard has no key for some of the characters: leave them out.",
+  'picture-too-large': " The user can choose the picture quality Light on the desktop's page.",
 }
 
 /** Why fleetd did not run a tmux command (fleetd `internal/tmuxcmd`), and core's own ends of one. */
@@ -80,7 +90,7 @@ const COMMAND_NEXT: Record<string, string> = {
 type Answer<T> = { data?: T; error?: unknown; response: Response }
 
 /** The route's answer, or a ToolError that names core's reason; core's own detail stays untrusted. */
-async function fleetOk<T>(pending: Promise<Answer<T>>, what: string): Promise<T> {
+export async function fleetOk<T>(pending: Promise<Answer<T>>, what: string): Promise<T> {
   const { data, error, response } = await pending
   if (response.ok) return data as T
   const problem = (typeof error === 'object' && error !== null ? error : {}) as { reason?: unknown; detail?: unknown }
@@ -116,6 +126,8 @@ function nextOf(action: FleetAction): string | undefined {
   const { state, result } = action
   if (state !== 'done') return NEXT[state]
   if (result === null) return undefined
+  if (action.tool === 'fleet_desktop_look') return 'Read each picture with fleet_desktop_picture and this action_id until `until`.'
+  if (action.tool.startsWith('fleet_desktop_')) return 'Sent. fleet_desktop_picture shows what came of it, while your look holds.'
   const its = typeof result.state === 'string' ? result.state : ''
   if ('command_id' in result) {
     if (its === 'failed') {
@@ -168,9 +180,9 @@ const MACHINE = z.string().min(1).max(255).describe("The machine's `machine_id` 
 const DIR = z.string().min(1).max(4096).describe("One of the machine's `dirs` (fleet_machines), exactly")
 const SESSION = z.string().uuid().describe('The `session_id` (fleet_sessions_list)')
 const STOP_WORK = z.boolean().optional().describe('True also stops the work that runs in it; else a session that works is left alone')
-const text = (max: number, what: string) =>
+export const text = (max: number, what: string) =>
   z.string().min(1).max(max).describe(`${what} No control character but a new line and a tab, and no invisible one. The approver reads all of it`)
-const chars = (value: string) => `${[...value].length} characters`
+export const chars = (value: string) => `${[...value].length} characters`
 
 const ACTION_ID = z.string().uuid().optional().describe('The `action_id` of the call that asked, once the user approved it')
 
@@ -187,7 +199,7 @@ type ActionSpec<S extends z.ZodRawShape> = {
 }
 
 /** An action core holds until a person approved it: called to ask, then again with `action_id`. */
-function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
+export function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
   type Args = z.infer<z.ZodObject<S>>
   return defineTool({
     name: spec.name,

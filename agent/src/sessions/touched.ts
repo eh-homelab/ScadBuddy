@@ -886,6 +886,11 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'fleet_session_refresh',
   'fleet_session_archive',
   'fleet_session_summary',
+  // #11901: nor is a person's remote desktop.
+  'fleet_desktop_look',
+  'fleet_desktop_type',
+  'fleet_desktop_press',
+  'fleet_desktop_click',
   // #9006 K3: the purchasing tools for every item (suppliers, offers, price points, invoices,
   // the shopping list) are no recorded resource kind either; what a confirm or an amend makes
   // is in each lot's, unit's and spool's own record, and a line link's consumer rows in the

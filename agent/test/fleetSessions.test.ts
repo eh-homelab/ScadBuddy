@@ -76,6 +76,7 @@ const text = (result: { content: unknown }) => JSON.stringify(result.content)
 /** Each action, its input, and what core gets beside the tool and the asker. */
 const ID = { machine: MACHINE, session_id: SESSION }
 const ON = { machine_id: MACHINE, session_id: SESSION }
+const DESKTOP = '0-desktop1'
 const ACTIONS: [string, Record<string, unknown>, Record<string, unknown>][] = [
   ['fleet_session_start', { machine: MACHINE, dir: DIR }, { machine_id: MACHINE, dir: DIR }],
   ['fleet_session_send', { ...ID, text: PROMPT }, { ...ON, text: PROMPT }],
@@ -87,6 +88,10 @@ const ACTIONS: [string, Record<string, unknown>, Record<string, unknown>][] = [
   ['fleet_session_refresh', ID, ON],
   ['fleet_session_archive', { ...ID, archived: false }, { ...ON, archived: false }],
   ['fleet_session_summary', { session_id: SESSION, text: PROMPT }, { session_id: SESSION, text: PROMPT }],
+  ['fleet_desktop_look', {}, {}],
+  ['fleet_desktop_type', { desktop_id: DESKTOP, text: PROMPT }, { desktop_id: DESKTOP, text: PROMPT }],
+  ['fleet_desktop_press', { desktop_id: DESKTOP, keys: 'Control+l' }, { desktop_id: DESKTOP, keys: 'Control+l' }],
+  ['fleet_desktop_click', { desktop_id: DESKTOP, x: 0, y: 40, clicks: 2 }, { desktop_id: DESKTOP, x: 0, y: 40, clicks: 2 }],
 ]
 
 describe('fleet session tools', () => {
@@ -200,6 +205,28 @@ describe('fleet session tools', () => {
     expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME })
     answer = start({ state: 'done', result: command({ state: 'failed', reason: 'no-claude' }) })
     expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining('Claude Code was not found') })
+  })
+
+  it('shows a remote desktop while a look of the caller holds (#11901)', async () => {
+    const desktop = { id: DESKTOP, protocol: 'rdp', at: 'devbox:3389', width: 1280, height: 800 }
+    let query: Record<string, string> = {}
+    server.use(
+      http.get(`${FLEET}/actions/${START}/picture`, ({ request }) => {
+        query = Object.fromEntries(new URL(request.url).searchParams)
+        return query.desktop_id ? HttpResponse.json({ desktop, until: '2026-12-26T12:10:00Z', jpeg: 'SlBFRw==' }) : refuse(409, 'look-over')
+      }),
+    )
+    const got = await runTool(tool('fleet_desktop_picture'), { action_id: START, desktop_id: DESKTOP }, ctx())
+    expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME, desktop_id: DESKTOP })
+    expect(got.content).toContainEqual({ type: 'image', data: 'SlBFRw==', mimeType: 'image/jpeg' })
+    expect(text(got)).toContain('1280')
+    const over = await runTool(tool('fleet_desktop_picture'), { action_id: START }, ctx())
+    expect(over.isError).toBe(true)
+    expect(text(over)).toContain('fleet_desktop_look')
+  })
+
+  it.each(['Hyper+x', 'ls', 'Control+', ''])('presses no keys called %j', async (keys) => {
+    expect((await runTool(tool('fleet_desktop_press'), { desktop_id: DESKTOP, keys }, ctx())).isError).toBe(true)
   })
 
   it('keeps the prompt out of the audit log, by its length and hash only', () => {

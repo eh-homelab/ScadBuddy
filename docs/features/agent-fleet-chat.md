@@ -91,7 +91,7 @@ and `fleet_session_summary` act, and `fleet_action_get` reads
 how one ended. A person approves each action in the UI, where the pending action shows the machine and the whole
 input. The setting `person_routes_also_allow` must name `delegated`, the action's own setting must be on, and the person
 who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). No tool
-reads or changes a login, a grant or a setting.
+reads or changes a login, a grant or a setting. The tools for a remote desktop are in [`fleet-desktops.md`](fleet-desktops.md).
 
 ### The Fleet page's session list
 

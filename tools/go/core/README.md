@@ -1042,6 +1042,17 @@ setting); a read of an action already asked for needs no setting.
 - `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
   `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
 
+- `GET /fleet/actions/{id}/picture?desktop_id=&asked_by_kind=&asked_by_id=`: `{desktop, until, jpeg}`, a remote
+  desktop as it is now, base64, for the asker of an approved `fleet_desktop_look` until its `until`
+  (`desktopLookFor`), else 409 `look-over`.
+
+The actions on a remote desktop (#11901, `internal/fleet/desktop_actions.go`) are the desktop service's own input, not
+a page's handler. `fleet_desktop_look` answers the approver's open desktops. `fleet_desktop_type`,
+`fleet_desktop_press` and `fleet_desktop_click` take a `desktop_id` that a look of the same asker showed (404
+`unknown-desktop`), so that the approver reads the machine's address and not only an id. They audit
+`fleet.desktop-look` and `fleet.desktop-input`, with a text's length and SHA-256 only. None opens a desktop or
+takes a password.
+
 An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
 handler runs. A refusal by the handler changed nothing, so it gives the approval back. Any other failure, or a
 core that stopped, leaves it used and the action reads `unknown`. The rows go after `actionsKept`.

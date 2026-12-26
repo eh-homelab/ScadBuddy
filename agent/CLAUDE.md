@@ -474,8 +474,9 @@ opens every one and seals it again byte for byte).
     `fleet_machines`, `fleet_sessions_list` and `fleet_action_get`. Each action is a call of the
     file's `action` (`outward`, `approval: 'none'`): core holds it as a pending action that shows the whole input, so
     the agent's gate asks for no second approval; the same call with `action_id` then runs it, for the person who
-    approved. `AuditLog.summarise` keeps a text's length and SHA-256 only (`withoutFleetText`). Tests:
-    `test/fleetSessions.test.ts`.
+    approved. `AuditLog.summarise` keeps a text's length and SHA-256 only (`withoutFleetText`). `src/tools/fleetDesktops.ts` (#11901) has the same for a remote desktop that a person has
+    open, and `fleet_desktop_picture`, which reads its picture while an approved `fleet_desktop_look` holds; no tool
+    opens a desktop or takes a password. Tests: `test/fleetSessions.test.ts`.
   - Devices (#8244): `device_list` (read), `device_call` (read for `nfc.read`, `code.scan` and
     `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
     (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes

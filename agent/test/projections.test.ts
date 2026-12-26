@@ -147,6 +147,7 @@ describe('registry projections', () => {
         'fleet_session_start', 'fleet_session_send', 'fleet_session_adopt', 'fleet_session_restart',
         'fleet_session_copy', 'fleet_continue', 'fleet_machine_rescan', 'fleet_session_refresh',
         'fleet_session_archive', 'fleet_session_summary',
+        'fleet_desktop_look', 'fleet_desktop_type', 'fleet_desktop_press', 'fleet_desktop_click',
       ]
       const approved = ['confirm_action', 'sessions_approve', 'sessions_deny', 'nfc_write', 'device_call_confirm', ...fleetActions].includes(tool.name)
       expect(tool.gated, tool.name).toBe(tool.risk === 'outward' && !approved)

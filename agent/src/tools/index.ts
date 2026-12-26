@@ -26,6 +26,7 @@ import { meshModelTools } from './meshModels.js'
 import { deviceTools } from './devices.js'
 import { fleetReadTools } from './fleetReads.js'
 import { fleetSearchTools } from './fleetSearch.js'
+import { fleetDesktopTools } from './fleetDesktops.js'
 import { fleetSessionTools } from './fleetSessions.js'
 import { nfcTools } from './nfc.js'
 import { orderTools } from './orders.js'
@@ -102,6 +103,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...fleetSearchTools,
   ...fleetReadTools,
   ...fleetSessionTools,
+  ...fleetDesktopTools,
   ...receivingTools,
   ...printerTools,
   ...browserTools,
