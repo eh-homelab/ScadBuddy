@@ -294,7 +294,7 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
 - Go (#2686): `ci.yml`'s `go-select` (`.github/scripts/select-go.sh`, tested by
   `select-go.test.sh`) decides whether a change touched Go, and the `go` job
   runs `go-module-ci.yml` with that answer (gofmt over the tree, then vet, build and
-  `test -race` per module, the client's module-mode vendor build, the `go work vendor`
+  `test -race` per module, core's on a runner of its own, the client's module-mode vendor build, the `go work vendor`
   drift check, and each CLI image built and run once). Both are in `CI Summary`'s
   `needs`, so `go` is required on every change but a docs-only one: a skip is a
   failure there, a "no Go changes" run a pass. The
