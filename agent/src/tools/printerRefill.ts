@@ -54,8 +54,8 @@ export const printerRefillTools = [
     label: "Switch a printer's auto-refill on or off",
     description:
       "Turns a LAN-linked printer's AMS auto-refill on (`enabled: true`) or off over ScadBuddy's LAN link: " +
-      "Bambu Studio's `print_option` command with `auto_switch_filament`. The printer does the switching; it " +
-      'sends no reply to this command, so the answer is `replies` with one entry whose `confirmed` is false: ' +
+      "Bambu Studio's `print_option` command with `auto_switch_filament`. The printer does the switching. Bambu " +
+      "Studio waits for no reply to this command, so the answer's one `replies` entry may have `confirmed` false: " +
       'read printer_refill_get after a few seconds for `enabled`. Sent once under this call\'s key: a lost answer ' +
       'is sent again under the same key and reaches the printer once. A slow printer answers `status: "running"` ' +
       'with a `command_id`: read it with printer_command_get, never send it again. Only what the user asks. ' +
