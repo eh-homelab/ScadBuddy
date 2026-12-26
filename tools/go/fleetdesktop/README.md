@@ -29,9 +29,9 @@ them. They run in a pod of their own, never beside the chat server.
 
 ## Who may use it, and what it reaches
 
-- It has no login. Core is its one caller: core checks the person and names them in
-  `X-ScadBuddy-Principal`, and another person's desktop is a 404. **Its network policy must admit
-  core's pods only.**
+- It has no login and checks no credential. It is built for core as its caller: core checks the
+  person and names them in `X-ScadBuddy-Principal`, and another person's desktop is a 404. **Its
+  network policy must admit core's pods only.**
 - A desktop may be at any unicast address but this machine, a link-local one (a cloud's metadata
   service) and the networks in `FLEETDESKTOP_DENY_NETWORKS` (`target.go` `Policy`). It dials the
   addresses it checked, so a name that changes its answer reaches nothing else, and `deskview` can

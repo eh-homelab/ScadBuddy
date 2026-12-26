@@ -6,8 +6,9 @@
 // Each desktop is a process of its own, helper/deskview.c, which parses what the remote machine
 // sends. This server only holds desktops together: it decides which addresses it dials (Policy),
 // hands the helper the connected socket and the login, passes the newest frame to who watches, and
-// ends a desktop nobody uses. It has no login of its own: scadbuddy-core is its one caller, which
-// checks the person and names them in PrincipalHeader, and the network policy lets nothing else in.
+// ends a desktop nobody uses. scadbuddy-core is the caller it is built for: core checks the person
+// and names them in PrincipalHeader. This server checks no credential, so its network policy must
+// admit core's pods only.
 //
 // A desktop's password is in this process's memory until the helper has it. It is in no log, no
 // answer, no argument and no environment variable.
@@ -138,8 +139,10 @@ type Desktop struct {
 	used          time.Time
 	ended         Reason
 
-	keys    *keyboard // the input goroutine's alone
-	buttons byte      // too
+	// The input goroutine's alone: the keys, and where the pointer was last and what it held.
+	keys    *keyboard
+	x, y    int
+	buttons byte
 }
 
 // ended is the cause a desktop's context is cancelled with.
@@ -173,13 +176,14 @@ func (h *Hub) Open(ctx context.Context, o Open) (*Desktop, error) {
 	closing := h.closed
 	if !closing {
 		h.desktops[d.ID] = d
+		// Under the lock: Close waits for all once it has set closed.
+		h.all.Go(d.serve)
 	}
 	h.mu.Unlock()
 	if closing {
 		d.end(ReasonRestarting)
 		return nil, refuse(ReasonRestarting)
 	}
-	h.all.Go(d.serve)
 	h.Log.Info("desktop: opened", "desktop", d.short(), "protocol", string(d.Protocol))
 	return d, nil
 }
