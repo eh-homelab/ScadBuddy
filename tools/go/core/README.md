@@ -1379,6 +1379,14 @@ archive's and the refresh's answer, in `GET …/fleet-rotator/machines/{machine_
 touches read; the last three are null until fleetd answers. A machine that is off never answers, and
 its sessions can be archived all the same.
 
+Core archives a session itself once it has been over for a day (#11820, `internal/fleet/auto_archive.go`):
+each retention sweep takes the ended, unarchived rows whose `last_seen` is older than `ArchiveAfter`, the
+oldest first and at most 500 (`autoArchiveBatch`), with `archived_by` `fleet`. It goes by the end because an
+archive in Claude leaves nothing on the machine that says so. It asks the machine for the session's files as above,
+unless the machine's count of unsent files (`internal/fleet/unsent.go`) is newer than the row and names none that fleetd can
+send, or the retention deleted the session's uploads. A session that a person unarchived (`unarchived_at`) is left out
+until it runs again. Before that column's migration it archives nothing. The sweep's result counts them (`archived`).
+
 Core also keeps, for every session, how many of its files are only on its machine (#11588,
 `internal/fleet/unsent.go`), because it never sees a file that was not sent. fleetd counts after an
 upload pass and tells the sessions whose count changed:

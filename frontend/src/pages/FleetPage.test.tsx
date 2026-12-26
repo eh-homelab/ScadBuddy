@@ -1456,6 +1456,8 @@ it('archives an ended session and unarchives it from the archived list (#11414)'
   const region = await endedRegion(user)
   const open = await sessionList()
   expect(endedRows(open).map(heading)).toEqual(['label-print', 'b0b5ca1e'])
+  // Core archives a session itself a day after it ended (#11820).
+  expect(within(region).getByText(/^A session is archived by itself a day after it ends/)).toBeInTheDocument()
   const first = endedRows(open)[0]!
   expect(within(first).getByText('Printed the large labels; the last plate still waits.')).toBeInTheDocument()
   expect(within(first).getByRole('link', { name: 'label-print' })).toHaveAttribute('href', '/fleet/sessions/e1a7c0de-1111-4000-8000-000000000001')

@@ -114,7 +114,8 @@ failed. Core refuses to archive a session that still runs (409 `session-live`), 
 and a session it has no row of on this machine (404 `unknown-session`). Archiving stops nothing
 and deletes nothing: the session leaves the Fleet page's list of ended sessions for the archived
 one, stays readable, and comes back with `unarchive` or by running again. The commands use the
-same token file as `run`, and set the mark with no running service.
+same token file as `run`, and set the mark with no running service. ScadBuddy also archives a
+session by itself a day after it ends (#11820); one you `unarchive` stays out until it runs again.
 
 **Archiving sends the session's unsent files first.** Archived here or on the Fleet page, core asks
 `run` for the session's files, and `run` sends them with none of the backfill's limits

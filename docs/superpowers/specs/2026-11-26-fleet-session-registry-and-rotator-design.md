@@ -401,6 +401,10 @@ to a working one. a lease should be optional"):
   (`fleetd archive` and `fleetd unarchive`), and a session that still runs is not archived. The
   service's scans neither send nor read it, and it does not archive the session on claude.ai:
   Claude Code 2.1.356 has no supported way for a machine to do that (#11410 lists what was checked).
+- Since #11820 core archives every session a day after it ended, by itself, and asks its machine for
+  the files that core lacks. An archive in Claude shows nowhere on the machine, and Claude archives a
+  session itself when its process exits (measured 2026-12-25, #11820), so the end is the signal. A session
+  a person unarchived stays out until it runs again.
 
 ### 6.5 The reset parser
 
