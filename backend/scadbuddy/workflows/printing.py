@@ -2247,8 +2247,8 @@ class LanSequenceWorkflow(_PlateStarts):
                     )
                     ended = LanStarted.model_validate(waited.model_dump(exclude={"gave_way"}))
                     result = result.model_copy(update={"lan": [*result.lan[:-1], ended]})
-                    # After another run's print (#11779) the plate is asked for whatever the
-                    # setting says, as before a queued run's first start.
+                    # After it gave way to a run put before it (#11779) the plate is asked for whatever
+                    # the setting says, as before a queued run's first start.
                     gate = (planned.plate_clear or waited.gave_way) and workflow.patched(
                         PLATE_CLEAR_PATCH
                     )

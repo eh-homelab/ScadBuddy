@@ -486,7 +486,7 @@ class LanWaitInput(BaseModel):
 class LanWaited(LanStarted):
     """What ``lan_wait`` answers when the run gave way (#11779): its own start, ended."""
 
-    #: Another run printed since this one's print ended, so the plate holds that print.
+    #: The run waited for a run put before it after its own print ended (_give_way), so a clear plate is asked for before its next print.
     gave_way: bool = False
 
 
