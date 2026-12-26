@@ -45,6 +45,16 @@ func TestCheckReceivedTakesZeroOnlyWithOwedUnits(t *testing.T) {
 	}
 }
 
+func TestALineThatOwesNoUnitsNamesItsKind(t *testing.T) {
+	for kind, want := range map[string]string{"expense": "an expense line owes no units", personalKind: "a personal line owes no units"} {
+		r := lineRow{kind: kind, quantity: 3, pack: big.NewRat(1, 1)}
+		err := checkReceived(&r, wire.InvoiceLineInput{ReceivedUnits: dec("1"), OwedUnits: dec("1")})
+		if got := refusal(t, err, 422, "bad_input"); got.Detail != want {
+			t.Errorf("%s: %q, want %q", kind, got.Detail, want)
+		}
+	}
+}
+
 func TestShortUnitsIsBilledLessReceivedAndOwedUnits(t *testing.T) {
 	for _, tc := range []struct{ billed, received, owed, free, short string }{
 		{"5", "2", "1", "0", "2"},
