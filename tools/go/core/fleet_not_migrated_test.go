@@ -58,3 +58,18 @@ func TestAnAskToArchiveAndAShellsArchiveWaitForTheirMigration(t *testing.T) {
 	got := s.do("PUT", session, `{"archived": true, "when_ended": true}`, cookie(s.files.cookie))
 	expect(t, []any{got.status, got.body["archived"]}, []any{200, true})
 }
+
+// fleetd changes nothing without the key, where an empty list has it stop its servers.
+func TestTheRescanReadLeavesOutTheFoldersBeforeTheirMigration(t *testing.T) {
+	l := folderLogins(t)
+	read := func() (any, bool) {
+		t.Helper()
+		folders, listed := l.rotator("GET", "/machines/"+machineID+"/rescan", "", 200).body["remote_folders"]
+		return folders, listed
+	}
+	folders, listed := read()
+	expect(t, []any{folders, listed}, []any{[]any{}, true})
+	l.unmigrated("20261225T2037Z_fleet_remote_control_folders")
+	folders, listed = read()
+	expect(t, []any{folders, listed}, []any{nil, false})
+}

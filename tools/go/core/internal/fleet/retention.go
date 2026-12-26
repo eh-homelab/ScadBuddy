@@ -616,7 +616,7 @@ func SweptTableReady(ctx context.Context, q interface {
 // their migrations out of it. A yes is kept for the whole process, so such a test runs beside no
 // other of its package.
 func ForgetMigrations() {
-	for _, ready := range []*atomic.Bool{&archiveAskReady, &unsentReady} {
+	for _, ready := range []*atomic.Bool{&archiveAskReady, &remoteFoldersReady, &unsentReady} {
 		ready.Store(false)
 	}
 }
