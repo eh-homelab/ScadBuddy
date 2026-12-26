@@ -5,6 +5,7 @@ import { tiersUpTo, type Tier } from '../src/auth/principal.js'
 import { needsPersonsApproval, pinnedOutward, UNREDACTABLE } from '../src/tools/pinnedOutward.js'
 import { fleetReadTools } from '../src/tools/fleetReads.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
+import type { OutwardActions } from '../src/tools/pending.js'
 import type { ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 
@@ -92,12 +93,36 @@ describe('the reads of a fleet session', () => {
     expect(pinnedOutward(name, { ...input, unredacted: 'yes' })).toBe(true)
     expect(pinnedOutward(name, input) || pinnedOutward(name, { ...input, unredacted: false })).toBe(false)
     expect(UNREDACTABLE.has(name)).toBe(true)
-    for (const approvedByPerson of [undefined, false]) {
-      await expect(async () => tool(name).execute(shown, { ...ctx(), approvedByPerson })).rejects.toThrow(/person's own approval/)
+    const approvalId = '1c6f3c1e-0000-4000-8000-000000011837'
+    for (const not of [{ approvalId }, { approvalId, approvedByPerson: false }, { approvedByPerson: true }]) {
+      await expect(async () => tool(name).execute(shown, { ...ctx(), ...not })).rejects.toThrow(/person's own approval/)
     }
     expect(asks).toEqual([])
-    await tool(name).execute(shown, { ...ctx(), approvedByPerson: true })
-    expect(asks[0]!.searchParams.get('unredacted')).toBe('true')
+    await tool(name).execute(shown, { ...ctx(), approvedByPerson: true, approvalId })
+    expect([asks[0]!.searchParams.get('approval'), asks[0]!.searchParams.has('unredacted')]).toEqual([approvalId, false])
+  })
+
+  // #11837: core checks who gave that approval, so confirm_action hands on its id.
+  it('sends core the approval that confirm_action used up', async () => {
+    const id = '1c6f3c1e-0000-4000-8000-000000011837'
+    let asked = ''
+    server.use(
+      http.get(`${FLEET}/*`, ({ request }) => {
+        asked = request.url
+        return HttpResponse.json({ ok: 1 })
+      }),
+    )
+    const args = { session_id: SESSION, unredacted: true }
+    const action = { id, tool: 'fleet_session_files', summary: 's', expiresAt: new Date(Date.now() + 60_000) }
+    const pending: OutwardActions = {
+      prepare: async () => action,
+      list: async () => [action],
+      find: async () => action,
+      claim: async () => ({ status: 'approved', action, byPerson: true }),
+    }
+    const answer = await tool('confirm_action').execute({ pending_action_id: id, arguments: args }, { ...ctx(), pending, lookup: tool })
+    expect(answer.isError).toBeFalsy()
+    expect(new URL(asked).searchParams.get('approval')).toBe(id)
   })
 
   it('names in the pin each tool that takes `unredacted`', () => {

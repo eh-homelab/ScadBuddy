@@ -100,6 +100,8 @@ _IN_USE = _in_use("print_runs")
 #: A run that waits for its spools (#8683, ``PrintRunResult.lan_awaiting_spools``); a
 #: result from before it has no such key, and is not waiting.
 _AWAITS_SPOOLS = "COALESCE(result->'lan_awaiting_spools', '[]'::jsonb) <> '[]'::jsonb"
+#: A run that waits for an answer about supports (#10167, ``lan_awaiting_supports``).
+_AWAITS_SUPPORTS = "COALESCE(result->>'lan_awaiting_supports', 'false') = 'true'"
 
 #: A waiting run's place in the order a person gave its printer's (#11779, ``lan_order``);
 #: a run nobody moved comes after every ordered one.
@@ -444,7 +446,9 @@ class PrintRunStore:
         first in a busy printer's queue is the one whose controls the card shows. A run
         that waits for its spools (#8683, ``lan_awaiting_spools``) comes after every run
         that does not, so it never hides the controls of a run behind it that can print;
-        "Needs you" lists the spools it waits for."""
+        "Needs you" lists the spools it waits for. A run that waits for an answer about
+        supports (#10167, ``lan_awaiting_supports``) hides none either (#11924): it comes
+        after every run that waits for neither."""
         if not printers:
             return {}
         return await asyncio.to_thread(self._lan_waiting, printers)
@@ -704,14 +708,15 @@ class PrintRunStore:
     def _lan_waiting(self, printers: list[str]) -> dict[str, PrintRun]:
         # The predicate is `print_runs_lan_waiting`'s, so the read is that index's. The
         # order is `_queue_place`'s, but a run waiting for its spools comes after the rest
-        # (#8683).
+        # (#8683), and one waiting for an answer about supports just before those (#11924).
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT DISTINCT ON (printer) {_COLUMNS} FROM print_runs"
                 " WHERE printer = ANY(%s::uuid[]) AND status = 'succeeded'"
                 " AND result->'lan_waiting' <> '[]'::jsonb"
                 " AND result->>'lan_stopped' IS NULL"
-                f" ORDER BY printer, {_AWAITS_SPOOLS}, lan_order NULLS LAST, created_at, id",
+                f" ORDER BY printer, {_AWAITS_SPOOLS}, {_AWAITS_SUPPORTS},"
+                " lan_order NULLS LAST, created_at, id",
                 (printers,),
             ).fetchall()
         runs = [PrintRun.model_validate(row) for row in rows]
@@ -777,7 +782,7 @@ class PrintRunStore:
                 " AND result->'lan_waiting' <> '[]'::jsonb"
                 " AND result->>'lan_stopped' IS NULL AND id <> %(run)s"
                 f" AND NOT ({_AWAITS_SPOOLS})"
-                " AND COALESCE(result->>'lan_awaiting_supports', 'false') <> 'true'"
+                f" AND NOT ({_AWAITS_SUPPORTS})"
                 " AND lan_order <"
                 f"  COALESCE((SELECT {_ORDER} FROM print_runs WHERE id = %(run)s), {_UNORDERED})"
                 ") AS ahead",

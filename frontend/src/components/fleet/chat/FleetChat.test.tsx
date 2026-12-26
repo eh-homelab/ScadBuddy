@@ -146,6 +146,21 @@ it('leaves a message new while the person reads further up, until they reach it'
   expect(screen.queryByRole('button', { name: /New messages/ })).not.toBeInTheDocument()
 })
 
+it('has seen a new message once the person scrolls down to it in the same pane (#11722)', async () => {
+  const { user } = open()
+  const pane = (await list('agent-fleet')).parentElement!
+  await waitFor(() => expect(localStorage.getItem(SEEN_KEY)).toContain('agent-fleet'))
+  Object.defineProperties(pane, { clientHeight: { value: 400 }, scrollHeight: { value: 2000 } })
+  fireEvent.scroll(pane, { target: { scrollTop: 100 } })
+  postChatMessage('agent-fleet', FLEET, 'Come and look.')
+  focus()
+  expect(await screen.findByText('Come and look.')).toBeInTheDocument()
+  fireEvent.scroll(pane, { target: { scrollTop: 1600 } })
+  await user.click(await channel(/^scadbuddy #9465/))
+  await list('scadbuddy #9465')
+  expect(screen.queryByRole('button', { name: /New messages/ })).not.toBeInTheDocument()
+})
+
 it('pages a channel back and keeps the older messages over a refresh', async () => {
   const { user } = open()
   await list('agent-fleet')

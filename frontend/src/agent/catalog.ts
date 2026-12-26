@@ -270,6 +270,55 @@ export const TOOLS = {
     scope: 'settings',
     input: none,
   }),
+
+  // ── Gooey pages ───────────────────────────────────────────────────────────────────
+  // Gooey's control plane (`gooey.control.v1`) for the page as it runs in this tab
+  // (`gooey/GooeyPage.tsx`). `write`, though nothing is saved: the page tells the person that
+  // it was changed, and has a button that puts it back.
+  get_gooey_page: tool({
+    description:
+      "The Gooey page as it runs in this tab: its markup now, the values it binds, and whether an agent changed it.",
+    risk: 'read',
+    scope: 'gooey',
+    input: none,
+  }),
+  set_gooey_value: tool({
+    description:
+      'Set one of the values the Gooey page shows, in this tab only. It keeps its type (text, number or ' +
+      'true/false); a list cannot be set. The page sets its values itself as it reads news, so it may ' +
+      'set this one again: to change what the page says for good, change its markup.',
+    risk: 'write',
+    scope: 'gooey',
+    input: z
+      .object({ name: z.string().min(1).describe("A name from get_gooey_page's values"), value: paramValue })
+      .strict(),
+  }),
+  change_gooey_page: tool({
+    description:
+      'Change the markup of the Gooey page while it runs, in this tab only: one element, or the whole page. ' +
+      'Its data and commands stay. Nothing is saved, and a reload brings the original back. Markup that ' +
+      'Gooey refuses changes nothing, and the answer says why. Read get_gooey_page first.',
+    risk: 'write',
+    scope: 'gooey',
+    input: z
+      .object({
+        markup: z
+          .string()
+          .min(1)
+          .describe(
+            'Gooey markup, rooted at <Gooey xmlns="wonderforge.io/gooey/2026">. With element: the root has one ' +
+              'child, the new element, with that same Name.',
+          ),
+        element: z.string().min(1).optional().describe('The Name of the one element to replace. Without it, the whole page'),
+      })
+      .strict(),
+  }),
+  reset_gooey_page: tool({
+    description: "Put the Gooey page back as ScadBuddy made it. What is typed in it is lost.",
+    risk: 'write',
+    scope: 'gooey',
+    input: none,
+  }),
 } as const
 
 export const SCOPE_ROUTES: Record<Scope, string> = {
@@ -278,4 +327,5 @@ export const SCOPE_ROUTES: Record<Scope, string> = {
   customize: 'the customizer ("/m/<slug>")',
   source: 'the source editor ("/m/<slug>/source" or "/new")',
   settings: 'settings ("/settings/…")',
+  gooey: 'a Gooey page ("/printers/status")',
 }

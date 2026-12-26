@@ -37,6 +37,7 @@ type fakeCore struct {
 	deny    error           // the answer to every begin, when set
 	begins  int
 	begun   []string // the path of each begin, in order
+	under   []string // the session of each begin, in order
 	// clock, when set, is moved by slow at each begin and commit: core's answer time.
 	clock *time.Time
 	slow  time.Duration
@@ -104,6 +105,7 @@ func kindOf(path string) string {
 func (f *fakeCore) BeginUpload(_ context.Context, _, session string, b registry.Begin) (registry.Began, error) {
 	f.begins++
 	f.begun = append(f.begun, b.Path)
+	f.under = append(f.under, session)
 	f.answer()
 	if f.beginFails > 0 {
 		f.beginFails--

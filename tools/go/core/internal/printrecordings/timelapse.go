@@ -90,15 +90,22 @@ const (
 	// change of a print of up to MaxVideo.
 	timelapseTimeout = 48 * time.Hour
 	timelapseBeat    = 2 * time.Minute
-	// makeWait bounds a make with its retries. Their count has no bound: each deploy stops core,
-	// and a rollout of the recorders stops each in turn, several times in a long make (#11627,
-	// #11656).
+	// makeWait bounds a make with its retries. A stop of core or of a recorder has no bound of
+	// its own: each deploy stops core, and a rollout of the recorders stops each in turn, several
+	// times in a long make (#11627, #11656).
 	makeWait     = 72 * time.Hour
 	makeRetry    = 30 * time.Second
 	makeRetryMax = 10 * time.Minute
 	// recorderTries is how often the recorders may answer that they cannot make the file before
 	// the timelapse fails.
 	recorderTries = 3
+	// brokenTries is how many of a make's tries may break (brokenTryError) before the timelapse
+	// fails, so one that breaks each time gives its turn to the next. With makeRetry's waits they
+	// outlast an hour without the camera bucket.
+	brokenTries = 12
+	// recorderBroke is the type of a recorder's answer that its try broke
+	// (activities.py RECORDER_BROKE).
+	recorderBroke = "recorder_broke"
 	// timelapseQueueSuffix makes the timelapses' own queue from the recorders' camera queue
 	// (activities.py TIMELAPSE_QUEUE_SUFFIX): each recorder takes one timelapse at a time from
 	// it, so one that is free takes the next (#11758).
@@ -106,8 +113,8 @@ const (
 	// timelapseStartWait is how long a request waits for a free recorder before the make seals
 	// a fresh one: a recorder refuses a request older than presign_seal.py MAX_SKEW_S.
 	timelapseStartWait = 4 * time.Minute
-	// refusalPause is the wait after such an answer: a recorder short of memory, or one that
-	// refused a request sealed too long ago, may take the next one.
+	// refusalPause is the wait between such answers: a recorder short of memory may make the
+	// next one.
 	refusalPause = time.Minute
 	// beatEvery is how often the make heartbeats while the recorders work.
 	beatEvery = 30 * time.Second
@@ -266,6 +273,17 @@ func RegisterTimelapse(w TimelapseRegistrar, a *TimelapseActivities) {
 	w.RegisterActivityWithOptions(a.Failed, activityOptions(FailedActivity))
 }
 
+// makeOptions is how the workflow runs the make; stop names the errors that no try mends.
+func makeOptions(stop []string) workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout:    timelapseTimeout,
+		ScheduleToCloseTimeout: makeWait,
+		HeartbeatTimeout:       timelapseBeat,
+		RetryPolicy: &temporal.RetryPolicy{InitialInterval: makeRetry, MaximumInterval: makeRetryMax,
+			NonRetryableErrorTypes: stop},
+	}
+}
+
 // TimelapseWorkflow plans, makes, attaches and marks the timelapse done; any failure marks
 // it failed.
 func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
@@ -285,13 +303,7 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 		ScheduleToCloseTimeout: turnWait,
 		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute, NonRetryableErrorTypes: stop},
 	})
-	making := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		StartToCloseTimeout:    timelapseTimeout,
-		ScheduleToCloseTimeout: makeWait,
-		HeartbeatTimeout:       timelapseBeat,
-		RetryPolicy: &temporal.RetryPolicy{InitialInterval: makeRetry, MaximumInterval: makeRetryMax,
-			NonRetryableErrorTypes: stop},
-	})
+	making := workflow.WithActivityOptions(ctx, makeOptions(stop))
 	attach := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:              in.LibraryQueue,
 		StartToCloseTimeout:    5 * time.Minute,
@@ -595,9 +607,35 @@ func timelapseRunning(ctx context.Context, q interface {
 	return err
 }
 
-// Make is print_timelapse_make: the recorders make the file of the plan it rebuilds, and core
-// keeps it and records it on the recording's row.
+// brokenTryError is a try that a retry may mend, or may not: a recorder's error on the way
+// (recorderBroke), or core's read or keep of the made file. A stop of core or of a recorder is
+// none.
+type brokenTryError struct{ error }
+
+func (e brokenTryError) Unwrap() error { return e.error }
+
+// Make is print_timelapse_make: makeFile, failed for good once brokenTries of its tries broke.
+// The count goes from one try to the next in the activity's heartbeats.
 func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimelapse, error) {
+	var broken int
+	if activity.HasHeartbeatDetails(ctx) && activity.GetHeartbeatDetails(ctx, &broken) != nil {
+		broken = 0
+	}
+	made, err := a.makeFile(ctx, ask, broken)
+	var broke brokenTryError
+	if ctx.Err() != nil || !errors.As(err, &broke) {
+		return made, err
+	}
+	if broken++; broken >= brokenTries {
+		return MadeTimelapse{}, refuse("the timelapse could not be made: "+broke.Error(), "timelapse_failed")
+	}
+	a.heartbeat(ctx, broken)
+	return MadeTimelapse{}, broke.error
+}
+
+// makeFile has the recorders make the file of the plan it rebuilds, keeps it and records it on
+// the recording's row. broken is what its heartbeats carry.
+func (a *TimelapseActivities) makeFile(ctx context.Context, ask MakeAsk, broken int) (MadeTimelapse, error) {
 	if !crud.IsUUID(ask.RecordingID) {
 		return MadeTimelapse{}, refuse("a recording id is required", "invalid_input")
 	}
@@ -628,12 +666,16 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 			V      int    `json:"v"`
 			Sealed string `json:"sealed"`
 		}
-		if err := a.beating(ctx, func(ctx context.Context) error {
+		if err := a.beating(ctx, broken, func(ctx context.Context) error {
 			return run(ctx, id, map[string]any{"v": 1, "sealed": sealed}, &envelope)
 		}); err != nil {
 			if noRecorderFree(err) {
 				slog.InfoContext(ctx, "no recorder is free for the timelapse; asking again", "recording", ask.RecordingID)
 				continue
+			}
+			var answered *temporal.ApplicationError
+			if errors.As(err, &answered) && answered.Type() == recorderBroke {
+				return MadeTimelapse{}, brokenTryError{err}
 			}
 			why, isRefusal := recorderRefusal(err)
 			if !isRefusal {
@@ -642,7 +684,7 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 			if refused++; refused >= recorderTries {
 				return MadeTimelapse{}, refuse("the recorders could not make the timelapse: "+why, "timelapse_failed")
 			}
-			if err := a.beating(ctx, a.pauseAfterRefusal); err != nil {
+			if err := a.beating(ctx, broken, a.pauseAfterRefusal); err != nil {
 				return MadeTimelapse{}, err
 			}
 			continue
@@ -665,7 +707,7 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		publish = a.Blobs.PublishFile
 	}
 	// The read and the keep of a file of up to maxTimelapseBytes heartbeat too.
-	if err := a.beating(ctx, func(ctx context.Context) error {
+	if err := a.beating(ctx, broken, func(ctx context.Context) error {
 		file, err := a.fetch(ctx, answer)
 		if err != nil {
 			return err
@@ -680,7 +722,7 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		}
 		return nil
 	}); err != nil {
-		return MadeTimelapse{}, err
+		return MadeTimelapse{}, brokenTryError{err}
 	}
 	made := MadeTimelapse{SHA256: answer.SHA256, Bytes: answer.Bytes, Frames: answer.Frames, Parked: answer.Parked}
 	tag, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_sha256 = $2, timelapse_bytes = $3,
@@ -726,17 +768,22 @@ func recorderRefusal(err error) (string, bool) {
 	return refused.Message(), true
 }
 
+// heartbeat records a heartbeat that carries the make's broken tries.
+func (a *TimelapseActivities) heartbeat(ctx context.Context, broken int) {
+	record := activity.RecordHeartbeat
+	if a.record != nil {
+		record = a.record
+	}
+	record(ctx, broken)
+}
+
 // beating runs call while the activity heartbeats every beatEvery.
-func (a *TimelapseActivities) beating(ctx context.Context, call func(context.Context) error) error {
+func (a *TimelapseActivities) beating(ctx context.Context, broken int, call func(context.Context) error) error {
 	done := make(chan error, 1)
 	go func() { done <- call(ctx) }()
 	every := beatEvery
 	if a.beat > 0 {
 		every = a.beat
-	}
-	record := activity.RecordHeartbeat
-	if a.record != nil {
-		record = a.record
 	}
 	tick := time.NewTicker(every)
 	defer tick.Stop()
@@ -745,7 +792,7 @@ func (a *TimelapseActivities) beating(ctx context.Context, call func(context.Con
 		case err := <-done:
 			return err
 		case <-tick.C:
-			record(ctx, "making")
+			a.heartbeat(ctx, broken)
 		}
 	}
 }

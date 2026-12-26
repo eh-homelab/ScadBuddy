@@ -479,6 +479,49 @@ it('scrolls again to the hotend usage when the person follows its link a second 
   expect(new Set(scrolled)).toEqual(new Set(['hotend-usage']))
 })
 
+it('scrolls only once the hotend usage draws again, after Advanced went off and on (#11013)', async () => {
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    const drawn = this.querySelector('[aria-label^="Hotend usage for"]') && !(this as HTMLElement).hidden
+    scrolled.push(`${this.id}:${drawn ? 'drawn' : 'empty'}`)
+  }
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  const { user } = renderPage(
+    <>
+      <Link to={{ hash: 'hotend-usage' }}>Hotend usage</Link>
+      <Pages />
+    </>,
+    { route: '/printers' },
+  )
+  await swatches(await card(H2C_NAME))
+  const advanced = screen.getByRole('switch', { name: 'Advanced' })
+  await user.click(advanced)
+  await screen.findByRole('heading', { name: 'Hotend usage' })
+
+  // The section's second read answers only once the page was asked to go to it.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.get('/api/v1/printers/:id/rack-usage', async () => {
+      await held
+      return undefined
+    }),
+  )
+  await user.click(advanced)
+  expect(document.getElementById('hotend-usage')).toBeNull()
+  await user.click(advanced)
+  expect(document.getElementById('hotend-usage')).not.toBeVisible()
+  await user.click(screen.getByRole('link', { name: 'Hotend usage' }))
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('#hotend-usage'))
+  expect(scrolled).toEqual([])
+
+  release()
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  await waitFor(() => expect(scrolled).toContain('hotend-usage:drawn'))
+  expect(scrolled.every((one) => one === 'hotend-usage:drawn')).toBe(true)
+})
+
 it('shows no hotend usage heading at any point when no printer has a rack', async () => {
   rememberAdvanced(PRINTERS_ADVANCED_KEY)
   let release!: () => void

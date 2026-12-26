@@ -21,8 +21,9 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.print_library.store import NativeFile
 from scadbuddy.print_watch.component import AUTO_IMPORTS
-from scadbuddy.print_watch.lan import INBOX_FOLDER, keep
-from scadbuddy.print_watch.lan_store import FILE_GONE
+from scadbuddy.print_watch.lan import INBOX_FOLDER, NO_MATCH, LanCapture, keep
+from scadbuddy.print_watch.lan_store import FILE_GONE, StoreLanRecorder
+from scadbuddy.workflows.lan_auto_import import LanJob
 from tests.api.test_library_native import _native, _native_settings, _three_mf, _upload
 from tests.api.test_mesh_models import painted_3mf
 from tests.api.test_print_history import state
@@ -290,13 +291,28 @@ def test_a_library_link_names_no_model_for_a_later_print_of_the_same_file(
     api: TestClient, tmp_path: Path
 ) -> None:
     """The watcher matches a print by the models earlier imports of its file named; a link
-    to a library file names none."""
+    to a library file names none, so the later print goes to Unsorted imports."""
     file = library_file(api, tmp_path)
-    record_id = record(api, a_printer(api), JOB, sha256="ab" * 32)
+    printer = a_printer(api)
+    record_id = record(api, printer, JOB, sha256="ab" * 32)
     assert link(api, record_id, library_file_id=file.id).status_code == 200
 
     store = state(api).components.get(AUTO_IMPORTS).lan
     assert asyncio.run(store.slugs_by_hash("ab" * 32)) == set()
+    again = LanCapture(
+        job=LanJob(
+            printer_id=printer, subtask_name=JOB, started_at=datetime(2026, 11, 12, tzinfo=UTC)
+        ),
+        source="printer",
+        filename=f"{JOB}.gcode.3mf",
+        sha256="ab" * 32,
+    )
+    reprint = asyncio.run(StoreLanRecorder(store, list, lambda slug: True).record(again))
+    assert (reprint.state, reprint.linked_library_file_id, reprint.reason) == (
+        "inbox",
+        None,
+        NO_MATCH,
+    )
 
 
 @pytest.mark.requires_git

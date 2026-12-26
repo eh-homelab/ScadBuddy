@@ -188,6 +188,8 @@ func TestTheHostIsToldWhatTheAppLostOrGained(t *testing.T) {
 			[]Installation{{"acme", []string{"a"}, false}}},
 		"unsuspended with none selected": {"installation", `{"action":"unsuspend",` + selected + `,"repositories":[]}`,
 			[]Installation{{"acme", []string{}, false}}},
+		"unsuspended with null repositories": {"installation", `{"action":"unsuspend",` + selected + `,"repositories":null}`,
+			[]Installation{{"acme", nil, false}}},
 		"unsuspended on selected repositories with no list": {"installation", unsuspended,
 			[]Installation{{"acme", nil, false}}},
 		"new permissions on selected repositories with no list": {"installation",

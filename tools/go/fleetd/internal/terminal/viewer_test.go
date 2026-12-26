@@ -2,8 +2,13 @@ package terminal
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +144,40 @@ func TestKillLeftovers(t *testing.T) {
 	}
 }
 
+// stubborn is a tmux with viewer sessions and one of a person's, which fails to end those in fails.
+type stubborn struct {
+	fails  []string
+	killed []string
+}
+
+func (s *stubborn) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+	switch args[2] {
+	case "list-sessions":
+		return []byte("fleet-view-one\nmine\nfleet-view-two\nfleet-view-three\n"), nil
+	case "kill-session":
+		name := strings.TrimPrefix(args[4], "=")
+		if slices.Contains(s.fails, name) {
+			return nil, errors.New("no answer for " + name)
+		}
+		s.killed = append(s.killed, name)
+	}
+	return nil, nil
+}
+
+// A viewer that does not end leaves no other one behind, and each failure is told.
+func TestKillLeftoversGoesOnAfterAFailure(t *testing.T) {
+	r := &stubborn{fails: []string{"fleet-view-one", "fleet-view-three"}}
+	err := KillLeftovers(t.Context(), r, "/tmp/fake-tmux.sock")
+	if !slices.Equal(r.killed, []string{"fleet-view-two"}) {
+		t.Errorf("killed %q", r.killed)
+	}
+	for _, name := range r.fails {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("the failure of %s is not in %v", name, err)
+		}
+	}
+}
+
 func TestKillViewer(t *testing.T) {
 	r, p, sock := server(t)
 	name := viewerName(t)
@@ -181,7 +220,7 @@ func TestAttachSetsDestroyUnattached(t *testing.T) {
 	if err := MakeViewer(context.Background(), r, p, name, 100, 30); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("tmux", append([]string{"-C"}, AttachArgs(sock, name)...)...)
+	cmd := exec.Command("tmux", append([]string{"-C"}, AttachArgs(sock, name, true)...)...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -208,5 +247,74 @@ func TestAttachSetsDestroyUnattached(t *testing.T) {
 			t.Fatal("viewer outlived its client")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// version is a tmux that answers -V with said, or with err.
+type version struct {
+	said string
+	err  error
+}
+
+func (v version) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+	if !slices.Equal(args, []string{"-V"}) {
+		return nil, fmt.Errorf("ran tmux %v", args)
+	}
+	return []byte(v.said), v.err
+}
+
+func TestWhichTmuxTakesFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		tmux version
+		want bool
+	}{
+		{version{said: "tmux 1.8\n"}, false},
+		{version{said: "tmux 2.9a\n"}, false},
+		{version{said: "tmux 3.1c\n"}, false},
+		{version{said: "tmux 3.2\n"}, true},
+		{version{said: "tmux 3.2a\n"}, true},
+		{version{said: "tmux 3.10\n"}, true},
+		{version{said: "tmux next-3.5\n"}, true},
+		{version{said: "tmux 4.0\n"}, true},
+		{version{said: "tmux master\n"}, true},
+		{version{err: errors.New("exit status 1")}, false},
+	} {
+		if got := takesFeatures(t.Context(), tc.tmux); got != tc.want {
+			t.Errorf("%q, %v: %v, want %v", tc.tmux.said, tc.tmux.err, got, tc.want)
+		}
+	}
+}
+
+// A tmux from before -T refuses a command line that has it, and the terminal would not open.
+func TestAnOlderTmuxAttachesWithoutTheFlag(t *testing.T) {
+	r, p, sock := server(t)
+	name := viewerName(t)
+	if err := MakeViewer(t.Context(), r, p, name, 80, 24); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := `#!/bin/sh
+[ "$1" = -V ] && { echo "tmux 3.1c"; exit; }
+for a; do [ "$a" = -T ] && { echo "tmux: invalid option -- 'T'" >&2; exit 1; }; done
+exec ` + tmux.Quote(installed) + ` "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	term, err := AttachTmux(t.Context(), sock, name, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	go func() { _, _ = io.Copy(io.Discard, term) }()
+	for deadline := time.Now().Add(wait); out(t, r, sock, "list-clients", "-F", "#{client_session}") != name; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no client attached")
+		}
 	}
 }

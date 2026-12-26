@@ -11,10 +11,13 @@ it at its own position (``flows/reconcile.py``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import threading
 import uuid
+from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future
 from typing import Any, Final
 
@@ -50,7 +53,8 @@ logger = logging.getLogger(__name__)
 DISPLAY_NAMES_TIMEOUT: Final = 5.0
 #: How many threads read display names at once. A read past its bound keeps its thread until
 #: the share answers, so these are its own, not the loop's default executor: a stalled share
-#: holds no more than these. A read that waits for its turn gives up at the bound.
+#: holds no more than these. A read that waits for its turn has no thread, and gives up at
+#: the bound.
 DISPLAY_NAMES_THREADS: Final = 4
 
 
@@ -94,7 +98,11 @@ class FlowDefinitions:
         self._names_head: str | None = None
         self._names: dict[str, str | None] = {}
         self._names_lock = threading.Lock()
-        self._names_readers = threading.BoundedSemaphore(DISPLAY_NAMES_THREADS)
+        #: The reads waiting for a thread, and how many threads take them, both under
+        #: `_names_turns`. A thread ends once none waits.
+        self._names_waiting: deque[Callable[[], None]] = deque()
+        self._names_readers = 0
+        self._names_turns = threading.Lock()
 
     # -- start ------------------------------------------------------------------
 
@@ -312,19 +320,23 @@ class FlowDefinitions:
             reading: Future[dict[str, str | None]] = Future()
 
             def read() -> None:
-                if not self._names_readers.acquire(timeout=DISPLAY_NAMES_TIMEOUT):
+                if not reading.set_running_or_notify_cancel():
                     return
                 try:
-                    if reading.set_running_or_notify_cancel():
-                        reading.set_result(context.run(self._display_names, names))
+                    reading.set_result(context.run(self._display_names, names))
                 except BaseException as error:
                     reading.set_exception(error)
-                finally:
-                    self._names_readers.release()
 
-            # A daemon: the interpreter's exit joins an executor's threads, even after its
-            # shutdown, so a reader on a stalled share would hold the process (#11408).
-            threading.Thread(target=read, name="flow-names", daemon=True).start()
+            with self._names_turns:
+                if self._names_readers < DISPLAY_NAMES_THREADS:
+                    # A daemon: the interpreter's exit joins an executor's threads, even
+                    # after its shutdown, so a reader on a stalled share would hold the
+                    # process (#11408). Counted once it started, and it waits for this lock.
+                    threading.Thread(
+                        target=self._read_names, name="flow-names", daemon=True
+                    ).start()
+                    self._names_readers += 1
+                self._names_waiting.append(read)
             try:
                 return await asyncio.wait_for(asyncio.wrap_future(reading), DISPLAY_NAMES_TIMEOUT)
             except TimeoutError:
@@ -338,6 +350,21 @@ class FlowDefinitions:
                     stage,
                 )
                 return {}
+            finally:
+                # Given up, or its caller left, before its turn: it waits no longer.
+                if reading.cancel():
+                    with self._names_turns, contextlib.suppress(ValueError):
+                        self._names_waiting.remove(read)
+
+    def _read_names(self) -> None:
+        """A reader thread: the waiting reads, one after another, until none waits."""
+        while True:
+            with self._names_turns:
+                if not self._names_waiting:
+                    self._names_readers -= 1
+                    return
+                read = self._names_waiting.popleft()
+            read()
 
     def _display_names(self, names: set[str]) -> dict[str, str | None]:
         """Read at HEAD, not from the tree, so a details write not yet committed (or

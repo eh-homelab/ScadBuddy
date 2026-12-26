@@ -6,6 +6,7 @@ the download cache, all keyed on `file_hash`) work on it unchanged."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import mimetypes
 import tempfile
 import zipfile
@@ -42,7 +43,9 @@ from scadbuddy.print_library.store import (
     file_type_of,
 )
 from scadbuddy.render.bambu3mf import MODEL_SETTINGS_NAME, plates_of
-from scadbuddy.store.content import BlobRef, BlobScope, ContentStore
+from scadbuddy.store.content import BlobCorruptError, BlobRef, BlobScope, ContentStore
+
+logger = logging.getLogger(__name__)
 
 #: `thumbnail_path` of a file that has a cover: `library_listing._entry` reads only
 #: whether it is set (Bambuddy's is a path on its own disk, never fetched).
@@ -273,7 +276,8 @@ class NativeLibrary:
 
     async def thumbnail(self, file_id: int, plate: int | None) -> bytes | None:
         """``Metadata/plate_<plate>.png``; with no plate, ``Metadata/thumbnail.png``,
-        else plate 1's."""
+        else plate 1's. None for a file it cannot be read from, a stored object shorter
+        than its row says included."""
         f = await self._file(file_id)
         if not f.has_thumbnail:
             return None
@@ -299,6 +303,13 @@ class NativeLibrary:
                         archive.parts[part.start] = await self.content.read_range(
                             stat.ref, part.start, part.length
                         )
+            except BlobCorruptError:
+                logger.warning(
+                    "could not read a library file's thumbnail",
+                    extra={"library_file_id": f.id},
+                    exc_info=True,
+                )
+                return None
             finally:
                 current.set_attribute("scadbuddy.bytes_read", sum(map(len, archive.parts.values())))
 

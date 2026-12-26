@@ -70,10 +70,14 @@ func linePrice(l wire.InvoiceLine, billed, offerPack *big.Rat) (string, error) {
 }
 
 // atLine gives a refusal from one of the line's steps the line's position; it keeps the
-// refusal's code and status. Any other error is returned as it is.
+// refusal's code and status. A refusal that names the line (lineRefused) and any other error
+// are returned as they are.
 func atLine(position int, err error) error {
 	var r *Refused
 	if !errors.As(err, &r) {
+		return err
+	}
+	if _, named := r.Fields["position"]; named {
 		return err
 	}
 	out := *r

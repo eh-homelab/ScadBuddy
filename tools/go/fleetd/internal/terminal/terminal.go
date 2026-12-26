@@ -475,13 +475,14 @@ func (p *ptyProc) Close() error {
 }
 
 // AttachTmux runs tmux with AttachArgs in a PTY of cols by rows, with TERM=xterm-256color and no
-// TMUX in its environment (tmux refuses to attach from inside a tmux client).
-func AttachTmux(_ context.Context, socket, name string, cols, rows int) (PTY, error) {
+// TMUX in its environment (tmux refuses to attach from inside a tmux client). It asks tmux for its
+// version each time, so an upgrade of tmux needs no restart of fleetd.
+func AttachTmux(ctx context.Context, socket, name string, cols, rows int) (PTY, error) {
 	path, err := exec.LookPath("tmux")
 	if err != nil {
 		return nil, tmux.ErrNoTmux
 	}
-	cmd := exec.Command(path, AttachArgs(socket, name)...)
+	cmd := exec.Command(path, AttachArgs(socket, name, takesFeatures(ctx, tmux.Exec{}))...)
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "TERM=") && !strings.HasPrefix(kv, "TMUX=") && !strings.HasPrefix(kv, "TMUX_PANE=") {
 			cmd.Env = append(cmd.Env, kv)

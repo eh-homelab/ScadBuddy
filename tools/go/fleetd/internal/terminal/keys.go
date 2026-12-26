@@ -48,13 +48,18 @@ var viewerMouse = [][]string{
 // otherShellKey is otherKey for a recorded shell.
 const otherShellKey = "One recorded pane here: z and [ work, a split, windows and sessions do not"
 
-// shellKeys are viewerKeys without the ones that start a pane: a recorded shell's window has only
-// the pane that is recorded, and that a stop ends (#11495).
+// shellKeys are viewerKeys without the ones that start a pane or end it: a recorded shell's window has
+// only the pane that is recorded, and that a stop ends (#11495). Each of those keys is bound to say so,
+// not left out: a tmux server keeps its key tables, so one that an older fleetd bound keeps what is not
+// bound again (#11529).
 var shellKeys = func() [][]string {
-	keys := slices.DeleteFunc(slices.Clone(viewerKeys), func(k []string) bool {
-		return slices.Contains(k, "split-window") || k[0] == "Any"
-	})
-	return append(keys, []string{"Any", "display-message", otherShellKey})
+	keys := slices.Clone(viewerKeys)
+	for i, k := range keys {
+		if slices.Contains(k, "split-window") || slices.Contains(k, "kill-pane") || k[0] == "Any" {
+			keys[i] = []string{k[0], "display-message", otherShellKey}
+		}
+	}
+	return keys
 }()
 
 // viewerKeys are the bindings after the prefix, tmux's own (3.4) for the same keys. A key that

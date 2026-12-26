@@ -195,13 +195,12 @@ func (u *Uploader) dropCopy(k string) {
 }
 
 // wants keeps whether core's setting is on, for the runs that cannot read it too. Once it is off the copies
-// are dropped.
+// are dropped. What the database did not take goes with the next read of the setting.
 func (u *Uploader) wants(on bool) {
-	if u.wanted != on {
-		u.wanted = on
-		if u.store != nil {
-			u.wroteStore(u.store.setUploadsOn(on))
-		}
+	u.unsaved = u.unsaved || u.wanted != on
+	u.wanted = on
+	if u.unsaved && u.store != nil {
+		u.unsaved = !u.wroteStore(u.store.setUploadsOn(on))
 	}
 	if on || len(u.copies) == 0 {
 		return

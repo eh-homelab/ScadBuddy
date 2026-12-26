@@ -453,7 +453,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   A run waits for the tail (`camera_print_tail_seconds`) plus 30 s for the last segments'
   index, then calls the agent tool `print_video_produce` (core's
   `POST …/{id}/video`), which freezes the video and publishes `print.video.produced`. A
-  call that fails with no refusal (an agent replica stops at each deploy) is asked again
+  call that fails with no refusal (`flows/builtin.py` `REFUSAL_SOURCE`, the order flow's
+  check too; an agent replica stops at each deploy) is asked again
   (`ASK_AGAIN_S`, #11657), here and in `print-timelapse`: every tool they call is safe to
   repeat. No
   step is outward, and a second produce changes nothing. A fire runs as the browser actor.
@@ -664,7 +665,9 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   started the request within `timelapse.go` `timelapseStartWait`. A stop of core or of
   a recorder does not fail a timelapse: the make is tried again until the end of its time
   (`timelapse.go` `makeWait`). It fails when a recorder says `recorderTries` times, with
-  `refusalPause` between them, that it cannot make the file (#11627, #11656). The recorder signs each segment's URL when it reads it and tries a failed
+  `refusalPause` between them, that it cannot make the file (#11627, #11656), and when
+  `brokenTries` tries broke: an error of the bucket in the recorder, or in core's read or keep
+  of the file (#11688). The recorder signs each segment's URL when it reads it and tries a failed
   read again (`timelapse.py` `READ_RETRY_S`,
   about 10 minutes when each read stalls), since a print of hundreds of layers takes hours
   and thousands of reads. The recorder keeps what it has done in the camera bucket, beside the

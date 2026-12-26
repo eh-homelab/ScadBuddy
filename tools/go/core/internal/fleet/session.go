@@ -242,8 +242,9 @@ func (f *Files) events(r *http.Request) (any, error) {
 	if path == "" {
 		path = "transcript.jsonl"
 	}
-	if kindOf(path) != "transcript" {
-		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "Input should be a transcript's path"})
+	noTranscript := httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "Input should be a transcript's path"})
+	if !byShown(r.Context()) && kindOf(path) != "transcript" {
+		return nil, noTranscript
 	}
 	limit, err := intParam(r, "limit", eventsDefault, 1, eventsMax)
 	if err != nil {
@@ -252,6 +253,9 @@ func (f *Files) events(r *http.Request) (any, error) {
 	info, id, session, _, err := f.oneAt(r, path)
 	if err != nil {
 		return nil, err
+	}
+	if info.Kind != "transcript" {
+		return nil, noTranscript
 	}
 	if before := q.Get("before"); before != "" {
 		if q.Get("after") != "" {
@@ -659,7 +663,7 @@ func (f *Files) edits(r *http.Request) (any, error) {
 	}
 	ctx := r.Context()
 	var sources []string
-	if _, ok := ctx.Value(letKey{}).([]string); ok && !unredacted(ctx) {
+	if byShown(ctx) {
 		if sources, err = f.editSourcesShown(ctx, session, file); err != nil {
 			return nil, err
 		}

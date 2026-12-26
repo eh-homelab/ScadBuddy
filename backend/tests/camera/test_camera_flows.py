@@ -135,9 +135,11 @@ async def test_a_camera_flow_asks_again_for_a_call_that_was_lost() -> None:
     ("failures", "asked"),
     [
         (["ToolFailedError: make the timelapse failed (HTTP 422, no_layers)"], 1),
+        (["ToolFailedError: print_timelapse_make was not run: it is no longer offered"], 1),
+        (["ToolApprovalDenied: the grant does not admit this call"], 1),
         ([LOST] * (len(builtin_flows.ASK_AGAIN_S) + 1), len(builtin_flows.ASK_AGAIN_S) + 1),
     ],
-    ids=["refused", "lost every time"],
+    ids=["refused", "not run", "not approved", "lost every time"],
 )
 async def test_a_camera_flow_fails_on_a_refusal_or_when_every_call_is_lost(
     failures: list[str], asked: int
@@ -145,11 +147,12 @@ async def test_a_camera_flow_fails_on_a_refusal_or_when_every_call_is_lost(
     calls: list[tuple[str, Any]] = []
     lookup = _failing([Exception(text) for text in failures], calls)
     async with pydantic_monty.AsyncMonty() as pool, pool.checkout() as session:
-        with pytest.raises(pydantic_monty.MontyRuntimeError, match=r"ToolFailedError"):
+        with pytest.raises(pydantic_monty.MontyRuntimeError, match=r"Tool(Failed|Approval)"):
             await session.feed_run(
                 builtin_flows.print_timelapse_flow().script, external_lookup=cast(Any, lookup)
             )
     assert [name for name, _ in calls].count("print_timelapse_make") == asked
+    assert [name for name, _ in calls].count("sleep") == asked - 1
 
 
 async def test_print_video_ends_quietly_without_a_recording_event() -> None:

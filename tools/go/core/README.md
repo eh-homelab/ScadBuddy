@@ -1203,7 +1203,8 @@ ends it.
 
 The browser's pod writes its terminal's `seen_at` at each re-check. Each open closes every open
 terminal whose row went unseen for `terminalUnseen`, with `closed`, and writes its close audit
-with null byte counts: the pod that held it is gone, and the row would count against the limits.
+with null byte counts and `by: sweep`, which tells it from a close by the terminal's person: the pod
+that held it is gone, and the row would count against the limits.
 
 When core stops, `run` calls `Terminals.Stop` when its context ends, and again before its flush
 waits, since `http.Server.Shutdown` does not wait for a WebSocket. Each open terminal then ends as any other
@@ -1390,7 +1391,8 @@ and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`
 `fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
 after an hour. A row's `version` is how its texts were read (`searchTextVersion`): a run looks through the texts of an
 older version first (`renew`) and reads again those that can hold a part of a credential, whose snippet is
-`[redacted]` until then. Both tables are derived: delete their rows and the index is built again. A deleted or
+`[redacted]` until then: a text with `[redacted]` or a cut (a long tool result) too. A search misses such a text from
+`renew` until the index reads its chunk again, so matches can go missing for a while after a new version. Both tables are derived: delete their rows and the index is built again. A deleted or
 rewritten transcript is found no more at once, and the next run deletes its texts. So does
 the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
 is gone is neither indexed nor waited for. On 151 MB of
@@ -1585,14 +1587,18 @@ It covers the persons
 who let that principal (`search-readers`), never those who granted the agent service alone. The page's handlers answer,
 without the hosts' logins. Each text is redacted, and one with a control or an invisible character is withheld whole, since
 a credential can hide around it (`safe`); both before a text is cut (`parseFor`, `shownPreview`). `file?path=&offset=` is a session file's text, redacted whole and then cut in
-pages; a file with such a character, or that is no text, is 422 `not-text`.
+pages; a file with such a character, or that is no text, is 422 `not-text`. `path` is a path as the answers show it: one whose
+credential is redacted is not found by its real name, and two files shown alike are 409 `ambiguous-path`.
 
-`unredacted=true` (#11815) shows the texts as they are: on `events` and `touches/edits` for the session's readers, on each
-of the agent's reads, and on `GET /fleet/actions/{id}` for a command's output. Nothing is withheld then, and `file` pages
-through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count bytes). Core takes it from the agent
-service as it takes `on_behalf_of`; the agent sends it only for a call that a person approved
-(`agent/src/tools/pinnedOutward.ts`). The search takes no `unredacted`:
-its index holds no credential of a shape `credshape` knows. Read around a match's `cursor` instead.
+`unredacted=true` (#11815) on the page's `events` and `touches/edits` shows a session's reader the texts as they are. The
+agent's reads, and `GET /fleet/actions/{id}` for a command's output, do so for `approval=<id>` (#11837): an `ai_approvals` row
+that this asker used for this tool within `approvalFresh`, approved in the browser by a person signed in (403
+`approval-not-used`, `approver-signed-out`). A read then covers that person's sessions alone, and a command's output
+needs a person who may read the shell on its page (403 `approver-not-owner`); its audit row is theirs. Nothing is
+withheld then, and `file` pages through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count
+bytes). The agent has such an approval only for a call that a person approved (`agent/src/tools/pinnedOutward.ts`).
+The search takes no `unredacted`: its index holds no credential of a shape `credshape` knows. Read around a match's
+`cursor` instead.
 
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
 the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,
@@ -2184,7 +2190,9 @@ id, or a definition of its own (`store.go` `Store`).
 | `PUT /api/v1/find/definitions/{id}` | Stores the body as the definition and answers it. 422 `definition_invalid`, with the reason, for one that `Check` refuses or an id that is not the path's |
 | `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed. 404 `definition_not_found` for an id with no seed and no row |
 
-A stored definition that the catalog no longer takes is logged as an error, and its seed runs; a task's scan runs `task.scan` for one with no seed. Each
+A stored definition that the catalog no longer takes is logged as an error, and its seed runs. A task's scan runs `task.scan` for one with no seed
+and for one that refuses a step a scan goes through (`internal/find/run.go` `Takes`), and the seed of
+`task.scan` when the edited one refuses such a step. Each
 change is a `finder_definition.changed` event (a trigger), and the history subscriber writes it to
 `finder_definition_history`.
 
@@ -2775,8 +2783,9 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
 | `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo` for a photo field, `other` for a file field). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
 | `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
-| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits, find}`: `find` is the finder's reply ("The finder") for the field's `expects`, by the definition the field's `x-find` names (`{"definition": "task.load_spool"}`) when it reads codes, else `task.scan`. `code`, `resolved` and `fits` are the accepted hit, else the only thing a ScadBuddy code or a bound tag named when the field takes it, else, when no other hit fits, the only thing that such a code or an equal value named (`fits` false), else empty (`internal/devices/find.go` `settle`). 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
+| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits, find}`: `find` is the finder's reply ("The finder") for the field's `expects`, by the definition the field's `x-find` names (`{"definition": "task.load_spool"}`) when it scans, else `task.scan`. `code`, `resolved` and `fits` are the accepted hit, else the only thing a ScadBuddy code or a bound tag named when the field takes it, else, when no other hit fits, the only thing that such a code or an equal value named (`fits` false), else empty (`internal/devices/find.go` `settle`). 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
 | `POST /api/v1/devices/find` | device | a finder's body ("The finder") | the finder's reply, as `POST /api/v1/find` answers a person. It needs no area `find` |
+| `GET /api/v1/devices/notices` | device | | #11911: `{notices: [{id, attention, news, path, snapshot}], unread: [id]}`, what each printer has to say, those that need a person (`attention`) first: `news` changes when the notice says something new, a print's progress aside, `snapshot` is a Gooey `notification` surface (a `gooey.serve.v1.Snapshot`, proto JSON), from the package that the web's bell runs (`tools/go/gooeypages/printers`), and `path` the web page a tap opens. Core reads Python's `GET /api/v1/print/printers/now` as the device's owner (label `device-printers`) and stores nothing. `unread` names the notices of the printers whose own state could not be read, which the phone leaves as they are. 503 `printers_unread` when the whole read fails |
 | `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
 | `POST /api/v1/devices/task-labels?id=&block=` | device | none | #10360: prints the labels of the task's `print_labels` context block at index `block` (`{"print_labels": ["spool:<id or S-code>", "location:<id or L-code>"]}`) on the saved label queue. Core resolves each code, renders the labels with Python's `POST /api/v1/filament/labels` (`format` `pdf`, the template and fields from the settings; label `device-labels`), and sends the PDF with `labelprint.Service.PrintSaved` (above, "Label printing"). 202 `{queue, queue_name, job_id, job_state, job_state_reasons, labels}` when CUPS accepts the job. 404 `block_not_found`, 409 `labels_printing` while this process prints the same device's same block (a press again after the phone gave up waiting), 422 `label_ref_unknown` for a code that names nothing of its kind, Python's reply as it is when the render fails, the label printing problems above, and 503 `label_printing_unavailable` |
 

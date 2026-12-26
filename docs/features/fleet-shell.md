@@ -34,7 +34,7 @@ folder (`fleet_command_run`) while `person_routes_also_allow` names `delegated` 
 ([#11773](https://github.com/eh-homelab/ScadBuddy/issues/11773)). A person signed in reads the machine, the folder
 and the whole command and approves each one; it is then that person's shell, recorded as any other, and starts with
 no page open. No tool types into a shell. A command's exit code and the end of its output, with credentials redacted
-by their shape, go to the client that asked; to read them needs `unredacted` and a person's approval of that call. An
+by their shape, go to the client that asked; to read them needs `unredacted` and the approval of that call by a person who may read the shell. An
 assistant session gets none of this: another browser caller may have written its turn (`tools/go/core/README.md`, "The assistant's actions").
 
 ## Snippets

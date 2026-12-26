@@ -3,6 +3,7 @@ one commit per version, numbered by its position among its flow's commits."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -643,6 +644,52 @@ async def test_a_stalled_share_is_waited_for_so_long_and_holds_only_the_readers_
     assert stages[-2:] == ["queued", "queued"]
     assert stages[-3] == "reading"
     assert await definitions.display_names({"swap"}) == {"swap": "Nightly swap"}
+
+
+async def test_reads_past_the_readers_wait_with_no_thread_and_are_read_in_their_turn(
+    history: FlowHistory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11478: a thread for each waiting read grew with the requests while a share stalled."""
+    register(history, "swap", ONE)
+    history.set_details("swap", display_name="Nightly swap")
+    definitions = _definitions(history)
+    taken = threading.Semaphore(0)
+    answers = threading.Event()
+    real = history.revalidate
+
+    def revalidate() -> None:
+        taken.release()
+        assert answers.wait(60)
+        real()
+
+    monkeypatch.setattr(history, "revalidate", revalidate)
+    monkeypatch.setattr("scadbuddy.flows.definitions.DISPLAY_NAMES_TIMEOUT", 60.0)
+    before = set(threading.enumerate())
+    calls = [
+        asyncio.create_task(definitions.display_names({"swap"}))
+        for _ in range(3 * DISPLAY_NAMES_THREADS)
+    ]
+    try:
+        await asyncio.sleep(0)  # each call has asked for its read
+        readers = [
+            thread
+            for thread in threading.enumerate()
+            if thread not in before and thread.name == "flow-names"
+        ]
+        assert len(readers) == DISPLAY_NAMES_THREADS
+        for _ in readers:
+            assert await asyncio.to_thread(taken.acquire, timeout=30)
+        # A read whose caller left waits no longer.
+        left = calls.pop()
+        left.cancel()
+        await asyncio.wait([left])
+        assert len(definitions._names_waiting) == len(calls) - DISPLAY_NAMES_THREADS
+    finally:
+        answers.set()
+    assert await asyncio.gather(*calls) == [{"swap": "Nightly swap"}] * len(calls)
+    for thread in readers:
+        thread.join(60)
+    assert not any(thread.is_alive() for thread in readers)
 
 
 def test_the_umask_is_read_without_setting_it(

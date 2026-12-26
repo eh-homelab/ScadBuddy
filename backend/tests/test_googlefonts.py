@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from scadbuddy.library.googlefonts import (
     FontVariant,
     GoogleFontsClient,
     GoogleFontsError,
+    GoogleFontsRequestError,
     licence_slug,
     parse_developer_api,
     parse_family_metadata,
@@ -244,6 +246,31 @@ async def test_a_family_the_repository_does_not_carry_is_an_error() -> None:
     respx.get(url__startswith=REPO_BASE_URL).mock(return_value=httpx.Response(404))
     with pytest.raises(GoogleFontsError, match="google/fonts"):
         await GoogleFontsClient().fetch_family_files("Pacifico")
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "says"),
+    [
+        ({"return_value": httpx.Response(429)}, 429, "answered 429"),
+        ({"return_value": httpx.Response(503)}, 503, "answered 503"),
+        ({"side_effect": httpx.ReadTimeout("")}, None, "unreachable: ReadTimeout"),
+    ],
+)
+@respx.mock
+async def test_a_directory_that_refuses_is_not_read_as_a_missing_family(
+    answer: dict[str, Any], status: int | None, says: str
+) -> None:
+    """#11915: the font is there, so neither the next directory nor "not in the
+    repository" is the answer to a rate limit, a gateway's error or a timeout."""
+    respx.get(f"{REPO_BASE_URL}/ofl/pacifico/METADATA.pb").mock(**answer)
+    later = respx.get(url__startswith=f"{REPO_BASE_URL}/apache/").mock(
+        return_value=httpx.Response(404)
+    )
+    with pytest.raises(GoogleFontsRequestError, match=says) as caught:
+        await GoogleFontsClient().fetch_family_files("Pacifico")
+    assert caught.value.status == status
+    assert not caught.value.missing
+    assert not later.called
 
 
 @respx.mock

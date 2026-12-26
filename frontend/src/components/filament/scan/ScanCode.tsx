@@ -10,7 +10,7 @@ import { scanSearchPath, searchesSpools } from '../../../lib/scanSearch'
 import { CodeCard } from './CodeCard'
 import { SaveCode } from './SaveCode'
 import { formatName, useScanCamera } from './scanCamera'
-import { useShowCard } from './scanLog'
+import { codeScanLog, useShowCard } from './scanLog'
 import { AddressChip, ScanLogRow, SearchChip, ThingChips } from './ScanLogRow'
 import { useScanRouter } from './scanRouter'
 import { spoolOfResolved, useScanSpool } from './scanSpool'
@@ -82,12 +82,16 @@ export function ScanCode({ secondary = false }: { secondary?: boolean }) {
     if (busy) return
     setBusy(true)
     setError(null)
+    // A sign-out meanwhile: the answer is the signed-out person's, so it neither shows nor opens anything.
+    const from = codeScanLog.generation()
+    const signedOut = () => from !== codeScanLog.generation()
     let taken
     try {
       taken = await take()
+      if (signedOut()) taken = null
       if (taken) openScan(taken.scan.id)
     } catch (cause) {
-      setError(failureOf(cause, 'The scan did not go through'))
+      if (!signedOut()) setError(failureOf(cause, 'The scan did not go through'))
     } finally {
       setBusy(false)
     }

@@ -380,12 +380,13 @@ func (s *SearchIndex) renew(ctx context.Context) error {
 	for end := time.Now().Add(renewBudget); time.Now().Before(end); {
 		var file, generation int64
 		var offsets []int64
-		err := s.Pool.QueryRow(ctx, `WITH one AS (SELECT file_id, generation FROM fleet_transcript_text_chunks
-				WHERE version < $1 AND indexed_at IS NOT NULL LIMIT 1)
+		// The version is in the text: a plan for any version cannot use fleet_transcript_text_chunks_renew_idx.
+		err := s.Pool.QueryRow(ctx, fmt.Sprintf(`WITH one AS (SELECT file_id, generation FROM fleet_transcript_text_chunks
+				WHERE version < %[1]d AND indexed_at IS NOT NULL LIMIT 1)
 			SELECT file_id, generation, array_agg(byte_offset ORDER BY byte_offset) FROM (
 				SELECT i.file_id, i.generation, i.byte_offset FROM fleet_transcript_text_chunks i JOIN one USING (file_id, generation)
-				WHERE i.version < $1 AND i.indexed_at IS NOT NULL ORDER BY i.byte_offset LIMIT $2) i
-			GROUP BY file_id, generation`, searchTextVersion, renewBatch).Scan(&file, &generation, &offsets)
+				WHERE i.version < %[1]d AND i.indexed_at IS NOT NULL ORDER BY i.byte_offset LIMIT $1) i
+			GROUP BY file_id, generation`, searchTextVersion), renewBatch).Scan(&file, &generation, &offsets)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

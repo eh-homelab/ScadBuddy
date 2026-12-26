@@ -1,10 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { isUserOnly } from '../agent/dom'
-import { FOLDERS_POLL_MS } from '../components/fleet/useRemoteFolders'
+import { FOLDERS_POLL_MS, FOLDERS_POLL_READS, useRemoteFolders } from '../components/fleet/useRemoteFolders'
 import { LAPTOP } from '../mocks/features/fleet'
 import { listFolder, refuseRemoteFolders, remoteFolderChanges, reportFolder, setRemoteFoldersAbsent } from '../mocks/features/fleetRemoteFolders'
 import { refuseTmux, setFleetTmux } from '../mocks/features/fleetTmux'
+import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FleetPage } from './FleetPage'
 
@@ -48,6 +49,20 @@ it('adds a folder, shows how its server stands, changes its mode and removes it'
   await user.click(await within(dialog).findByRole('button', { name: `Remove ${DIR}` }))
   expect(await within(dialog).findByText('No folder yet.')).toBeInTheDocument()
   expect(remoteFolderChanges().at(-1)?.method).toBe('DELETE')
+})
+
+it('stops the quick reads of a folder that an old fleetd never reports', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  listFolder(LAPTOP.id, DIR)
+  let reads = 0
+  const count = ({ request }: { request: Request }) => { if (request.url.endsWith('/api/v1/fleet/remote-folders')) reads++ }
+  server.events.on('request:start', count)
+  onTestFinished(() => { server.events.removeListener('request:start', count) })
+  const { result } = renderHook(() => useRemoteFolders())
+  await act(() => result.current.load())
+  await act(() => vi.advanceTimersByTimeAsync(FOLDERS_POLL_MS * (FOLDERS_POLL_READS + 20)))
+  expect(reads).toBe(FOLDERS_POLL_READS + 1)
 })
 
 it('says under the machine how many are connected and which need a person', async () => {

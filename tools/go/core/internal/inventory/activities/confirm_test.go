@@ -656,7 +656,8 @@ func TestAMissingCatalogRowInAProposedTypeIsALineError(t *testing.T) {
 func TestALineWithNoItemIsALineError(t *testing.T) {
 	f := newFixture(t)
 	invoice := oneLine(f, supplier(f, "Acme"))
-	if got := confirmRefused(f, id(invoice), 409, "invoice_line_refused"); got["position"] != float64(1) {
+	if got := confirmRefused(f, id(invoice), 409, "invoice_line_refused"); got["position"] != float64(1) ||
+		got["detail"] != "line 1: it names no item and proposes none" {
 		t.Fatalf("%v", got)
 	}
 	nothingWasMade(f, id(invoice), 0)

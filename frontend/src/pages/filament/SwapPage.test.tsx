@@ -145,6 +145,61 @@ describe('SwapPage (#7168)', () => {
       expect(within(logOf()).getAllByRole('listitem')).toHaveLength(1)
     })
 
+    it('starts the swap over at a sign-out: no spool, no waiting move and the first step (#11586)', async () => {
+      await seedBoxes()
+      mockSignedIn()
+      const user = openWithPages()
+      await pickSpool(user, 'S-6')
+      await pickPlace(user, 'Dry box B')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await user.click(await screen.findByRole('button', { name: 'Move S-9 first' }))
+      expect(await screen.findByRole('heading', { name: 'Where does it go?' })).toBeInTheDocument()
+      expect(screen.getByText(/S-6 waits for Dry box B/)).toBeInTheDocument()
+      await act(() => signOut())
+      expect(screen.getByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Waiting' })).toBeNull()
+      expect(screen.queryByText(/S-6 waits for/)).toBeNull()
+      // The next person's spool waits for nothing that the last one named, so its place step can go back.
+      // The page keeps the way to name a spool (by hand), so the list is there with no press.
+      await user.click(await screen.findByRole('radio', { name: /^S-3\b/ }))
+      expect(await screen.findByRole('button', { name: 'Change spool' })).toBeInTheDocument()
+    })
+
+    it('lists no move that answers after a sign-out, and sends none of the moves that waited for it (#11586)', async () => {
+      await seedBoxes()
+      mockSignedIn()
+      const sent: string[] = []
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.post('/api/v1/filament/spools/:id/move', async ({ params }) => {
+          sent.push(String(params.id))
+          if (params.id === spoolId(9)) await held
+          return undefined
+        }),
+      )
+      const user = openWithPages()
+      await pickSpool(user, 'S-6')
+      await pickPlace(user, 'Dry box B')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await user.click(await screen.findByRole('button', { name: 'Move S-9 first' }))
+      await pickPlace(user, 'Shelf A')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await screen.findByRole('heading', { name: 'Moving…' })
+      await waitFor(() => expect(sent).toEqual([spoolId(6), spoolId(9)]))
+      await act(() => signOut())
+      release()
+      await waitFor(async () => expect((await getSpool(spoolId(9))).location_id).toBe(L.SHELF_A))
+      // The next person's own move comes after that answer. The way to name a spool is kept, as above.
+      await user.click(await screen.findByRole('radio', { name: /^S-3\b/ }))
+      await pickPlace(user, 'Dry box 1')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
+      expect(within(logOf()).getAllByRole('listitem')).toHaveLength(1)
+      expect(sent).toEqual([spoolId(6), spoolId(9), spoolId(3)])
+      expect(getToasts().map((one) => one.title)).toEqual(['Moved S-3'])
+    })
+
     it('asks before a link leaves a swap that a spool still waits in', async () => {
       await seedBoxes()
       const user = openWithPages()

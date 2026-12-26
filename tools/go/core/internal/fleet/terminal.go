@@ -507,8 +507,8 @@ func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, str
 // sweep closes every open terminal whose row went unseen for terminalUnseen: the pod that held
 // it is gone, and it would count against the limits for ever. A row another sweep holds is
 // skipped, so sweeps at once never wait on each other. Each row it closes gets its close audit,
-// for the row's own person, with the reason closed and null byte counts: the counts were in the
-// gone pod's memory.
+// for the row's own person, with the reason closed, `by` sweep, since that person closed nothing,
+// and null byte counts: the counts were in the gone pod's memory.
 func (t *Terminals) sweep(ctx context.Context, tx pgx.Tx, now time.Time) error {
 	rows, err := tx.Query(ctx, `UPDATE fleet_terminals SET closed_at = $1, close_reason = 'closed'
 		WHERE id IN (SELECT id FROM fleet_terminals WHERE closed_at IS NULL AND seen_at < $2
@@ -529,7 +529,7 @@ func (t *Terminals) sweep(ctx context.Context, tx pgx.Tx, now time.Time) error {
 		return err
 	}
 	for _, s := range closed {
-		detail, err := json.Marshal(map[string]any{"phase": "close", "reason": "closed",
+		detail, err := json.Marshal(map[string]any{"phase": "close", "reason": "closed", "by": "sweep",
 			"terminal_id": s.id, "session_id": s.session, "machine_id": s.machine,
 			"bytes_in": nil, "bytes_out": nil, "seconds": int64(now.Sub(s.opened).Seconds())})
 		if err != nil {
