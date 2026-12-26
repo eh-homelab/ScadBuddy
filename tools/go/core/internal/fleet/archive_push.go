@@ -10,6 +10,10 @@ package fleet
 // does not wait for the push: a machine that never comes back can still have its sessions
 // archived.
 //
+// An unanswered row has no time limit, since core cannot tell a machine that is gone from one that
+// was off for months. A person who forgets a machine deletes its rows with its sessions
+// (secrets/fleet_forget.go).
+//
 // Clearing the mark (a person, `fleetd unarchive`, or the session running again) ends the push
 // of an archived session (endArchivePush).
 
