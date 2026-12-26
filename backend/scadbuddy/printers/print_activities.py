@@ -121,7 +121,7 @@ from scadbuddy.printers.virtual_dispatch import (
     queued_subtask_name,
     vp_address,
 )
-from scadbuddy.rack.direct import SlicedFor, direct_unit, hotend_refusals
+from scadbuddy.rack.direct import direct_unit, file_refusals
 from scadbuddy.rack.rank import rack_serials
 from scadbuddy.rack.usage import (
     LanRackUsage,
@@ -1213,38 +1213,16 @@ class LanActivities:
 
     @staticmethod
     def _refuse_hotends(row: PrinterRow, printer: PrinterStatus, input: LanPrintInput) -> None:
-        """Refuse a start on a direct rack (the H3C, `rack/direct.py`) unless every filament
-        the file prints is in an AMS-3H slot whose hotend is the one it was sliced for. The
-        file itself says which nozzle that is: the slicer can give two filaments of one
-        print different flows. Nothing is guessed: a file that does not say, one for another
-        kind of printer, or a printer that reports no AMS-3H is refused too (#10333)."""
+        """Refuse a start on a direct rack (the H3C) unless every filament the file prints is
+        in an AMS-3H slot whose hotend is the one it was sliced for (`rack.direct`
+        ``file_refusals``). The print check judges a file sliced already by the same rule."""
         rack = input.uploaded.rack
-        if direct_unit(printer) is None:
-            refused = [f"{row.name} reports no AMS-3H, so its hotends' slots are not known."]
-        elif rack is None or not rack.direct:
-            refused = [
-                f"The sliced file does not say which of {row.name}'s nozzles each filament"
-                " is for. Slice it for this printer, then print again."
-            ]
-        else:
-            trays = {slot.slot_id: slot.spool_id for slot in input.plan.slots}
-            refused = [
-                f"Filament {filament.slot_id} has no AMS slot chosen."
-                for filament in rack.filaments
-                if filament.slot_id not in trays
-            ] + hotend_refusals(
-                printer,
-                [
-                    SlicedFor(
-                        filament.slot_id,
-                        trays[filament.slot_id],
-                        filament.group.nozzle_diameter,
-                        filament.group.volume_type,
-                    )
-                    for filament in rack.filaments
-                    if filament.slot_id in trays and filament.group is not None
-                ],
-            )
+        refused = file_refusals(
+            printer,
+            row.name,
+            {slot.slot_id: slot.spool_id for slot in input.plan.slots},
+            None if rack is None else rack.slot_nozzles,
+        )
         if refused:
             raise _refused(" ".join(refused), status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
 
