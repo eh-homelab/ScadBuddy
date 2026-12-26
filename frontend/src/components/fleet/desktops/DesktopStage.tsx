@@ -37,6 +37,8 @@ export function DesktopStage({
   stage: RefObject<HTMLDivElement | null>
 }) {
   const box = useRef<HTMLDivElement>(null)
+  // The keys that are down, by where they are on the keyboard: what each went down as.
+  const pressed = useRef(new Map<string, string>())
   const [room, setRoom] = useState({ width: 0, height: 0 })
   const wheel = useMemo(() => new WheelTurns(), [])
   const move = useRef<{ at: Point; buttons: number; frame: number }>(undefined)
@@ -198,14 +200,22 @@ export function DesktopStage({
     if (event.nativeEvent.isComposing) return
     // The paste comes as a paste event, whose text is typed.
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'v') return
-    const key = keyOf(event.key)
+    const down = event.type === 'keydown'
+    // A key goes up as what it went down as: with Shift let go first, "A" goes up as "a".
+    const was = pressed.current.get(event.code)
+    const key = down ? keyOf(event.key) : (was ?? keyOf(event.key))
     if (!key) return
     event.preventDefault()
     event.stopPropagation()
-    if (event.type === 'keydown' && held.length > 0 && !['Shift', 'Control', 'Alt', 'Meta'].includes(key)) {
+    if (!down) pressed.current.delete(event.code)
+    else if (was !== undefined && was !== key) send({ type: 'key', key: was, down: false })
+    if (down && held.length > 0 && !['Shift', 'Control', 'Alt', 'Meta'].includes(key)) {
       send(...stroke(key, held))
       onHeld([])
-    } else send({ type: 'key', key, down: event.type === 'keydown' })
+      return
+    }
+    if (down) pressed.current.set(event.code, key)
+    send({ type: 'key', key, down })
   }
 
   const fit = size && room.width > 0 ? Math.min(room.width / size.width, room.height / size.height) : 0
@@ -224,7 +234,10 @@ export function DesktopStage({
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={onKey}
       onKeyUp={onKey}
-      onBlur={() => send({ type: 'release' })}
+      onBlur={() => {
+        pressed.current.clear()
+        send({ type: 'release' })
+      }}
       onPaste={(event: ClipboardEvent<HTMLDivElement>) => {
         event.preventDefault()
         onPaste(event.clipboardData.getData('text/plain'))
