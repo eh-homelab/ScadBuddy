@@ -581,22 +581,21 @@ class S3ContentBackend:
         """``length`` bytes from ``start``, in one ranged GET: fewer where the object ends
         first and none where it ends before ``start``, as a file's read answers."""
         async with self._lease() as client:
-            try:
-                body = await self._get_object(
-                    client, backend_id, Range=f"bytes={start}-{start + length - 1}"
-                )
-            except ClientError as error:
-                if _code(error) in _PAST_THE_END:
-                    return b""
-                raise
+            body = await self._get_object(
+                client, backend_id, Range=f"bytes={start}-{start + length - 1}"
+            )
+            if body is None:
+                return b""
             async with body:
                 data: bytes = await body.read()
             return data
 
     async def _get_object(self, client: S3Client, backend_id: str, **options: Any) -> Any:
-        """The object's body, not read yet. The span is the request up to its headers
-        only: one held across `download`'s ``yield`` would be current in its consumer.
-        The consumer's own span (the download cache's) covers the body's read."""
+        """The object's body, not read yet, or ``None`` for a ``Range`` that starts past the
+        object's end: an answer, which does not fail the request's span. The span is the
+        request up to its headers only: one held across `download`'s ``yield`` would be
+        current in its consumer. The consumer's own span (the download cache's) covers the
+        body's read."""
         key = self._key(backend_id)
 
         async def get() -> Any:
@@ -609,6 +608,9 @@ class S3ContentBackend:
                     if _missing(error):
                         current.set_attribute("scadbuddy.blob_found", False)
                         raise BlobMissingError(backend_id) from None
+                    if "Range" in options and _code(error) in _PAST_THE_END:
+                        current.set_attribute("scadbuddy.past_the_end", True)
+                        return None
                     raise
                 current.set_attribute("scadbuddy.bytes", response["ContentLength"])
             return response["Body"]

@@ -3063,6 +3063,7 @@
     "entity_property.changed",
     "entity_property_schema.changed",
     "finder_definition.changed",
+    "fleet.desktop",
     "fleet.message",
     "fleet.session_files",
     "fleet.shell",

@@ -97,7 +97,13 @@ func (l *logins) dialTerminalWith(header http.Header, path string) (*websocket.C
 // refusedTerminal fails the test unless the browser's socket is refused before its upgrade.
 func (l *logins) refusedTerminal(name, cookie, origin, session string) {
 	l.t.Helper()
-	conn, res, err := l.dialTerminal(cookie, origin, terminalPath(session))
+	l.refusedTerminalPath(name, cookie, origin, terminalPath(session))
+}
+
+// refusedTerminalPath is refusedTerminal of the socket at path.
+func (l *logins) refusedTerminalPath(name, cookie, origin, path string) {
+	l.t.Helper()
+	conn, res, err := l.dialTerminal(cookie, origin, path)
 	if err == nil || conn != nil || res == nil || (res.StatusCode != 401 && res.StatusCode != 403) {
 		l.t.Errorf("%s: upgraded or not refused: %v %v", name, err, res)
 	}

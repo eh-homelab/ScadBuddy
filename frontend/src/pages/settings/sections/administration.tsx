@@ -386,6 +386,19 @@ export function Component() {
         />
       </FieldRow>
       <FieldRow
+        id="setting-fleet_desktops"
+        {...docOf(form.settings, 'fleet_desktops')}
+        error={errors.fleet_desktops}
+      >
+        <SwitchField
+          id="setting-fleet_desktops"
+          label="Let people open remote desktops"
+          userOnly={false}
+          checked={value('fleet_desktops') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_desktops', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
         id="setting-fleet_tmux_any_person"
         {...docOf(form.settings, 'fleet_tmux_any_person')}
         error={errors.fleet_tmux_any_person}

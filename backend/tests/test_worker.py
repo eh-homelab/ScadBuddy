@@ -2679,6 +2679,35 @@ async def test_readyz_waits_for_the_queue_to_route_to_the_build(tmp_path: Path) 
     assert answer.status_code == 200 and answer.json()["task_queue"] == "projects"
 
 
+async def test_a_settings_read_that_hangs_does_not_hold_the_workers_healthz(tmp_path: Path) -> None:
+    """#11981: the read asks the API, which needs the database; the liveness probe has 5 s."""
+
+    class Hung(StoreSettingsSource):
+        async def _read(self) -> RenderStoreSettings:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    source = Hung(ttl=0)
+    source.seed(RenderStoreSettings())
+    app = worker_module._health_app(
+        Settings(
+            data_dir=tmp_path,
+            database_url=UNUSED_DATABASE_URL,
+            temporal_address=UNUSED_TEMPORAL_ADDRESS,
+        ),
+        Metrics(),
+        cast(StoreBundle, SimpleNamespace(backend="s3", source=source)),
+        "render",
+        "scadbuddy-render",
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://worker") as http:
+        answer = await asyncio.wait_for(http.get("/healthz"), 2)
+    assert answer.status_code == 200 and answer.json()["store"]["backend"] == "s3"
+    assert source._refreshing is not None
+    source._refreshing.cancel()
+
+
 @pytest.mark.requires_postgres
 @pytest.mark.requires_temporal
 async def test_the_render_workers_readyz_waits_for_the_render_queue_to_route_to_it(

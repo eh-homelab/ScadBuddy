@@ -16,7 +16,7 @@ pnpm exec playwright test         # msw-mocked e2e against `pnpm preview` of the
 CI runs the lint, typecheck and build in the `frontend` job, the unit tests in three
 `frontend-unit` jobs (`pnpm test --shard=N/3`; in one job they took 11 to 16 minutes and
 cancelled it at 20, #6783), and Playwright
-in three `frontend-e2e` jobs of its own (`--shard=N/3`, one worker each);
+in three `frontend-e2e` jobs of its own (`--shard=N/3`, with the CI worker count of `workers` in `playwright.config.ts`);
 `frontend-e2e-split` checks that the three selections add up to the whole `--list` and
 that each shard ran what it selected, as `backend-pytest-split` does.
 `e2e/real-backend.spec.ts` skips unless `E2E_BASE_URL` points at a running container.
@@ -523,6 +523,11 @@ same way, `vite.config.ts`).
   the person scrolled up. Each message is drawn as text (`chatText.ts` `textParts` links
   `owner/repo#N`). `chat/seen.ts` keeps in the browser what the person saw. Mocks
   `src/mocks/features/fleetChat.ts` (`postChatMessage`, `refuseChat`); e2e `e2e/fleet.spec.ts`.
+- Remote desktops (#11899): `pages/FleetDesktopsPage.tsx` (the setting, a typed host, the saved
+  connections with the fleet's machines, the open desktops) and `pages/FleetDesktopPage.tsx` (one of them:
+  `components/fleet/desktops/`, MJPEG in an `<img>` and an input socket). Types by hand in
+  `api/fleetDesktops.ts`; mocks `mocks/features/fleetDesktops.ts`. A password goes in an open's body only.
+  Doc [fleet-desktops.md](../docs/features/fleet-desktops.md).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows

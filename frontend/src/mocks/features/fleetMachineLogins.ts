@@ -6,7 +6,8 @@ import { BUILDER, LAPTOP } from './fleet'
  * #11537, #11538 — core's machine logins (`tools/go/core/internal/secrets/fleet_machine_login.go`).
  * The laptop uses `Work`, the builder `Spare`; `Weekend` is free, `Team` is at its limit, `Old` is
  * disabled and `CI` was captured on the builder. The mock's fleetd never runs a choice: a test calls
- * `ranLoginChoice` for that. `limitLogin(id)` puts a login at its usage limit. `refuseMachineLogins()`
+ * `ranLoginChoice` for that. `limitLogin(id)` puts a login at its usage limit, and `planLogin(id, plan)`
+ * gives one an account type. `refuseMachineLogins()`
  * says that the machines are another person's, and answers a change 403 `login-not-allowed`.
  * `setMachineLoginsAbsent()` answers as a core that does not serve them.
  */
@@ -81,6 +82,11 @@ export function captureLoginsOnBuilder() {
 
 export function limitLogin(id: string) {
   logins = logins.map((known) => (known.id === id ? { ...known, state: 'cooling_down', recovers_at: inTwoHours() } : known))
+}
+
+/** ScadBuddy read the account type of the login, and no email with it. */
+export function planLogin(id: string, plan: string) {
+  logins = logins.map((known) => (known.id === id ? { ...known, email: null, subscription_type: plan } : known))
 }
 
 /** fleetd ran the machine's waiting choice, with this result in each config dir. */

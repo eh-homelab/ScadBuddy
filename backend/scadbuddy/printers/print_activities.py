@@ -1031,8 +1031,10 @@ class LanActivities:
         info = activity.info()
         held = bool(info.heartbeat_details and info.heartbeat_details[0])
         retried = info.attempt > 1
-        # When the printer itself last said that it prints; ``None`` asks it.
+        # When the printer itself last said that it prints, by this host's clock; ``None``
+        # asks it. ``since`` is the time of the report its watch kept then, by the watch's.
         asked: datetime | None = None
+        since: datetime | None = None
         while True:
             ahead = await self._moved_ahead(input.printer, input.run_id, held)
             if ahead is True or (held and ahead is None):
@@ -1041,10 +1043,17 @@ class LanActivities:
             elif not (held or retried):
                 return held
             else:
-                prints = None if asked is None else await self._stored_prints(input.printer, asked)
+                prints = (
+                    None
+                    if asked is None
+                    else await self._stored_prints(input.printer, asked, since)
+                )
                 if prints is None:
                     prints = await self._prints(input.printer)
-                    asked = datetime.now(UTC)
+                    if prints:
+                        asked = datetime.now(UTC)
+                        stored = await self._stored(input.printer)
+                        since = None if stored is None else stored[1]
                 if not prints:
                     return held
             held = True
@@ -1077,19 +1086,25 @@ class LanActivities:
             return True
         return busy_with(report.print, report.received_at, plate_clear=False) is not None
 
-    async def _stored_prints(self, printer: str, asked: datetime) -> bool | None:
+    async def _stored(self, printer: str) -> tuple[dict[str, Any], datetime] | None:
+        """The report ``printer``'s watch keeps, with when the watch saw it."""
+        reports = self.d.reports
+        if reports is None:
+            return None
+        return await heartbeating(asyncio.to_thread(reports.get, printer), details=(True,))
+
+    async def _stored_prints(
+        self, printer: str, asked: datetime, since: datetime | None
+    ) -> bool | None:
         """Whether ``printer``, which said at ``asked`` that it prints or gave no answer,
         prints now: by the report its watch keeps, so a print of hours opens no connection at
-        each poll. Only a report newer than ``asked`` can say that the print ended. With none, it
-        prints until ``asked`` is `STALE_AFTER` old, then ``None``: ask the printer again."""
-        reports = self.d.reports
-        stored = (
-            None
-            if reports is None
-            else await heartbeating(asyncio.to_thread(reports.get, printer), details=(True,))
-        )
+        each poll. Only a report newer than ``since``, the one kept once the printer had
+        answered, can say that the print ended: both times are the watch's, whose host's clock
+        may run ahead of this one's (`reports.FUTURE_TOLERANCE`, #11969). With none, it prints
+        until ``asked`` is `STALE_AFTER` old, then ``None``: ask the printer again."""
+        stored = await self._stored(printer)
         oldest = datetime.now(UTC) - STALE_AFTER
-        if stored is not None and stored[1] > max(asked, oldest):
+        if stored is not None and stored[1] > oldest and (since is None or stored[1] > since):
             return busy_with(*stored, plate_clear=False) is not None
         return True if asked > oldest else None
 

@@ -80,6 +80,8 @@ expect "false false false true false true true false" frontend/src/agent/chat/pr
 expect "false false false true false true true false" frontend/src/api/sessionTurn.ts
 expect "false false false true false true false false" frontend/src/components/Nav.tsx
 expect "false false false true false true false false" tools/go/core/internal/inventory/routes/problems.go
+expect "false false false true false true false false" tools/go/fleetd/testdata/made-again-vectors.json
+expect "false false false true false false false false" tools/go/fleetd/testdata/registry-vectors.json
 expect "false false false false true false false false" app/ScadBuddy/MainPage.xaml.cs
 expect "false false false false true false false false" app/ScadBuddy/Resources/Raw/nfc-polyfill.js
 expect "false false false false false false false true" app/CLAUDE.md

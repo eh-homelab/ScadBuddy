@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -276,7 +277,7 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "hostname", "os", "os_user", "service_version")
+	b, err := crud.ReadBody(r, "hostname", "os", "os_user", "service_version", "address")
 	if err != nil {
 		return nil, err
 	}
@@ -284,6 +285,11 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 	os := b.Match("os", 1, 100, plainPattern)
 	user := b.Match("os_user", 1, 64, plainPattern)
 	version := b.Match("service_version", 1, 64, versionPattern)
+	// The machine's address on its own network; an older fleetd sends none.
+	address := b.TextOr("address", "", 0, 45)
+	if a, err := netip.ParseAddr(address); address != "" && (err != nil || a.Zone() != "" || !a.IsGlobalUnicast()) {
+		b.Fail([]string{"address"}, "an address is a unicast IP address")
+	}
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -298,6 +304,9 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 					VALUES ($1, $2, $3, $4, $5, $6)
 				ON CONFLICT (id) DO NOTHING
 				RETURNING `+machineColumns, id, hostname, os, user, version, own.token).Scan(m.targets()...)
+			if err == nil {
+				return keepAddress(ctx, tx, id, address)
+			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -318,15 +327,31 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 		if err := f.mayTake(ctx, tx, owned, own); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `UPDATE fleet_machines AS m SET hostname = $2, os = $3, os_user = $4,
+		if err := tx.QueryRow(ctx, `UPDATE fleet_machines AS m SET hostname = $2, os = $3, os_user = $4,
 				service_version = $5, token_id = $6, last_seen = now(), updated_at = now()
 			WHERE id = $1
-			RETURNING `+machineColumns, id, hostname, os, user, version, own.token).Scan(m.targets()...)
+			RETURNING `+machineColumns, id, hostname, os, user, version, own.token).Scan(m.targets()...); err != nil {
+			return err
+		}
+		return keepAddress(ctx, tx, id, address)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// keepAddress keeps the address that a machine reported, for its remote desktop (desktop_connections.go).
+// None keeps the last one, and before the migration there is nowhere to keep it.
+func keepAddress(ctx context.Context, tx pgx.Tx, id, address string) error {
+	if address == "" {
+		return nil
+	}
+	if ready, err := migrated(ctx, tx, &desktopsReady, desktopsMigration); err != nil || !ready {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE fleet_machines SET address = $2 WHERE id = $1 AND address <> $2`, id, address)
+	return err
 }
 
 // mayTake is nil when own may write a machine that the token owned registered: own is that

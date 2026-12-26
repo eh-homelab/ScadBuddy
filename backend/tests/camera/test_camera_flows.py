@@ -137,9 +137,10 @@ async def test_a_camera_flow_asks_again_for_a_call_that_was_lost() -> None:
         (["ToolFailedError: make the timelapse failed (HTTP 422, no_layers)"], 1),
         (["ToolFailedError: print_timelapse_make was not run: it is no longer offered"], 1),
         (["ToolApprovalDenied: the grant does not admit this call"], 1),
+        (["ToolFailedError: recording_open: the print still records"], 1),
         ([LOST] * (len(builtin_flows.ASK_AGAIN_S) + 1), len(builtin_flows.ASK_AGAIN_S) + 1),
     ],
-    ids=["refused", "not run", "not approved", "lost every time"],
+    ids=["refused", "not run", "not approved", "refused by slug", "lost every time"],
 )
 async def test_a_camera_flow_fails_on_a_refusal_or_when_every_call_is_lost(
     failures: list[str], asked: int

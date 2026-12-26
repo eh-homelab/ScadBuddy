@@ -495,7 +495,8 @@ its `session_id`, `handle`, `last_seen` (the newest host's) and `hosts`, one per
 the most recently seen first: each host with its machine and its credential's `id`,
 `name`, `kind` and `last4` only, joined from `ai_credentials`, never a secret column. Caller `fleet-rotator` (scope `crud.fleet-rotator`),
 under `/api/v1/internal/crud/fleet-rotator`, writes `PUT /machines/{id}` (the id is 64
-lower-case hex: a SHA-256, never the raw machine id) and `PUT
+lower-case hex: a SHA-256, never the raw machine id; an optional `address`, the machine's on its own
+network, is for its remote desktop, and left out the last one stays) and `PUT
 /machines/{machine_id}/sessions/{session_id}` (the session's row on that machine, keyed by
 both ids; the whole row: an optional field left out is cleared). A session `PUT` makes the
 session's fleet agent as `touch` does (409 `handle-taken`), needs its machine (404
@@ -1032,6 +1033,8 @@ The folders of a machine in which its fleetd keeps a `claude remote-control` ser
 - fleetd reads its machine's list with its rescan poll (`remote_folders: [{id, dir, mode, paused}]`; left
   out before the migration is applied). `paused` says that fleetd starts no server there and leaves the
   one that runs: `fleet_tmux_spawn` is off, or the person who set the folder no longer passes the person check.
+  The same poll carries `reopen_sessions`, which is `fleet_tmux_spawn`: whether fleetd may open the machine's
+  sessions again after a reboot (#11817, spec §5g).
 - `PUT …/fleet-rotator/machines/{machine_id}/remote-folders {folders: [{id, state, reason?}]}`: fleetd's
   report: `starting`, `connected`, `waiting-for-person`, `waiting-for-idle`, `other-server` or `failed`. An
   id that is not on the machine's list is left out.
@@ -1061,7 +1064,7 @@ setting); a read of an action already asked for needs no setting, but a read of 
   `approval-mismatch`. An approval by another agent is 403 `approval-not-a-person`. One from a browser that is
   not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
   `approver-signed-out`; an action whose page route sets no `PersonAlso` (the shells, the summary) never takes it.
-- `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
+- `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=&approval=&no_output=` (another name is a 422): the asker's own action: the approval's state, then
   `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
 
 An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
@@ -1522,6 +1525,48 @@ The bus event `fleet.snippet` has the snippet's id and name and an `action`: `cr
 `scadbuddy.fleet.snippets.operations` (by `operation`, and `ran` on a use) and
 `scadbuddy.fleet.snippets.saved`; no label names a person or a snippet.
 
+#### Remote desktops (#11898)
+
+A person sees and uses a computer's desktop over RDP or VNC from the Fleet page
+(`internal/fleet/desktops.go`, `desktop_connections.go`, migration
+`20261226T0301Z_fleet_desktops.sql`). The desktop service (`tools/go/fleetdesktop`) holds each
+connection and answers the picture as MJPEG; core checks the person, keeps the connections they
+saved and passes the picture and their input on. `SCADBUDDY_FLEET_DESKTOP_URL` names the service's
+pods, a comma list of `https` base URLs in a fixed order: a desktop's id starts with its pod's place in it.
+`SCADBUDDY_FLEET_DESKTOP_TLS_DIR` is a directory with core's client certificate (`tls.crt`, `tls.key`), by which
+the service knows core, and the CA of the service's (`ca.crt`), by which core knows the service before it
+sends a password (`desktop_tls.go`). Core reads them for each connection. Unset, the routes
+answer `desktops-unset`.
+The stored setting `fleet_desktops` gates it, off by default and changed only by a person. The routes
+are in area `fleet-logins` and take only a person signed in themselves: they set no `PersonAlso`.
+
+- `GET /api/v1/fleet/desktops` answers `{enabled, available, complete, connections, desktops}`:
+  whether the setting is on, whether a service is set up, whether each of its pods answered, the person's
+  saved connections and their open desktops. Every fleet machine the person may command is a
+  connection from the start, with `id` null, `machine_id`, and the address its fleetd reported, else its
+  hostname.
+- `POST /api/v1/fleet/desktops {protocol, host, port, username?, domain?, password?, certificate?, width?,
+  height?, quality?, save?}` opens one and answers `{desktop, connection}`. `save` (`{id}`, `{machine_id}`
+  or `{name}`) keeps the connection once the desktop is open; a `name` you have for the same place is that connection. A refusal's `reason` is `desktops-off`,
+  `desktops-unset`, `desktops-unreachable`, or the service's own (`login-failed`, `unreachable`, …).
+  `certificate-changed` carries the machine's new `certificate`: the open with it accepts it. With no
+  `certificate`, the one of a saved connection to the same place counts.
+- `GET …/{desktop_id}/picture` streams `multipart/x-mixed-replace` JPEG frames for an `<img>`,
+  `GET …/{desktop_id}/still` is one JPEG, and `DELETE …/{desktop_id}` ends the desktop, with the setting
+  off too.
+- `GET …/{desktop_id}/input` (WebSocket) takes the page's pointer, keys and text, from ScadBuddy's
+  own origins only, and answers the desktop's state. The caller and the setting are checked again
+  every `terminalRecheck`, as the picture's are.
+- `POST …/connections`, and `PUT` and `DELETE …/connections/{connection_id}`, save, change and delete
+  a connection: `{name, protocol, host, port, username?, domain?}`, with `machine_id` on a create for what
+  the person changes of a machine's (deleting it goes back to the machine's own). Reasons:
+  `unknown-connection`, `connection-name`, `too-many-connections`, `unknown-machine`.
+
+A password goes to the service and is in no row, event, audit, log or error. Each open, refusal and
+close, and each change of a connection, is audited (`fleet.desktop-open`, `-refused`, `-close`,
+`-connection-save`, `-connection-delete`) with the host, the port and the user name. The bus event
+`fleet.desktop` has an `action` (`opened`, `closed`, `saved`, `deleted`) and a name.
+
 #### The session page's reads (#9414)
 
 The same readers (class `fleet.transcripts`) read a session as the Fleet session page shows it
@@ -1549,8 +1594,10 @@ credential is redacted is not found by its real name, and two files shown alike 
 
 `unredacted=true` (#11815) on the page's `events` and `touches/edits` shows a session's reader the texts as they are. The
 agent's reads, and `GET /fleet/actions/{id}` for a command's output, do so for `approval=<id>` (#11837): an `ai_approvals` row
-that this asker used for this tool within `approvalFresh`, approved in the browser by a person signed in (403
-`approval-not-used`, `approver-signed-out`). A read then covers that person's sessions alone, and a command's output
+that this asker (its kind and id) used for this tool within `approvalFresh`, approved in the browser by a person signed in (403
+`approval-not-used`, `approver-signed-out`), for this very call: core makes the tool's input again from the path and the query
+(`approvedInput`) and compares its hash with the row's, so another session, action, file or page is 403 `approval-mismatch`,
+and the same call may come again. A read then covers that person's sessions alone, and a command's output
 needs a person who may read the shell on its page (403 `approver-not-owner`); its audit row is theirs. Nothing is
 withheld then, and `file` pages through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count
 bytes). The agent has such an approval only for a call that a person approved (`agent/src/tools/pinnedOutward.ts`).

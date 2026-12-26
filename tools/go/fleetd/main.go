@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/afterboot"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/remotecontrol"
@@ -446,7 +447,7 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	var settings *settingsRead
 	rep := report.New(client, m, cfg.Refresh)
-	rep.Address = func() string { return discover.OutboundAddress(serverOf(cfg.API)) }
+	rep.Address = func(ctx context.Context) string { return discover.OutboundAddress(ctx, serverOf(cfg.API)) }
 	rep.Keep(filepath.Join(cfg.StateDir, "sessions-known.json"))
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
@@ -486,6 +487,9 @@ func run(cfg config, stderr io.Writer) int {
 			Tmux: tmux.Exec{}, Home: homeDir(), ConfigDir: cfg.ConfigDirs[0], Off: cfg.NoTmux,
 			StateFile: filepath.Join(cfg.StateDir, "remote-control.json")}).Step
 	}
+	reopen := afterboot.New(afterboot.Options{Tmux: tmux.Exec{}, Home: homeDir(), Off: cfg.NoTmux,
+		StateFile: filepath.Join(cfg.StateDir, "sessions-running.json")})
+	opts.Reopen = reopen.Step
 	// The live terminals (#11247) start after the first scan, so their sweep of the viewer
 	// sessions a crash left behind sees every tmux server a live session runs on.
 	firstScan := make(chan struct{})
@@ -541,6 +545,7 @@ func run(cfg config, stderr io.Writer) int {
 			}
 			liveRows.Store(&live)
 			scanned.Store(&found.Rows)
+			reopen.Seen(live)
 			err := rep.Report(ctx, found.Rows)
 			latest(scans, found)
 			firstScanOnce.Do(func() { close(firstScan) })
@@ -576,7 +581,7 @@ func run(cfg config, stderr io.Writer) int {
 
 // tmuxCommandsOff is startRotator's log line when the rotator is off: the tmux command queue
 // runs only from the rotator's watch of the rescans (#9413).
-const tmuxCommandsOff = "fleetd: tmux commands are off because the rotator is off: every spawn and send on this machine waits until core marks it expired"
+const tmuxCommandsOff = "fleetd: tmux commands and Remote Control servers are off because the rotator is off: every spawn and send on this machine waits until core marks it expired, no folder gets a server, and no session opens again after a reboot"
 
 // startRotator makes the rotator, starts the read of core's settings, and starts the rotator's
 // loop on rows and its watch of the machine's rescans (#9297), which end with ctx. It does not wait for the read, so a core that does not

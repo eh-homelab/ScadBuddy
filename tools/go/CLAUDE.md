@@ -75,7 +75,9 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   token), `internal/tmux` (a session's tmux pane from `/proc`, the typed text, a new detached
   session, `/remote-control` after a rotation, over a `Runner` that tests fake, #9413),
   `internal/tmuxcmd` (core's command queue: list, claim, run, report; `adopt.go` brings a session
-  into tmux, and never while its old process lives) and `internal/terminal`
+  into tmux, and never while its old process lives), `internal/remotecontrol` (a `claude remote-control`
+  server in each folder a person listed, #11804), `internal/afterboot` (the sessions that ran before a
+  reboot, opened again, #11817) and `internal/terminal`
   (live terminals, #11247: core's control socket, a viewer session that holds only the
   session's window, a tmux client of it in a PTY, and the stream of its bytes) and `internal/shell`
   (`fleetd shell`, the pane's program of a recorded shell, #11495: a PTY, its asciicast v3 recording
@@ -152,6 +154,11 @@ within `--update-interval`.
   `Dockerfile`'s `camera-edge` image (stage `camera-mjpeg-build`), not an image of its own;
   core's `internal/cameralive` is its browser route (`docs/features/printer-cameras.md`,
   "MJPEG"). Its real-ffmpeg test skips without `ffmpeg` on `PATH`.
+  `fleetdesktop/` is the Fleet's remote desktops (#11897): `scadbuddy-fleet-desktop`, which opens a
+  desktop at a host and port over RDP or VNC and serves it as MJPEG, and `helper/deskview.c`, its C
+  client over FreeRDP and libvncclient, one process per desktop. `tools/go/fleet/Dockerfile` builds
+  both into the fleet image, so it is no image of its own (its command is under `cmd/`); README
+  there. Its tests against real servers skip without a built `deskview` in `DESKVIEW`.
   `gooeypages/` is ScadBuddy's Gooey pages that run in the browser (#11784), and the printers' notices that core's `internal/devices` also runs for the phone (`GET /api/v1/devices/notices`, #11911): one Go program for the browser,
   `cmd/gooeypages`, compiled for `GOOS=js GOARCH=wasm` by `frontend/scripts/gen-gooey.mjs`
   (in the image, by the root `Dockerfile`'s `gooey-pages` stage), not an image of its own.

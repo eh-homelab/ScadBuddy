@@ -100,6 +100,11 @@ describe('the reads of a fleet session', () => {
     expect(asks).toEqual([])
     await tool(name).execute(shown, { ...ctx(), approvedByPerson: true, approvalId })
     expect([asks[0]!.searchParams.get('approval'), asks[0]!.searchParams.has('unredacted')]).toEqual([approvalId, false])
+    // #11978: core makes the approved input again from the request, so all of it is there, under its own names.
+    const { session_id, action_id, ...rest } = tool(name).parse(input)
+    const sent = [...asks[0]!.searchParams].filter(([key]) => !['approval', 'on_behalf_of', 'asked_by_kind', 'asked_by_id'].includes(key))
+    expect(Object.fromEntries(sent)).toEqual(Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, String(value)])))
+    expect(asks[0]!.pathname).toContain(String(session_id ?? action_id ?? '/ended-sessions'))
   })
 
   // #11837: core checks who gave that approval, so confirm_action hands on its id.

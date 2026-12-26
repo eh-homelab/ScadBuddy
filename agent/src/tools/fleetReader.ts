@@ -44,7 +44,11 @@ export const UNREDACTED = z
   .optional()
   .describe('Show credentials and withheld texts as they are. The person whose session or command it is must approve that call in the ScadBuddy UI, signed in; leave it out unless the user asks')
 
-/** The query of `unredacted`: the approval of the call, which core checks for its person (#11837). */
+/**
+ * The query of `unredacted`: the approval of the call, which core checks for its person (#11837) and its input
+ * (#11978). Core makes that input again from the request, so the tool sends each parsed argument under its own name
+ * and with its own value (assistant_reads.go `approvedInput`).
+ */
 export function unredactedQuery(unredacted: boolean | undefined, ctx: ToolContext): { approval?: string } {
   if (unredacted !== true) return {}
   if (ctx.approvedByPerson !== true || ctx.approvalId === undefined) {

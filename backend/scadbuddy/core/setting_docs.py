@@ -631,8 +631,10 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "fleet_tmux_spawn": SettingDoc(
             "Let people start fleet tmux sessions",
             "On, a person may ask a fleet machine on the Fleet page to start Claude Code in a new"
-            " tmux session, in a directory where a session of that machine already ran. Off, the"
-            " API refuses every such request.",
+            " tmux session, in a directory where a session of that machine already ran, and may"
+            " list the folders where its fleetd keeps a Remote Control server. After a machine"
+            " reboots, its fleetd opens again in tmux the sessions that ran before. Off, the API"
+            " refuses every such request, and fleetd opens none after a reboot.",
         ),
         "fleet_tmux_send": SettingDoc(
             "Let people type into fleet tmux sessions",
@@ -657,6 +659,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             ' "Let anyone use any fleet machine\'s tmux" also on, every person signed in gets a'
             " shell on every machine. Off, no shell opens or starts and open terminals close; a"
             " shell that runs goes on, and can still be stopped.",
+        ),
+        "fleet_desktops": SettingDoc(
+            "Let people open remote desktops",
+            "On, a person may see and use another computer's desktop over RDP or VNC, from Fleet >"
+            " Remote desktops. ScadBuddy makes the connection from inside the cluster, to any"
+            " address a person types except the cluster's own. Passwords are never saved. Off, no"
+            " desktop opens and open ones are no longer shown.",
         ),
         "fleet_tmux_any_person": SettingDoc(
             "Let anyone use any fleet machine's tmux",

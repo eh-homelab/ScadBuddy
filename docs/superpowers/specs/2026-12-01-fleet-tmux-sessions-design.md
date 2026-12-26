@@ -235,12 +235,35 @@ we want to make sure those sessions are continued."
   crash or a change of the mode fleetd opens no conversation itself. A server started with
   `--no-create-session-in-dir` archives them instead, so fleetd does not pass it.
 
+## 5g. After a reboot (#11817)
+
+A reboot ends every session on the machine. The owner (2026-12-25): "after a reboot, [fleetd] should come back
+online and restart all of those sessions and the remote controls."
+
+- **What ran.** fleetd keeps the running sessions on disk with the kernel's boot id. When it starts under
+  another boot id, those are the sessions to open. One that ended in the last three minutes counts, because a
+  shutdown ends the sessions before fleetd. So one that a person ended right before the reboot opens too.
+  When fleetd did not run in the 15 minutes before the machine went down, by the journal's last entry of that boot, none opens:
+  a person may have ended them since. Where the journal does not say, the start of the new boot counts.
+- **How it opens.** In tmux, as a restart does (§5c): `claude --resume` with the options it was started with. A
+  background session gets `claude attach <job>`, which starts it from its saved conversation. At most three are
+  on their way at a time. Each opens idle: work that the reboot cut off goes on when a person continues it.
+- **Remote Control.** The servers of the listed folders start again (§5f), and Claude Code brings their
+  sessions back. fleetd does not open those. A session of a server in a folder that is not listed opens with
+  `--remote-control` and its server's options, and that server does not start again.
+- **What stays closed.** A session that a process runs already, one that a program runs through the Agent SDK,
+  one with no conversation, one whose folder is gone, one of a paused folder's server, and one that was
+  started, or whose server was, with an option fleetd does not know (such as `--sandbox`) or a file that is
+  gone: it would come back with fewer limits.
+- **The setting** is `fleet_tmux_spawn`. While it is off, the list is dropped, so that turning it on
+  later opens no old session. While core does not answer, the sessions wait, for a day at most.
+
 ## 6. Settings (all off by default; Settings → Administration)
 
 | Setting | On means |
 |---|---|
 | `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
-| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b), restart (§5c) or copy (§5d) a session. A person may also list the folders where fleetd keeps a Remote Control server (§5f) |
+| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b), restart (§5c) or copy (§5d) a session. A person may also list the folders where fleetd keeps a Remote Control server (§5f). fleetd opens the machine's sessions again after a reboot (§5g) |
 | `fleet_tmux_send` | a person may send text to a machine's tmux session, and view its pane (§5a) |
 | `fleet_tmux_any_person` | any person signed in may spawn, send or view a pane (§5a) on any machine, not only the person whose token registered it |
 

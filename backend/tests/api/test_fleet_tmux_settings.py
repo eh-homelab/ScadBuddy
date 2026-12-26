@@ -19,6 +19,7 @@ SWITCHES = {
     "fleet_tmux_send": "Let people type into fleet tmux sessions",
     "fleet_tmux_terminal": "Live terminals in the browser",
     "fleet_tmux_shell": "Let people open shells on fleet machines",
+    "fleet_desktops": "Let people open remote desktops",
     "fleet_tmux_any_person": "Let anyone use any fleet machine's tmux",
 }
 

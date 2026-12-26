@@ -514,15 +514,8 @@ func (a asked) hash(kek *seal.KEK) (string, error) {
 }
 
 func (s *AssistantActions) same(a asked, approved string) bool {
-	for _, kek := range []*seal.KEK{s.Keys.Current, s.Keys.Previous} {
-		if kek == nil {
-			continue
-		}
-		if got, err := a.hash(kek); err == nil && got == approved {
-			return true
-		}
-	}
-	return false
+	raw, err := json.Marshal(a.actionInput)
+	return err == nil && hashedAs(s.Keys, a.action.tool, string(raw), approved)
 }
 
 // who names the asker for the person who approves and in the audit: its principal's id, whole, and the
@@ -788,6 +781,9 @@ func (s *AssistantActions) view(ctx context.Context, a actionRow) (actionView, e
 }
 
 func (s *AssistantActions) get(r *http.Request, p crud.Params) (any, error) {
+	if err := queryOnly(r, "asked_by_kind", "asked_by_id", "approval", "no_output"); err != nil {
+		return nil, err
+	}
 	id, err := p.UUID("id")
 	if err != nil {
 		return nil, err
@@ -803,7 +799,8 @@ func (s *AssistantActions) get(r *http.Request, p crud.Params) (any, error) {
 	if err := ready(r.Context(), s.Pool); err != nil {
 		return nil, err
 	}
-	if r, err = approvedBy(r, s.Pool, "fleet_action_get", asker); err != nil {
+	if r, err = approvedBy(r, s.Pool, s.Keys, approvedCall{tool: "fleet_action_get", kind: kind, asker: asker,
+		input: map[string]any{"action_id": p["id"], "unredacted": true}}); err != nil {
 		return nil, err
 	}
 	// An assistant session gets no output, so it is not read, or audited as read.

@@ -2,9 +2,10 @@
 name: Go Module CI
 
 # Reusable workflow, called once from ci.yml's `go` job (#2686, spec 2026-10-13
-# §7). Adapted from WonderForgeLabs/forge's go-module-ci.yml: one runner checks
+# §7). Adapted from WonderForgeLabs/forge's go-module-ci.yml: it checks
 # every module under tools/go/ (vet, build, `test -race`, and a module-mode
-# vendor build for a module that ships its own vendor/), then checks that the
+# vendor build for a module that ships its own vendor/), core on a runner of its own,
+# as its tests take most of the time. The other runner also checks that the
 # root vendor/ is what `go work vendor` writes. gofmt is one walk of the whole
 # tree, gooey's step, and each CLI's image is built and run once
 # (build-go-image.yml publishes them; build-image.yml's `core` job publishes core, #7667).
@@ -34,9 +35,13 @@ env:
 
 jobs:
   build-and-test:
-    name: gofmt, vet, build, test
+    name: ${{ matrix.part == 'core' && 'core' || 'gofmt, vet, build, test' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, rest]
     permissions:
       contents: read
     # scadbuddy-core's tests; started on every run, as a service cannot be conditional.
@@ -72,7 +77,7 @@ jobs:
       # bambuddy-fs's mount test needs fusermount3 (it skips without /dev/fuse,
       # which hosted runners have).
       - name: Install fuse3
-        if: ${{ inputs.run == 'true' }}
+        if: ${{ inputs.run == 'true' && matrix.part == 'rest' }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" fuse3
 
       # WonderForgeLabs/gooey's gofmt step (its ci.yml, "gofmt"): one walk, not
@@ -81,7 +86,7 @@ jobs:
       # dot-directories at every depth (.claude/worktrees holds whole
       # checkouts) and vendor/, whose sources are formatted by their authors.
       - name: gofmt
-        if: ${{ inputs.run == 'true' }}
+        if: ${{ inputs.run == 'true' && matrix.part == 'rest' }}
         run: |
           set -u
           tmp=${RUNNER_TEMP:-/tmp}
@@ -120,7 +125,7 @@ jobs:
       # (release-asset-pins.sh fails a copy that differs, #8513). After gofmt, so a
       # failed download does not skip it.
       - name: Install the Temporal CLI
-        if: ${{ inputs.run == 'true' }}
+        if: ${{ inputs.run == 'true' && matrix.part == 'core' }}
         env:
           TEMPORAL_CLI_VERSION: 1.10.1
           TEMPORAL_CLI_SHA256: 4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1
@@ -147,11 +152,15 @@ jobs:
       # file: an array assigned in a background subshell dies with it, and a
       # lost failure would read as green.
       # `!cancelled()`: a gofmt failure must not hide these checks' results.
-      - name: vet, build, test all modules
+      - name: vet, build, test the modules
         if: ${{ !cancelled() && inputs.run == 'true' }}
         env:
-          # Per-check cap, so one wedged `go test` cannot take the job budget.
-          TASK_TIMEOUT: 12m
+          PART: ${{ matrix.part }}
+          # Per-check cap, so one wedged check cannot take the job budget, and `go test`'s
+          # own per-package cap inside it, which names the test that ran. Go's default is
+          # 10m, about what core's root package takes on a slow runner.
+          TASK_TIMEOUT: 22m
+          TEST_TIMEOUT: 20m
           MAX_PARALLEL: 2
           SCADBUDDY_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
           SCADBUDDY_TEST_POSTGRES_REQUIRED: "1"
@@ -159,11 +168,13 @@ jobs:
           set -uo pipefail
           mods=()
           for gomod in tools/go/*/go.mod; do
-            if [ -f "$gomod" ]; then mods+=("$(dirname "$gomod")"); fi
+            part=rest
+            if [ "$gomod" = tools/go/core/go.mod ]; then part=core; fi
+            if [ -f "$gomod" ] && [ "$part" = "$PART" ]; then mods+=("$(dirname "$gomod")"); fi
           done
           # An empty list would run nothing and pass.
           if [ ${#mods[@]} -eq 0 ]; then
-            echo "::error::No Go modules found under tools/go/*/go.mod"
+            echo "::error::No Go modules of the part '$PART' found under tools/go/*/go.mod"
             exit 1
           fi
 
@@ -188,7 +199,7 @@ jobs:
                 case "$check" in
                   vet)   cmd=(go vet ./...) ;;
                   build) cmd=(go build ./...) ;;
-                  test)  cmd=(go test -race ./...) ;;
+                  test)  cmd=(go test -race -timeout "$TEST_TIMEOUT" ./...) ;;
                 esac
                 echo "::group::${mod} — go ${check}"
                 if ! (cd "$mod" && timeout -k 30s "$TASK_TIMEOUT" "${cmd[@]}"); then
@@ -238,26 +249,28 @@ jobs:
             fi
           done
 
-          # After the join, never alongside the builds: it rewrites the vendor/
-          # they read. `git status --porcelain`, not `git diff`, so a new
-          # untracked vendored package counts as drift too. The per-module
-          # go.mod/go.sum are in it because `go work vendor` can add entries to
-          # a go.sum that was missing some.
-          echo "::group::workspace vendor freshness (go work vendor)"
-          if ! timeout -k 30s "$TASK_TIMEOUT" go work vendor; then
-            echo "::error::'go work vendor' failed (toolchain/network?) — see output above"
-            failed+=("workspace: go work vendor failed")
-          else
-            drift=$(git status --porcelain -- vendor go.work go.work.sum 'tools/go/*/go.mod' 'tools/go/*/go.sum')
-            if [ -z "$drift" ]; then
-              echo "workspace vendor is up to date"
+          if [ "$PART" = rest ]; then
+            # After the join, never alongside the builds: it rewrites the vendor/
+            # they read. `git status --porcelain`, not `git diff`, so a new
+            # untracked vendored package counts as drift too. The per-module
+            # go.mod/go.sum are in it because `go work vendor` can add entries to
+            # a go.sum that was missing some.
+            echo "::group::workspace vendor freshness (go work vendor)"
+            if ! timeout -k 30s "$TASK_TIMEOUT" go work vendor; then
+              echo "::error::'go work vendor' failed (toolchain/network?) — see output above"
+              failed+=("workspace: go work vendor failed")
             else
-              echo "::error::workspace vendor out of sync — run 'go work vendor' and commit the changed paths"
-              printf '%s\n' "$drift"
-              failed+=("workspace: vendor drift")
+              drift=$(git status --porcelain -- vendor go.work go.work.sum 'tools/go/*/go.mod' 'tools/go/*/go.sum')
+              if [ -z "$drift" ]; then
+                echo "workspace vendor is up to date"
+              else
+                echo "::error::workspace vendor out of sync — run 'go work vendor' and commit the changed paths"
+                printf '%s\n' "$drift"
+                failed+=("workspace: vendor drift")
+              fi
             fi
+            echo "::endgroup::"
           fi
-          echo "::endgroup::"
 
           if [ ${#failed[@]} -gt 0 ]; then
             printf '%s\n' "Failed module checks:" "${failed[@]}"
@@ -267,7 +280,7 @@ jobs:
       # A builder of its own, so the golang base comes through the Docker Hub
       # mirror as every other image build's does (#3370, #4012).
       - name: Set up Docker Buildx
-        if: ${{ !cancelled() && inputs.run == 'true' }}
+        if: ${{ !cancelled() && inputs.run == 'true' && matrix.part == 'rest' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -279,7 +292,7 @@ jobs:
       # built and run once, as build-go-image.yml (or, for core, build-image.yml)
       # will publish it (amd64, the only platform they publish). Every CLI must have a Dockerfile, as there.
       - name: Build and run each CLI image
-        if: ${{ !cancelled() && inputs.run == 'true' }}
+        if: ${{ !cancelled() && inputs.run == 'true' && matrix.part == 'rest' }}
         run: |
           set -euo pipefail
           for d in tools/go/*/; do

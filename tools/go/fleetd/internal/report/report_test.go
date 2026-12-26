@@ -548,7 +548,7 @@ func TestTheMachineGoesWithItsAddress(t *testing.T) {
 	r := New(core, discover.Machine{ID: "m"}, 5*time.Minute)
 	r.now = c.now
 	at := "10.0.0.7"
-	r.Address = func() string { return at }
+	r.Address = func(context.Context) string { return at }
 	for range 3 {
 		if err := r.Report(context.Background(), nil); err != nil {
 			t.Fatal(err)
@@ -558,6 +558,25 @@ func TestTheMachineGoesWithItsAddress(t *testing.T) {
 	}
 	if got := fmt.Sprint(core.addresses); got != "[10.0.0.7  10.0.0.8 10.0.0.8]" {
 		t.Fatalf("sent the addresses %s", got)
+	}
+}
+
+// Finding the address may wait on DNS, so it ends with the report.
+func TestTheAddressIsReadInTheReportsContext(t *testing.T) {
+	r := New(&machines{}, discover.Machine{ID: "m"}, 5*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	asked := false
+	r.Address = func(got context.Context) string {
+		asked = true
+		cancel()
+		if got.Err() == nil {
+			t.Error("the address goes on once the report is cancelled")
+		}
+		return ""
+	}
+	_ = r.Report(ctx, nil)
+	if !asked {
+		t.Fatal("the address was not read")
 	}
 }
 

@@ -198,8 +198,11 @@ def _vertices(mesh: ET.Element) -> np.ndarray:
 
 
 def split_by_material(path: Path) -> list[ColourPart]:
-    with zipfile.ZipFile(path) as archive:
-        root = ET.fromstring(archive.read(MODEL_ENTRY))
+    # Parsed as it is read, a chunk at a time, never as one string: the parser holds the
+    # interpreter lock over what it is given, and a sculpt's whole model kept the worker's
+    # event loop from running for over a second, though this runs in a thread (#6920).
+    with zipfile.ZipFile(path) as archive, archive.open(MODEL_ENTRY) as model:
+        root = ET.parse(model).getroot()
 
     materials = _materials(root)
     grouped: dict[tuple[str, int], list[trimesh.Trimesh]] = {}
