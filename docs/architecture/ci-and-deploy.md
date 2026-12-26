@@ -16,18 +16,18 @@ amd64 only:
 | Dockerfile stage | Image | Entry | Job |
 |---|---|---|---|
 | `runtime` (`Dockerfile:1087`) | `ghcr.io/eh-homelab/scadbuddy` | `tini` then `uvicorn --factory scadbuddy.main:create_app` (`Dockerfile:1105`, `:1131`); the same image runs the Python workers, the storefront and the intake worker with another command ([processes.md](processes.md)) | `build` (`.github/workflows/build-image.yml:54`) |
-| `agent` (`Dockerfile:237`) | `ghcr.io/eh-homelab/scadbuddy-agent` | `node --import ./dist/telemetry.js dist/main.js` (`Dockerfile:293`) | `agent` (`build-image.yml:217`) |
-| `sandbox` (`Dockerfile:311`) | `ghcr.io/eh-homelab/scadbuddy-sandbox` | `node dist/sandbox/main.js` (`Dockerfile:370`), role `exec` or `egress` from `SCADBUDDY_SANDBOX_ROLE` (`Dockerfile:304-310`) | `sandbox` (`build-image.yml:433`) |
-| `agent-durable` (`Dockerfile:377`) | `ghcr.io/eh-homelab/scadbuddy-agent-durable` | `python -m scadbuddy_durable` (`Dockerfile:439`) | `agent-durable` (`build-image.yml:329`) |
-| `slicer` (`Dockerfile:555`) | `ghcr.io/eh-homelab/scadbuddy-slicer` | `scadbuddy-slicer` (`Dockerfile:609`) | `slicer` (`build-image.yml:544`) |
-| `profile-fetch` (`Dockerfile:654`) | `ghcr.io/eh-homelab/scadbuddy-profile-fetch` | `tini` then the browser service by default (`Dockerfile:728-729`); the worker's Deployment runs `python -m scadbuddy.profile_fetch` ([processes.md](processes.md#profile-fetch-worker-and-browser)) | `profile-fetch` (`build-image.yml:657`) |
-| `playwright-mcp` (#7027; after `67d7ff6`) | `ghcr.io/eh-homelab/scadbuddy-playwright-mcp` | `tini -s -- node /opt/scadbuddy-playwright-mcp/server.mjs`: `@playwright/mcp` with each MCP session's context built from the `X-ScadBuddy-Browser` header (`workers/playwright-mcp/`) | `playwright-mcp` (`build-image.yml:542` after `67d7ff6`) |
+| `agent` (`Dockerfile:237`) | `ghcr.io/eh-homelab/scadbuddy-agent` | `node --import ./dist/telemetry.js dist/main.js` (`Dockerfile:293`) | `agent` |
+| `sandbox` (`Dockerfile:311`) | `ghcr.io/eh-homelab/scadbuddy-sandbox` | `node dist/sandbox/main.js` (`Dockerfile:370`), role `exec` or `egress` from `SCADBUDDY_SANDBOX_ROLE` (`Dockerfile:304-310`) | `sandbox` |
+| `agent-durable` (`Dockerfile:377`) | `ghcr.io/eh-homelab/scadbuddy-agent-durable` | `python -m scadbuddy_durable` (`Dockerfile:439`) | `agent-durable` |
+| `slicer` (`Dockerfile:555`) | `ghcr.io/eh-homelab/scadbuddy-slicer` | `scadbuddy-slicer` (`Dockerfile:609`) | `slicer` |
+| `profile-fetch` (`Dockerfile:654`) | `ghcr.io/eh-homelab/scadbuddy-profile-fetch` | `tini` then the browser service by default (`Dockerfile:728-729`); the worker's Deployment runs `python -m scadbuddy.profile_fetch` ([processes.md](processes.md#profile-fetch-worker-and-browser)) | `profile-fetch` |
+| `playwright-mcp` (#7027; after `67d7ff6`) | `ghcr.io/eh-homelab/scadbuddy-playwright-mcp` | `tini -s -- node /opt/scadbuddy-playwright-mcp/server.mjs`: `@playwright/mcp` with each MCP session's context built from the `X-ScadBuddy-Browser` header (`workers/playwright-mcp/`) | `playwright-mcp` |
 | `camera-relay`, `camera-recorder`, `camera-edge` (after `67d7ff6`, #7328, #7330) | `ghcr.io/eh-homelab/scadbuddy-camera-relay`, `ghcr.io/eh-homelab/scadbuddy-camera-recorder`, `ghcr.io/eh-homelab/scadbuddy-camera-edge` | `tini` then the controller; each pod runs the image a second time as `mediamtx` ([processes.md](processes.md#camera-relay-and-recorders)) | `camera` (one leg per image) |
 | `tools/go/core/Dockerfile` (#7667; after `67d7ff6`) | `ghcr.io/eh-homelab/scadbuddy-core` | `scadbuddy-core`, the API in Go, run as the `core` container in the API's pod | `core` |
 
 `openscad-lsp` (`Dockerfile:767`) and `libraries` (`Dockerfile:829`) are internal stages
 copied into `app`; `test` (`Dockerfile:1007`) is the CI image. Only `build` gates the
-workflow: every other job is `continue-on-error` (for example `build-image.yml:221`).
+workflow: every other image is `continue-on-error`.
 
 The Go CLIs are published by `build-go-image.yml`, one image per `tools/go/*` module with
 a `main.go`, except core (`build-go-image.yml:46`, `:133`), as
@@ -63,9 +63,8 @@ sequenceDiagram
     Argo->>Argo: sync the scadbuddy Application
 ```
 
-1. `build-image.yml` runs on a push to `main`, a `v*` tag or a dispatch, never on a PR
-   (`build-image.yml:37-41`). Every job tags `main`, `sha-<7>`, `{{version}}` and
-   `{{major}}.{{minor}}` (`build-image.yml:102-106`).
+1. `build-image.yml` runs on a push to `main`, a `v*` tag or a dispatch, never on a PR. Every job tags `main`, `sha-<7>`, `{{version}}` and
+   `{{major}}.{{minor}}`.
 2. `deploy-main.yml` runs on the `workflow_run` of a successful `main` build
    (`.github/workflows/deploy-main.yml:25-29`, `:45-48`), resolves the API image's digest
    (`:67-77`) and calls the reusable deploy (`:82-89`). Disabling this workflow switches
