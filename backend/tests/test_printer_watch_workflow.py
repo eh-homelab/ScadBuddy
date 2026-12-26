@@ -26,6 +26,7 @@ from scadbuddy.printers.models import BambuddyView, LanLink, PrinterCreate
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.printers.watch import WatchActivities
+from scadbuddy.workflows import printer_watch as printer_watch_module
 from scadbuddy.workflows.follow import follow_queue
 from scadbuddy.workflows.printer_watch import (
     PrinterWatch,
@@ -34,6 +35,7 @@ from scadbuddy.workflows.printer_watch import (
     restart_watch,
     stop_watch,
     watch_id,
+    watch_runs,
 )
 from tests.conftest import PgPool
 from tests.printers.conftest import KEK
@@ -271,6 +273,13 @@ async def test_the_sweep_watches_every_lan_printer(
             await client.get_workflow_handle(watch_id(other.id)).describe()
 
 
+async def _until_visible(client: Client, printer_id: str, *, running: bool) -> None:
+    """Visibility trails the executions."""
+    async with asyncio.timeout(30):
+        while await watch_runs(client, printer_id) != running:
+            await asyncio.sleep(0.1)
+
+
 async def test_the_sweep_stops_watching_a_row_a_virtual_printer_adopted(
     client: Client,
     printers: PrinterStore,
@@ -296,9 +305,21 @@ async def test_the_sweep_stops_watching_a_row_a_virtual_printer_adopted(
         assert printers.require(pid).kind == "bambuddy_virtual"
         assert printers.require(pid).lan_host == "10.0.0.9"
 
+        await _until_visible(client, pid, running=True)
         assert await ensure_watches(printers, client, queue) == []
         result = await client.get_workflow_handle(watch_id(pid)).result()
         assert result == "stopped"
+
+        # #12008: with no watch running, a signal would leave an error span in every sweep.
+        await _until_visible(client, pid, running=False)
+        signalled: list[str] = []
+
+        async def record(_: Client, printer_id: str) -> None:
+            signalled.append(printer_id)
+
+        monkeypatch.setattr(printer_watch_module, "stop_watch", record)
+        assert await ensure_watches(printers, client, queue) == []
+        assert signalled == []
 
 
 async def test_a_watch_started_on_a_virtual_printers_row_ends_without_connecting(
