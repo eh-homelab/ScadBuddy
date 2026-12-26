@@ -246,8 +246,8 @@ class StoreHealth(BaseModel):
 
 
 async def store_health(bundle: StoreBundle, *, wait: bool = True) -> StoreHealth:
-    """The store as this process runs it. With `wait` false (the API's `/healthz`, #6354)
-    it answers from the settings last read and never waits for a read, unless none has
+    """The store as this process runs it. With `wait` false (`/healthz`, #6354) it
+    answers from the settings last read and never waits for a read, unless none has
     been read yet."""
     current = None if wait else bundle.source.known()
     if current is None:
