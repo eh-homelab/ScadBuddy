@@ -651,14 +651,17 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   `pending`, and Temporal asks again every 15 seconds, for up to 7 days. The wait is not in
   the make's time. A `running` row whose workflow is over (terminated by hand) holds no
   turn. Each recorder also makes one at a time (`camera/activities.py`
-  `TIMELAPSES_AT_ONCE`), so a number above the count of recorders adds nothing.
+  `TIMELAPSES_AT_ONCE`), so a number above the count of recorders adds nothing. It takes them
+  from a queue of their own, `<camera queue>-timelapse` (`recorder.py` `timelapse_worker`),
+  and only while it makes none, so a free recorder takes the next one (#11758).
 - **The steps.** `print_timelapse_plan` moves the run from `pending` to `running` (only a
   kept recording's, only that run's; else `not_pending`), once it has a turn. `print_timelapse_make` builds the
   plan from the database (the video's segments, the layer changes, the frame rate), checks
   it, and starts the recorders' activity `camera_timelapse` (`camera/activities.py`, sealed
   as `camera_export` is, `presign_seal.py` `TIMELAPSE`). The recorder makes the file and
   answers a presigned GET of it. `camera_timelapse` has one attempt, since a retry would repeat
-  a sealed request past its skew; the make tries again with a fresh one. A stop of core or of
+  a sealed request past its skew; the make tries again with a fresh one, also when no recorder
+  started the request within `timelapse.go` `timelapseStartWait`. A stop of core or of
   a recorder does not fail a timelapse: the make is tried again until the end of its time
   (`timelapse.go` `makeWait`). It fails when a recorder says `recorderTries` times, with
   `refusalPause` between them, that it cannot make the file (#11627, #11656). The recorder signs each segment's URL when it reads it and tries a failed

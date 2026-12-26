@@ -44,6 +44,7 @@ func (u *Uploader) openQueue() {
 		var copies map[string]discover.File
 		if queue, copies, err = s.load(); err == nil {
 			u.queue, u.copies = queue, copies
+			u.wanted, err = s.uploadsOn()
 		}
 	}
 	if err != nil && (!damaged(err) || !u.remake(err)) {
@@ -133,7 +134,9 @@ func (u *Uploader) remake(why error) bool {
 	u.Close()
 	err := removeStore(u.o.QueueFile)
 	if err == nil {
-		u.store, err = openStore(u.o.QueueFile)
+		if u.store, err = openStore(u.o.QueueFile); err == nil {
+			u.wroteStore(u.store.setUploadsOn(u.wanted))
+		}
 	}
 	u.copies, u.copied = map[string]discover.File{}, 0
 	for k := range u.queue {

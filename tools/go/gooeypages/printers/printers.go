@@ -63,6 +63,8 @@ type Page struct {
 	host  Host
 	again chan struct{}
 	cards []card
+	// good is when the last good read was, zero before the first.
+	good time.Time
 }
 
 // New is a page that nothing has been read for yet.
@@ -98,6 +100,9 @@ func (p *Page) Run(ctx context.Context, set func(map[string]any) error) error {
 	var last time.Time
 	for {
 		if !p.host.Hidden() {
+			// This read answers the news that waits.
+			waits = false
+			news.Stop()
 			last = time.Now()
 			values := p.read(ctx)
 			if ctx.Err() != nil {
@@ -154,7 +159,7 @@ func (p *Page) read(ctx context.Context) map[string]any {
 			p.cards[i].stale = cmp.Or(p.cards[i].stale, err.Error())
 		}
 	} else {
-		p.cards = merge(p.cards, now, at)
+		p.cards, p.good = merge(p.cards, now, at), at
 	}
 	rows := make([]map[string]any, len(p.cards))
 	for i, c := range p.cards {
@@ -166,6 +171,9 @@ func (p *Page) read(ctx context.Context) map[string]any {
 		v["Trouble"], v["HasTrouble"] = err.Error(), true
 		if len(p.cards) == 0 {
 			v["Summary"], v["SummaryState"] = "Nothing to show yet.", gooey.StyleMuted
+		}
+		if !p.good.IsZero() {
+			v["Read"] = "Last read at " + p.host.Clock(p.good)
 		}
 		return v
 	}

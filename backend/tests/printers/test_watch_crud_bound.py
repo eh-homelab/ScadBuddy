@@ -8,12 +8,15 @@ timeout on a fake clock and never answers."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx
+from opentelemetry import trace
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from scadbuddy.auth.service_auth import ServiceAuth
 from scadbuddy.core.instruments import Counter, Registry
+from scadbuddy.core.tracing import span
 from scadbuddy.crud.client import CrudClient, CrudSyncClient
 from scadbuddy.crud.guard import CRUD_HEADERS
 from scadbuddy.crud.print import (
@@ -23,6 +26,7 @@ from scadbuddy.crud.print import (
     RemoteReports,
 )
 from scadbuddy.printers.lan_models import LanReport
+from scadbuddy.printers.reports import Advance
 from scadbuddy.printers.watch import OWED, WRITTEN, WatchActivities
 from scadbuddy.workflows.printer_watch import WATCH_HEARTBEAT
 from tests.crud.crud_support import FixedToken
@@ -184,3 +188,35 @@ async def test_a_stalled_api_makes_the_camera_seed_give_up_within_the_bound() ->
     assert failed.labels().value == 1
     assert set(api.timeouts) == {WATCH_CALL_TIMEOUT}
     assert api.now <= ONE_CALL
+
+
+async def test_each_write_and_touch_is_a_trace_of_its_own(spans: InMemorySpanExporter) -> None:
+    """The activity lasts as long as the printer's connection, so its trace must not hold
+    every write (#11833). Each links to the activity's span."""
+    seen: list[int] = []
+
+    class Reports:
+        def advance(self, *_: Any, **__: Any) -> Advance:
+            seen.append(trace.get_current_span().get_span_context().trace_id)
+            return Advance()
+
+        def touch(self, *_: Any) -> None:
+            seen.append(trace.get_current_span().get_span_context().trace_id)
+
+    watches = WatchActivities(None, cast(Any, Reports()), None)  # type: ignore[arg-type]
+    with span("RunActivity:printer_watch") as run:
+        assert await watches._write(PRINTER, _report(), "k1", set()) == WRITTEN
+        assert await watches._write(PRINTER, _report(), "k2", set()) == WRITTEN
+        await watches._touch(PRINTER, datetime.now(UTC))
+        assert trace.get_current_span() is run
+    here = run.get_span_context()
+    assert len({here.trace_id, *seen}) == 4
+    steps = [done for done in spans.get_finished_spans() if done.name.startswith("printer_watch.")]
+    assert [step.name for step in steps] == [
+        "printer_watch.write",
+        "printer_watch.write",
+        "printer_watch.touch",
+    ]
+    for step in steps:
+        assert step.parent is None
+        assert [link.context.span_id for link in step.links] == [here.span_id]

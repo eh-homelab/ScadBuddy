@@ -38,7 +38,7 @@ from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import PrintRun, run_key
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.printers.component import PRINTERS, Printers
-from scadbuddy.printers.lan_models import Block, LanQueued, LanStarted, LanStopped
+from scadbuddy.printers.lan_models import AwaitedSpool, Block, LanQueued, LanStarted, LanStopped
 from scadbuddy.printers.models import LanLink, PrinterCreate
 from scadbuddy.workflows.commands import AlreadyClosedError
 from scadbuddy.workflows.print_models import (
@@ -85,15 +85,16 @@ def _run(
     *,
     printer: str | None = None,
     key: str | None = None,
+    subject: PrintSubject = PrintSubject.output("o" * 32),  # noqa: B008 (frozen)
 ) -> str:
-    """A succeeded run with ``result``, as its ``PrintRun`` records one, keyed ``key``
-    (its id when omitted)."""
+    """A succeeded run of ``subject`` with ``result``, as its ``PrintRun`` records one,
+    keyed ``key`` (its id when omitted)."""
     store = _state(client).print_runs.store
     run_id = uuid.uuid4().hex
     reaper.run(
         store.insert_accepted(
             run_id,
-            subject=PrintSubject.output("o" * 32),
+            subject=subject,
             key=key or run_id,
             slug="demo",
             workflow_id=f"print-{run_id}",
@@ -713,6 +714,90 @@ def test_the_printers_card_names_the_runs_controls(
         "awaiting_supports": False,
     }
     assert card["awaiting_plate_clear"] is True
+
+
+RUNS_WAITING = "/api/v1/print/runs/waiting"
+
+
+def test_every_waiting_print_is_listed_with_what_it_needs(
+    client: TestClient, workflow_reaper: WorkflowReaper
+) -> None:
+    """#11777: the printer's card names one waiting run; this lists each, with its print
+    and its printer. A run that started every print, or was stopped, waits for nothing."""
+    printer = _printer(client)
+    printers: Printers = _state(client).components.get(PRINTERS)
+    printers.reports.put(printer, {"gcode_state": "RUNNING"}, datetime.now(UTC))
+    assert client.get(RUNS_WAITING).json() == []
+    with printers.store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO outputs (output_id, slug, meta, created_at)"
+            " VALUES (%s, 'demo', %s, now())",
+            ("o" * 32, '{"name": "Name tag"}'),
+        )
+    spool = AwaitedSpool(slot_id=1, sb_number=29, label="S-29 PLA Red", storage_location="Shelf 2")
+    needs_spool = _run(
+        client,
+        workflow_reaper,
+        PrintRunResult(
+            library_file_id=41,
+            copies=1,
+            path="native",
+            lan_waiting=[2],
+            lan_awaiting_spools=[spool],
+        ),
+        printer=printer,
+    )
+    queued = _run(
+        client,
+        workflow_reaper,
+        PrintRunResult(
+            library_file_id=41,
+            copies=2,
+            path="native",
+            lan_waiting=[1, 1],
+            lan_queued=LanQueued(state="RUNNING", job=STARTED, place=7),
+        ),
+        printer=printer,
+        subject=PrintSubject.library(41),
+    )
+    stopped = LanStopped(stage="cancelled", message="stopped")
+    _run(client, workflow_reaper, WAITING.model_copy(update={"lan_stopped": stopped}))
+    _run(client, workflow_reaper, WAITING.model_copy(update={"lan_waiting": []}))
+
+    listed = client.get(RUNS_WAITING)
+    assert listed.status_code == 200, listed.text
+    first, second = listed.json()
+    assert first["control"]["run_id"] == needs_spool
+    (awaited,) = first["control"]["awaiting_spools"]
+    assert (awaited["label"], awaited["storage_location"]) == ("S-29 PLA Red", "Shelf 2")
+    named = ("name", "output_id", "library_file_id", "slug", "printer", "printer_name")
+    assert [first[k] for k in named] == ["Name tag", "o" * 32, None, "demo", printer, "Garage"]
+    assert (
+        first["picture"] == f"/api/v1/outputs/{'o' * 32}/plates/2/thumbnail?cover_if_missing=true"
+    )
+    control = second["control"]
+    assert (control["run_id"], control["waiting"]) == (queued, 2)
+    # The place is counted now, never the run's stored one.
+    assert (control["queued_for_print"], control["queue_place"]) == (True, 2)
+    # A file of Bambuddy's library has no name here.
+    assert [second[k] for k in named] == [None, None, 41, None, printer, "Garage"]
+
+
+def test_a_waiting_print_whose_printer_was_deleted_is_still_listed(
+    client: TestClient, workflow_reaper: WorkflowReaper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11777: it can still be stopped, and unreadable reports cost the live state only."""
+    run_id = _run(client, workflow_reaper, WAITING.model_copy(update={"lan_awaiting_clear": True}))
+    printers: Printers = _state(client).components.get(PRINTERS)
+
+    def fails() -> None:
+        raise psycopg.OperationalError("the database went away")
+
+    monkeypatch.setattr(printers.reports, "all", fails)
+    (waiting,) = client.get(RUNS_WAITING).json()
+    assert waiting["control"]["run_id"] == run_id
+    assert waiting["control"]["awaiting_clear"] is True
+    assert (waiting["printer"], waiting["printer_name"]) == (None, None)
 
 
 def _lan_stopped(client: TestClient, run_id: str) -> Any:

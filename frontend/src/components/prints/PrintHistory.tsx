@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router'
 import { useLatest } from '../../lib/useLatest'
 import { api, ApiError } from '../../api/client'
 import { listPrintGroups, type PrintGroup, type PrintGroupCopy } from '../../api/printGroups'
-import type { Output, PrintPage, PrintProgress, PrintStage, PrintSummary } from '../../api/types'
+import type { Output, PrintPage, PrintProgress, PrintStage, PrintSummary, WaitingPrint } from '../../api/types'
 import {
   apiFilters,
   clearPrintFilters,
@@ -35,6 +35,7 @@ import { Hint } from '../Hint'
 import { Spinner } from '../ui/spinner'
 import { MorePrints } from './MorePrints'
 import { PrintFilterBar } from './PrintFilterBar'
+import { WaitingPrintItem } from './WaitingPrintItem'
 import { LiveJobItem } from './LiveJobItem'
 import { historyParts, type LiveJob } from './liveJobs'
 import { PrintItem } from './PrintItem'
@@ -188,6 +189,9 @@ function wasSent(output: Output): boolean {
  * jobs, a working job's archived print in its own row with the job's live state. The
  * finished prints follow under Happened.
  *
+ * #11777 — `waiting` are ScadBuddy's own prints still to start: they follow the jobs under
+ * Happening, on the unfiltered list (with `fixedSlug`, that template's).
+ *
  * #9561 — with a group (the URL's, else the one this browser last chose), Happened lists
  * stacks from core's grouped read, and Happening stays flat. A 404 from that read means
  * core serves no stacks: the list stays flat and "Group by" is not offered.
@@ -199,11 +203,13 @@ function wasSent(output: Output): boolean {
 export function PrintHistory({
   fixedSlug,
   live,
+  waiting,
   recordsOnly = false,
   onNotServed,
 }: {
   fixedSlug?: string
   live?: readonly LiveJob[]
+  waiting?: readonly WaitingPrint[]
   recordsOnly?: boolean
   onNotServed?: () => void
 }) {
@@ -297,6 +303,7 @@ export function PrintHistory({
   )
   const filtered = isFiltered(query)
   const parts = historyParts(live ?? [], pages.items, filtered, fixedSlug)
+  const waits = filtered ? [] : (waiting ?? []).filter((print) => !fixedSlug || print.slug === fixedSlug)
   useRefreshOnJobChange(live, () => {
     pages.refresh()
     if (grouped) groups.refresh()
@@ -329,7 +336,7 @@ export function PrintHistory({
         <LibraryWaiting fileId={waitingFile} name={fileName} prints={pages.items} complete={pages.next === null} />
       )}
 
-      {(parts.happening.length > 0 || (grouped ? stacks.length > 0 : parts.happened.length > 0)) && (
+      {(parts.happening.length > 0 || waits.length > 0 || (grouped ? stacks.length > 0 : parts.happened.length > 0)) && (
         <PrintsParts view={query.view}>
           <PrintsPart title="Happening" view={query.view}>
             {parts.happening.map((row) =>
@@ -346,6 +353,9 @@ export function PrintHistory({
                 <LiveJobItem key={row.key} job={row.live} view={query.view} />
               ),
             )}
+            {waits.map((print) => (
+              <WaitingPrintItem key={print.control.run_id} print={print} view={query.view} />
+            ))}
           </PrintsPart>
           <PrintsPart title="Happened" view={query.view}>
             {grouped
@@ -396,7 +406,8 @@ export function PrintHistory({
         !groups.loading &&
         !groups.error &&
         (grouped ? stacks.length === 0 && groups.next === null : pages.items.length === 0 && pages.next === null) &&
-        parts.happening.length === 0 && (
+        parts.happening.length === 0 &&
+        waits.length === 0 && (
         <Card className="border border-dashed px-6 py-10 text-center ring-0">
           {filtered ? (
             <>

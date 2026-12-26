@@ -253,8 +253,8 @@ _configuring: set[asyncio.Task[TrayConfigure]] = set()
 
 async def _configure(
     filament: Filament,
-    printers: Printers,
-    catalogue: CatalogueFactory,
+    printers_of: Callable[[], Printers],
+    catalogue_of: Callable[[], CatalogueFactory],
     printer_id: UUID,
     seen: SeenTray,
     spool_id: UUID,
@@ -265,6 +265,7 @@ async def _configure(
     the process."""
     slot = {"printer_id": str(printer_id), "ams_id": seen.ams_id, "tray_id": seen.tray_id}
     try:
+        printers = printers_of()
         row = await asyncio.to_thread(printers.store.get, str(printer_id))
         if row is None:
             return None
@@ -273,7 +274,7 @@ async def _configure(
                 filament,
                 printers.lan_commands,
                 printers.reports,
-                catalogue,
+                catalogue_of(),
                 row=row,
                 ams_id=seen.ams_id,
                 tray_id=seen.tray_id,
@@ -310,11 +311,12 @@ def resolve_unknown_tray_activity(
 
     @activity.defn(name=RESOLVE_UNKNOWN_TRAY_ACTIVITY)
     async def filament_resolve_unknown_tray(body: ResolveInput) -> ResolveOutput:
+        spools = filament()
         output, printer_id, seen = await asyncio.to_thread(
-            resolve_unknown_tray, filament(), pool(), body
+            resolve_unknown_tray, spools, pool(), body
         )
         output.configure = await _configure(
-            filament(), printers(), catalogue(), printer_id, seen, output.id, body.actor
+            spools, printers, catalogue, printer_id, seen, output.id, body.actor
         )
         return output
 

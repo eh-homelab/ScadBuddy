@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { api } from '../api/client'
+import type { WaitingPrint } from '../api/types'
 import { ImportPrintDialog } from '../components/prints/ImportPrintDialog'
 import { LiveJobItem } from '../components/prints/LiveJobItem'
 import { liveJobs, queueTail, startedOn, type LiveJob } from '../components/prints/liveJobs'
 import { usePrintersNow } from '../components/printers/usePrintersNow'
 import { QueueNotes, usePrintQueue } from '../components/prints/PrintQueue'
 import { PrintHistory, PrintsPart, PrintsParts } from '../components/prints/PrintHistory'
+import { useWaitingPrints } from '../components/prints/useWaitingPrints'
+import { WaitingPrintItem } from '../components/prints/WaitingPrintItem'
 import { LanPrintsNote } from '../components/prints/LanPrintsNote'
 import { UnsortedImports } from '../components/prints/UnsortedImports'
 import { recordingsPath } from '../components/recordings/recordingText'
@@ -34,6 +37,9 @@ import { Button } from '@/components/ui/button'
  * answer nothing is read, so a native page never asks first; a failed Settings read reads
  * all of it, as before.
  *
+ * ScadBuddy's own prints that wait to start (#11777, `useWaitingPrints`) follow the working
+ * jobs under Happening. That read asks Bambuddy nothing, so it never waits for the button.
+ *
  * "Import print" (#4698) links a Bambuddy archive ScadBuddy did not print to a model
  * (`ImportPrintDialog`); it reads Bambuddy, so it shows with Bambuddy's queue.
  *
@@ -55,6 +61,7 @@ export function PrintsPage() {
   const recordsOnly = lazy && listServed
   const list = settled && (bambuddy || recordsOnly)
   const now = usePrintersNow()
+  const waiting = useWaitingPrints()
   const working = useMemo(() => (now.cards === null ? null : liveJobs(now.cards, [])), [now.cards])
   const queue = usePrintQueue(
     bambuddy,
@@ -97,6 +104,7 @@ export function PrintsPage() {
         <ImportPrintDialog open={importing} onOpenChange={setImporting} onImported={() => setImports((n) => n + 1)} />
         <UnsortedImports version={imports} onImported={() => setImports((n) => n + 1)} />
         <PrintersReadError error={now.error} />
+        <WaitingReadError error={waiting.error} />
         {isNativeFileId(Number(query.file)) && <LanPrintsNote of={{ fileId: Number(query.file) }} />}
         {settled &&
           (list ? (
@@ -105,13 +113,14 @@ export function PrintsPage() {
               <PrintHistory
                 key={imports}
                 live={jobs}
+                waiting={waiting.prints}
                 recordsOnly={recordsOnly}
                 onNotServed={() => setListServed(false)}
               />
             </>
           ) : (
             <>
-              <WorkingOnly jobs={jobs} />
+              <WorkingOnly jobs={jobs} waiting={waiting.prints} />
               <Button variant="outline" onClick={() => setAsked(true)} data-testid="print-bambuddy-lists">
                 Show Bambuddy's queue and print history
               </Button>
@@ -124,18 +133,22 @@ export function PrintsPage() {
 
 /**
  * #4629, #3745 — the list before Bambuddy's queue and history are asked for: the
- * printers' working jobs only, from the read the page already made, under Happening.
+ * printers' working jobs, from the read the page already made, and ScadBuddy's own waiting
+ * prints (#11777), under Happening.
  */
-function WorkingOnly({ jobs }: { jobs: LiveJob[] }) {
+function WorkingOnly({ jobs, waiting }: { jobs: LiveJob[]; waiting: WaitingPrint[] }) {
   const [params] = useSearchParams()
   const view = params.has('view') ? parsePrintsQuery(params).view : (readStoredPrintsView() ?? 'cards')
-  if (jobs.length === 0) return null
+  if (jobs.length === 0 && waiting.length === 0) return null
   return (
     <div className="mb-4">
       <PrintsParts view={view}>
         <PrintsPart title="Happening" view={view}>
           {jobs.map((job) => (
             <LiveJobItem key={job.key} job={job} view={view} />
+          ))}
+          {waiting.map((print) => (
+            <WaitingPrintItem key={print.control.run_id} print={print} view={view} />
           ))}
         </PrintsPart>
       </PrintsParts>
@@ -152,6 +165,7 @@ export function TemplatePrintsPage() {
   const { slug = '' } = useParams()
   const model = useAsync(() => api.getModel(slug), [slug])
   const now = usePrintersNow()
+  const waiting = useWaitingPrints()
   // A job ScadBuddy started for another template is never this template's, so it neither
   // shows here nor reloads the history when it ends. `PrintHistory` keeps the rest that are
   // this template's (`historyParts` `slug`).
@@ -177,10 +191,21 @@ export function TemplatePrintsPage() {
           <h1 className="text-[13px] font-medium">Prints</h1>
         </div>
         <PrintersReadError error={now.error} />
+        <WaitingReadError error={waiting.error} />
         <LanPrintsNote of={{ slug }} />
-        <PrintHistory key={slug} fixedSlug={slug} live={live} />
+        <PrintHistory key={slug} fixedSlug={slug} live={live} waiting={waiting.prints} />
       </div>
     </div>
+  )
+}
+
+/** #11777 — the waiting prints could not be read, so Happening may lack one: say why. */
+function WaitingReadError({ error }: { error: string | null }) {
+  if (error === null) return null
+  return (
+    <p role="status" className="mb-3 text-[13px] text-subtle" data-testid="waiting-prints-error">
+      Could not read the prints that wait to start, so some may be out of date or missing: {error}
+    </p>
   )
 }
 

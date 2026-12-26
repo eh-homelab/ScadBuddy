@@ -65,6 +65,7 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.camera.models import rtsp_url
 from scadbuddy.core.events import EventBus, PrinterEvent, emit
 from scadbuddy.core.instruments import Counter
+from scadbuddy.core.tracing import root_span
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.filament.capture import tray_projection
 from scadbuddy.printers.lan import KEEPALIVE, LanPrinter
@@ -448,7 +449,8 @@ class WatchActivities:
     async def _touch(self, printer_id: str, proven: datetime) -> None:
         """The row's ``seen_at``; a failure is logged and counted, and the row ages."""
         try:
-            await asyncio.to_thread(self.reports.touch, printer_id, proven)
+            with root_span("printer_watch.touch"):
+                await asyncio.to_thread(self.reports.touch, printer_id, proven)
         except Exception as error:
             self._failed("touch", printer_id, error)
 
@@ -469,15 +471,16 @@ class WatchActivities:
         (`crud/print.py` `WATCH_CALL_BUDGET`). A job start it shows goes to the nudge, in
         ``nudges``; an owed report sent again answers the start it showed the first time."""
         try:
-            advance = await asyncio.to_thread(
-                partial(
-                    self.reports.advance,
-                    printer_id,
-                    report.print,
-                    report.received_at,
-                    idempotency_key=key,
+            with root_span("printer_watch.write"):
+                advance = await asyncio.to_thread(
+                    partial(
+                        self.reports.advance,
+                        printer_id,
+                        report.print,
+                        report.received_at,
+                        idempotency_key=key,
+                    )
                 )
-            )
         except Exception as error:
             self._failed("put", printer_id, error)
             # Only a lost answer may have landed, on any try of the call: a try sent whose
