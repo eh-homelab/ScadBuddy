@@ -192,11 +192,11 @@ func (k *Keeper) load() bool {
 		st.Reopen = map[string]session{}
 	}
 	if st.Running == nil || st.Boot != boot {
-		if len(st.Running) > 0 {
+		if len(st.Running)+len(st.Reopen) > 0 {
 			if down := k.o.WentDown(st.Boot); down.IsZero() || down.Sub(st.SeenAt) > seenWithin {
 				slog.Warn("fleetd: fleetd did not run right before the reboot, so the sessions it saw last stay closed",
-					"sessions", len(st.Running), "seen_at", st.SeenAt, "went_down", down)
-				st.Running = nil
+					"sessions", len(st.Running)+len(st.Reopen), "seen_at", st.SeenAt, "went_down", down)
+				st.Running, st.Reopen = nil, map[string]session{}
 			}
 		}
 		for id, s := range st.Running {
@@ -247,6 +247,8 @@ func (k *Keeper) Seen(rows []discover.Row) {
 	live := map[string]bool{}
 	var servers []remotecontrol.Server
 	for i, r := range rows {
+		// It ran since the reboot, so whoever ends it now means it.
+		delete(k.st.Reopen, r.SessionID)
 		s := session{Cwd: r.Cwd, ConfigDir: r.ConfigDir, PID: r.PID, Start: r.ProcStart}
 		switch {
 		case r.Kind == discover.KindBackground:

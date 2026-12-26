@@ -263,7 +263,7 @@ online and restart all of those sessions and the remote controls."
 | Setting | On means |
 |---|---|
 | `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
-| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b), restart (§5c) or copy (§5d) a session. A person may also list the folders where fleetd keeps a Remote Control server (§5f) |
+| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b), restart (§5c) or copy (§5d) a session. A person may also list the folders where fleetd keeps a Remote Control server (§5f). fleetd opens the machine's sessions again after a reboot (§5g) |
 | `fleet_tmux_send` | a person may send text to a machine's tmux session, and view its pane (§5a) |
 | `fleet_tmux_any_person` | any person signed in may spawn, send or view a pane (§5a) on any machine, not only the person whose token registered it |
 

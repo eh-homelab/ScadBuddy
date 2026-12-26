@@ -313,6 +313,47 @@ func TestASessionDoesNotWaitForDays(t *testing.T) {
 	}
 }
 
+// carried is a world whose session 1 waited through a boot in which core did not answer.
+func carried(t *testing.T) *world {
+	w := newWorld(t)
+	stop := w.run("--session-id", sid(1))
+	w.said(sid(1))
+	w.live(sid(1))
+	w.k.Seen(w.rows())
+	stop()
+	w.live()
+	w.reboot()
+	w.k.Seen(nil)
+	if len(w.k.st.Reopen) != 1 {
+		t.Fatalf("waits: %v", w.k.st.Reopen)
+	}
+	return w
+}
+
+func TestASessionAPersonResumedThemselvesIsNotOpenedAgain(t *testing.T) {
+	w := carried(t)
+	stop := w.run("--resume", sid(1))
+	w.live(sid(1))
+	w.k.Seen(w.rows())
+	stop()
+	w.live()
+	w.clearLog()
+	w.step()
+	if got := w.log(); got != "" || len(w.k.st.Reopen) != 0 {
+		t.Fatalf("opened %q; waits: %v", got, w.k.st.Reopen)
+	}
+}
+
+func TestAnOldListDropsWhatStillWaitedToo(t *testing.T) {
+	w := carried(t)
+	w.down = w.now.Add(seenWithin + time.Second)
+	w.reboot()
+	w.step()
+	if got := w.log(); got != "" || len(w.k.st.Reopen) != 0 {
+		t.Fatalf("opened %q; waits: %v", got, w.k.st.Reopen)
+	}
+}
+
 // A shutdown can end the server before its session.
 func TestASessionOutlivesItsServerOnTheList(t *testing.T) {
 	w := newWorld(t)

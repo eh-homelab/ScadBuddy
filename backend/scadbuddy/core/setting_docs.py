@@ -630,8 +630,10 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "fleet_tmux_spawn": SettingDoc(
             "Let people start fleet tmux sessions",
             "On, a person may ask a fleet machine on the Fleet page to start Claude Code in a new"
-            " tmux session, in a directory where a session of that machine already ran. Off, the"
-            " API refuses every such request.",
+            " tmux session, in a directory where a session of that machine already ran, and may"
+            " list the folders where its fleetd keeps a Remote Control server. After a machine"
+            " reboots, its fleetd opens again in tmux the sessions that ran before. Off, the API"
+            " refuses every such request, and fleetd opens none after a reboot.",
         ),
         "fleet_tmux_send": SettingDoc(
             "Let people type into fleet tmux sessions",
