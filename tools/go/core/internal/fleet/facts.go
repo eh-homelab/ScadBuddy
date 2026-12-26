@@ -2,7 +2,8 @@ package fleet
 
 // What a session's own transcript says of it (#11881, migration 20261226T0130Z_fleet_session_facts):
 // where it is on claude.ai, from a `bridge-session` entry, which Claude Code writes while Remote
-// Control is on, and what it cost, from a `cost-state` entry, which it writes as its process ends.
+// Control is on, and what it cost, from a `cost-state` entry, which it writes as its process ends
+// (the entries and their fields as read in one machine's transcripts, Claude Code 2.1.358, 2026-12-25).
 // The last entry of each holds, so the chunks are read in order, each once: after its commit
 // (afterCommit), and by the touches read for the chunks no commit read, such as those stored before
 // the migration.
@@ -56,13 +57,10 @@ func (s *facts) take(session string, line []byte) {
 	}
 	switch e["type"] {
 	case "bridge-session":
-		for _, v := range e {
-			text, _ := v.(string)
-			if m := claudeSessionPattern.FindStringSubmatch(text); m != nil {
-				id := "session_" + m[1]
-				s.ClaudeSession = &id
-				return
-			}
+		text, _ := e["bridgeSessionId"].(string)
+		if m := claudeSessionPattern.FindStringSubmatch(text); m != nil {
+			id := "session_" + m[1]
+			s.ClaudeSession = &id
 		}
 	case "cost-state":
 		if cost, ok := e["totalCostUSD"].(float64); ok && cost >= 0 && !math.IsInf(cost, 0) {
