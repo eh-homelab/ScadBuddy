@@ -104,8 +104,11 @@ func TestPutRefusesWhatCannotRun(t *testing.T) {
 	s := newShop(t)
 	wrongStep := Seeds()[Pick]
 	wrongStep.Steps.Search = StepConfig{Handler: "rank.signals"}
-	nul := Seeds()[Pick]
-	nul.Inputs = []Input{{ID: "text", Type: "text", Params: map[string]any{"hint": "a\x00b"}}}
+	hinted := func(hint any) Definition {
+		d := Seeds()[Pick]
+		d.Inputs = []Input{{ID: "text", Type: "text", Params: map[string]any{"hint": hint}}}
+		return d
+	}
 	for name, c := range map[string]struct {
 		id string
 		d  Definition
@@ -113,13 +116,29 @@ func TestPutRefusesWhatCannotRun(t *testing.T) {
 		"a handler of another step": {Pick, wrongStep},
 		"another id":                {TaskScan, Seeds()[Pick]},
 		"a bad id":                  {"Pick", Definition{}},
-		"a NUL":                     {Pick, nul},
+		"a NUL":                     {Pick, hinted("a\x00b")},
+		"a NUL that starts a text":  {Pick, hinted("\x00")},
+		"a NUL after a backslash":   {Pick, hinted("a\\\x00")},
+		"a NUL after its own text":  {Pick, hinted("\\u0000\x00")},
+		"a NUL in a list":           {Pick, hinted([]any{"a", "\x00"})},
+		"a NUL in a name":           {Pick, hinted(map[string]any{"\x00": 1})},
 	} {
 		if got := reason(t, (Store{Pool: s.pool}).Put(t.Context(), c.id, c.d, browser)); got != "definition_invalid" {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
 	expect(t, s.one(`SELECT count(*)::text FROM finder_definitions`), "0")
+}
+
+// The six characters of a NUL's escape are a text like any other.
+func TestPutTakesTheTextOfANULsEscape(t *testing.T) {
+	s := newShop(t)
+	for _, hint := range []string{`\u0000`, `a\u0000b`, `\\u0000`, `\\\u0000`} {
+		d := Seeds()[Pick]
+		d.Inputs = []Input{{ID: "text", Type: "text", Params: map[string]any{"hint": hint}}}
+		s.put(Pick, d)
+		expect(t, s.load(Pick).Inputs[0].Params["hint"], any(hint))
+	}
 }
 
 func TestARowThatNoLongerRunsGivesTheSeed(t *testing.T) {

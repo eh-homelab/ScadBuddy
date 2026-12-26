@@ -277,6 +277,12 @@ func (r Runner) Run(ctx context.Context, d Definition, req Request) (Reply, erro
 	return reply, nil
 }
 
+// Scans is whether d takes what a device's scan sends: no step that a code, a tag or a photo
+// goes through refuses (checkRequest).
+func (d Definition) Scans() bool {
+	return checkRequest(d, Request{Reads: make([]Read, 1)}) == nil
+}
+
 // checkRequest refuses an input whose step the definition refuses, and a value no menu has.
 func checkRequest(d Definition, req Request) error {
 	refuses := func(step Step) error {

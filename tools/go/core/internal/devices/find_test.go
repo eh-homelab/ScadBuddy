@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/authorship"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
 )
 
@@ -174,6 +175,70 @@ func TestTaskScanOfAFieldWithAnUnusableDefinitionStillScans(t *testing.T) {
 			expect(t, got.body["code"], any("S-1"))
 		})
 	}
+}
+
+// refuseStep is the seed id with step's handler refuse.
+func refuseStep(t *testing.T, id string, step find.Step) find.Definition {
+	t.Helper()
+	d := find.Seeds()[id]
+	refuse := find.StepConfig{Handler: find.Refuse}
+	switch step {
+	case find.Decode:
+		d.Steps.Decode = refuse
+	case find.Resolve:
+		d.Steps.Resolve = []find.StepConfig{refuse}
+	case find.Filter:
+		d.Steps.Filter = refuse
+	case find.Rank:
+		d.Steps.Rank = refuse
+	case find.GroupBy:
+		d.Steps.Group = refuse
+	case find.Present:
+		d.Steps.Present = refuse
+	default:
+		t.Fatalf("no case for the step %q", step)
+	}
+	return d
+}
+
+func (h *harness) define(id string, d find.Definition) {
+	h.t.Helper()
+	if err := (find.Store{Pool: h.pool}).Put(h.t.Context(), id, d, authorship.Actor{Kind: "browser"}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// A field whose definition, or whose edited task.scan, refuses a step that a scan goes through
+// still scans.
+func TestTaskScanOfADefinitionThatRefusesAStepStillScans(t *testing.T) {
+	for _, id := range []string{find.LoadSpool, find.TaskScan} {
+		for _, step := range []find.Step{find.Decode, find.Resolve, find.Filter, find.Rank, find.GroupBy, find.Present} {
+			t.Run(id+" "+string(step), func(t *testing.T) {
+				h := newHarness(t, auth.Observe)
+				d := h.pair(h.person(owner))
+				h.scanTask(`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]},"x-find":{"definition":"` + id + `"}}`)
+				h.define(id, refuseStep(t, id, step))
+				h.typedSpools(1)
+				got := h.do("POST", scanPath, d.token, tagOf(boxEAN))
+				expectStatus(t, got, 200)
+				expect(t, got.body["code"], any("S-1"))
+			})
+		}
+	}
+}
+
+// One resolve step that refuses leaves the others to scan: the field's own definition runs, as
+// it does from POST /api/v1/find.
+func TestTaskScanRunsADefinitionWithOneRefusedResolve(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.scanTask(`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]},"x-find":{"definition":"task.load_spool"}}`)
+	mixed := find.Seeds()[find.LoadSpool]
+	mixed.Steps.Resolve = append([]find.StepConfig{{Handler: find.Refuse}}, mixed.Steps.Resolve...)
+	h.define(find.LoadSpool, mixed)
+	h.typedSpools(2)
+	sec := firstSection(t, h.do("POST", scanPath, d.token, tagOf(boxEAN)))
+	expect(t, sec["sort"].(map[string]any)["current"], any("oldest_purchase"))
 }
 
 // A box's EAN in a field that takes places names the spool type and says that it does not fit.

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
@@ -40,19 +39,23 @@ func scanDefinition(schema map[string]any, field string) string {
 	return find.TaskScan
 }
 
-// scannable is the definition id when it reads codes and tags, else find.TaskScan: a field that
-// names no definition, a picker or a stored one that no longer runs still scans.
+// scannable is the definition id when it scans, else find.TaskScan, else its seed: a field that
+// names no definition, a picker, one with a step that refuses or a stored one that no longer
+// runs still scans.
 func scannable(ctx context.Context, defs find.Definitions, id string) (find.Definition, error) {
 	d, ok, err := defs.Load(ctx, id)
 	if err != nil && !errors.Is(err, find.ErrCannotRun) {
 		return find.Definition{}, err
 	}
-	refuses := func(c find.StepConfig) bool { return c.Handler == find.Refuse }
-	if ok && !refuses(d.Steps.Decode) && !slices.ContainsFunc(d.Steps.Resolve, refuses) {
+	if ok && d.Scans() {
 		return d, nil
 	}
-	slog.WarnContext(ctx, "a task's field names a finder definition that reads no code; "+find.TaskScan+" runs", "definition", id)
+	slog.WarnContext(ctx, "a task's field names a finder definition that does not scan; "+find.TaskScan+" runs", "definition", id)
 	d, _, err = defs.Load(ctx, find.TaskScan)
+	if err == nil && !d.Scans() {
+		slog.WarnContext(ctx, "the edited "+find.TaskScan+" does not scan; its seed runs")
+		d = find.Seeds()[find.TaskScan]
+	}
 	return d, err
 }
 
