@@ -408,6 +408,16 @@ describe('CustomizePage with a template UI', () => {
     expect(await screen.findByText('Changed from Plain', {}, { timeout: 500 })).toBeInTheDocument()
   })
 
+  it('ends the settling before typed text reaches its field, not with it', async () => {
+    const host = await pickPlainWithSeededTab()
+    // What dictation, a paste or an IME sends first: no key and no pointer.
+    shadow()
+      .querySelector('button')!
+      .dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, data: 'x' }))
+    host.inputs.set({ tab: 'colour' })
+    expect(await screen.findByText('Changed from Plain', {}, { timeout: 500 })).toBeInTheDocument()
+  })
+
   it('a UI-state-only set starts no new render', async () => {
     let host: Host | undefined
     setUiModuleLoader(async () => ({
