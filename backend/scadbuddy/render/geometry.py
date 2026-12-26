@@ -857,8 +857,8 @@ def _edge_rows(faces: IntArray) -> tuple[IntArray, IntArray, IntArray, IntArray]
     forward = directed[:, 0] < directed[:, 1]
     directed.sort(axis=1)
     # One integer per edge, in the order the rows sort in. A unique of rows holds the
-    # interpreter lock for its whole sort, two seconds on a sculpt, and no other thread of
-    # the process runs, its event loop's included; a unique of integers does not (#6920).
+    # interpreter lock for its whole sort, and while it does no other thread of the process
+    # runs, the event loop's included. A unique of integers does not hold it (#6920).
     base = int(directed.max(initial=0)) + 1
     keys, inverse, counts = np.unique(
         directed[:, 0] * base + directed[:, 1], return_inverse=True, return_counts=True

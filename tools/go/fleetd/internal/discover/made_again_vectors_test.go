@@ -35,6 +35,7 @@ func TestScanHoldsToTheMadeAgainVectors(t *testing.T) {
 			roots := map[string]string{
 				"scratchpad":   padOf(tmp),
 				"tasks":        filepath.Join(filepath.Dir(padOf(tmp)), "tasks"),
+				"images":       filepath.Join(filepath.Dir(padOf(tmp)), "images"),
 				"uploads":      filepath.Join(cfg, "uploads", sessionLive),
 				"tool-results": filepath.Join(cfg, "projects", "-work", sessionLive, "tool-results"),
 			}

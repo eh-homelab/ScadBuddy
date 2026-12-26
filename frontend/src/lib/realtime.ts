@@ -319,6 +319,7 @@ export class RealtimeClient {
     }
   }
 
+  /** Hands every listener of `topic` the same signal object: `usePrinterEvents` tells a signal it has had by it. */
   private emit(topic: string, signal: RealtimeSignal, confirmation?: Confirmation): void {
     for (const listener of [...(this.listeners.get(topic) ?? [])]) {
       try {

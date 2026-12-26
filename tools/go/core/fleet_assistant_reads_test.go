@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,11 +29,17 @@ func (f *filesAPI) readAs(who, path string) answer {
 // and who; "" for one not used yet. Its hash is the agent's own, under the tests' KEK.
 func (a *api) approval(tool, input, asker, kind, who, ago string) string {
 	a.t.Helper()
-	id := uuid()
 	hash, err := seal.InputHash(seal.InputHashKey(seal.NewKEK(make([]byte, 32))), tool, input)
 	if err != nil {
 		a.t.Fatal(err)
 	}
+	return a.approvalOf(tool, hash, asker, kind, who, ago)
+}
+
+// approvalOf is approval of the input that has hash.
+func (a *api) approvalOf(tool, hash, asker, kind, who, ago string) string {
+	a.t.Helper()
+	id := uuid()
 	if _, err := a.pool.Exec(a.t.Context(), `INSERT INTO ai_approvals (id, tool_use_id, tool, input_summary, input_hash, tier,
 			requested_by_kind, requested_by_id, requested_by_label, expires_at, decision, decided_by_kind, decided_by_id, decided_by_label,
 			decided_at, usable_until, consumed_at)
@@ -351,8 +359,46 @@ func TestOnlyTheOwnersOwnApprovalShowsCredentials(t *testing.T) {
 	expect(t, strings.Contains(read(f.approval(tool, input, reader, "browser", alice, "0")).raw, token), true)
 }
 
-// An approval shows the call that the approver read, sent again too, and no other session, file or page. Each
-// path is what the agent's tool sends for the input (agent/test/fleetReads.test.ts).
+// Core takes the agent's own request for each approved read as the call that the agent hashed for the approval.
+// The agent's test (agent/test/fleetReads.test.ts) holds its tools to the same file.
+func TestCoreMakesTheHashOfTheAgentsApprovedReads(t *testing.T) {
+	raw, err := os.ReadFile("../../../test-fixtures/fleet/approved-reads.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Asker string
+		Cases []struct {
+			Tool, Request, Hash string
+			Args                map[string]any
+		}
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(fixture.Cases) > 0, true)
+	f := newFilesAPIIn(t, "fleet,fleet-files,fleet-logins,credentials,approvals")
+	f.letRead(fixture.Asker, f.cookie)
+	for _, c := range fixture.Cases {
+		if id, ok := c.Args["session_id"].(string); ok && id != f.session {
+			f.session = id
+			expect(t, f.rotator("PUT", onMachine+id, sessionBody()).status, 200)
+			f.uploadFixture()
+			expect(t, f.upload("scratchpad/a.txt", 0, 0, []byte("needle"), "text/plain").status, 200)
+		}
+		want := []any{200, nil}
+		if c.Tool == "fleet_action_get" {
+			// The approval is checked first, and no one asked for that action.
+			want = []any{404, "unknown-action"}
+		}
+		approval := f.approvalOf(c.Tool, c.Hash, fixture.Asker, "browser", alice, "0")
+		if got := f.do("GET", base+"/fleet"+c.Request+"&approval="+approval, "", bearer(f.token)); !slices.Equal([]any{got.status, got.body["reason"]}, want) {
+			t.Errorf("%s with %v: %d %s", c.Tool, c.Args, got.status, got.raw)
+		}
+	}
+}
+
+// An approval shows the call that the approver read, sent again too, and no other session, file or page.
 func TestAnApprovalShowsTheCallItWasGivenFor(t *testing.T) {
 	f := newFilesAPI(t)
 	f.letRead(reader, f.cookie)
