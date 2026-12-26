@@ -437,12 +437,13 @@ func TestAServerThatReconnectedIsConnected(t *testing.T) {
 		{"connected", "Spawn mode: same-dir (saved for this folder) · w to change\n[16:12:09] Reconnected after 1m 11s\n"},
 		{"starting", "[16:12:09] Reconnected after 46s\n·|· Reconnecting · retrying in 2s\n"},
 	} {
-		w := newWorld(t)
-		w.write("screen", c.screen)
-		w.eventually("it runs", func() bool { return len(w.servers()) == 1 })
-		w.now = w.now.Add(quietFor + time.Second)
-		w.until(c.want)
-		_ = exec.Command("tmux", "kill-server").Run()
+		t.Run(c.want, func(t *testing.T) {
+			w := newWorld(t)
+			w.write("screen", c.screen)
+			w.eventually("it runs", func() bool { return len(w.servers()) == 1 })
+			w.now = w.now.Add(quietFor + time.Second)
+			w.until(c.want)
+		})
 	}
 }
 

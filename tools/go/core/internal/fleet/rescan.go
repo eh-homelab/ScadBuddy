@@ -47,7 +47,7 @@ type rescan struct {
 	// sets. Left out before their table exists.
 	RemoteFolders *[]wantedFolder `json:"remote_folders,omitempty"`
 	// ReopenSessions is TmuxSpawnSetting: fleetd may open the machine's sessions again after a reboot
-	// (#11817). Only fleetd's read sets it.
+	// (#11817). `read`, fleetd's read, sets it.
 	ReopenSessions *bool `json:"reopen_sessions,omitempty"`
 }
 

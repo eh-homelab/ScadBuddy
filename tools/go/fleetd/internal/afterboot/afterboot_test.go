@@ -273,6 +273,16 @@ func TestAConversationThatClearLeftStaysClosed(t *testing.T) {
 	}
 }
 
+// linkTo is another path of dir, through a symbolic link beside it.
+func linkTo(t *testing.T, dir string) string {
+	t.Helper()
+	link := dir + "-link"
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
 func TestARemoteControlSessionIsLeftToAListedFoldersServer(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -284,6 +294,12 @@ func TestARemoteControlSessionIsLeftToAListedFoldersServer(t *testing.T) {
 			return []remotecontrol.Folder{{ID: "f", Dir: dir, Paused: true}}
 		}, ""},
 		{"not listed", func(string) []remotecontrol.Folder { return nil }, "--resume " + sid(1) + " --remote-control"},
+		{"listed by a link", func(dir string) []remotecontrol.Folder {
+			return []remotecontrol.Folder{{ID: "f", Dir: linkTo(t, dir)}}
+		}, ""},
+		{"paused by a link", func(dir string) []remotecontrol.Folder {
+			return []remotecontrol.Folder{{ID: "f", Dir: linkTo(t, dir), Paused: true}}
+		}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)

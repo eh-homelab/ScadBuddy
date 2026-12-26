@@ -3,12 +3,13 @@
 // boot id; when fleetd starts under another boot id, those are the ones the reboot ended, and Step
 // opens them in tmux, a few at a time.
 //
-// Two processes must never write one conversation. So one that any process runs is left to it, and a
-// session of a Remote Control server whose folder is on core's list is left to the server that
+// So that two processes do not write one conversation, one that any process runs is left to it (Step),
+// and a session of a Remote Control server whose folder is on core's list is left to the server that
 // internal/remotecontrol starts there: Claude Code brings its sessions back.
 package afterboot
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -274,7 +275,8 @@ func (k *Keeper) Step(ctx context.Context, allowed *bool, folders *[]remotecontr
 		}
 		listed, paused := false, false
 		for _, f := range *folders {
-			if s.Server != "" && filepath.Clean(f.Dir) == filepath.Clean(s.Server) {
+			// The server's folder comes from /proc, with its links followed. A folder that is gone has none to follow.
+			if s.Server != "" && cmp.Or(tmuxcmd.InHome(k.o.Home, f.Dir), filepath.Clean(f.Dir)) == filepath.Clean(s.Server) {
 				listed, paused = !f.Paused, f.Paused
 			}
 		}

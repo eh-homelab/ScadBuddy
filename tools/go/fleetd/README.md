@@ -813,7 +813,7 @@ When fleetd runs as a systemd service, it starts new tmux sessions through `syst
 `tmux` (`internal/tmux` `ownScope`).
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
-read (it logs "the rotator is off", and then that tmux commands and Remote Control servers are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
+read (it logs "the rotator is off", and then that tmux commands, Remote Control servers and opening sessions after a reboot are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
 
 **Remote Control servers.** (#11804, spec §5f, `internal/remotecontrol`.) core's rescan read also carries the
 folders a person listed for this machine (`remote_folders`). fleetd keeps one `claude remote-control --spawn

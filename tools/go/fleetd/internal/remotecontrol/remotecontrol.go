@@ -404,7 +404,8 @@ func (k *Keeper) end(ctx context.Context, dir string, s *server, procs []proc) {
 	k.save()
 }
 
-// stop sends the server the signal of Ctrl+C, which leaves its sessions to be brought back. Only the server gets it.
+// stop sends the server the signal of Ctrl+C, which leaves its sessions to be brought back. It goes
+// to the server's pid, not to its process group.
 func (k *Keeper) stop(p proc) {
 	if !discover.Live(k.o.ProcRoot, p.pid, p.start) {
 		return
