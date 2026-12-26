@@ -27,13 +27,16 @@ const (
 	storeBusy = 5 * time.Second
 
 	// auto_vacuum gives a dropped copy's space back. synchronous=normal has no fsync per commit: a power
-	// cut can lose the last ones, which the next scan finds again, and damages nothing.
-	storePragmas = `PRAGMA auto_vacuum=full; PRAGMA journal_mode=wal; PRAGMA synchronous=normal; PRAGMA journal_size_limit=4194304;`
+	// cut can lose the last ones, which the next scan finds again, and damages nothing. secure_delete
+	// writes zeros over a dropped copy.
+	storePragmas = `PRAGMA auto_vacuum=full; PRAGMA secure_delete=on; PRAGMA journal_mode=wal; PRAGMA synchronous=normal; PRAGMA journal_size_limit=4194304;`
 	storeTables  = `BEGIN IMMEDIATE;
 CREATE TABLE files (session TEXT, path TEXT, since INTEGER NOT NULL, PRIMARY KEY (session, path)) WITHOUT ROWID;
 CREATE TABLE copies (session TEXT, path TEXT, file TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY (session, path));
 PRAGMA user_version=%d;
 COMMIT;`
+	// storeFlags came after storeVersion 1, which a fleetd without it reads as well.
+	storeFlags = `CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID`
 )
 
 // errVersion is a database of another storeVersion.
@@ -48,17 +51,21 @@ func damaged(err error) bool {
 // storeFiles are the database's files: itself, its WAL and the WAL's index.
 func storeFiles(path string) []string { return []string{path, path + "-wal", path + "-shm"} }
 
-// openStore opens the database at path, and makes it when there is none.
+// openStore opens the database at path, and makes it when there is none. SQLite makes a file that is not
+// there with the umask's mode, so each is made here first, the user's own only. It takes the WAL it finds
+// only for a database with tables: a new one gets them, and is opened again.
 func openStore(path string) (_ *store, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
+	for _, name := range storeFiles(path) {
+		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := errors.Join(f.Chmod(0o600), f.Close()); err != nil {
+			return nil, err
+		}
 	}
 	db, err := sqlite3.Open(path)
 	if err != nil {
@@ -86,15 +93,15 @@ func openStore(path string) (_ *store, err error) {
 		if err := db.Exec(fmt.Sprintf(storeTables, storeVersion)); err != nil {
 			return nil, err
 		}
+		if err := db.Close(); err != nil {
+			return nil, err
+		}
+		return openStore(path)
 	default:
 		return nil, fmt.Errorf("version %d: %w", version, errVersion)
 	}
-	// SQLite makes the WAL and its index with the umask's mode, and again after the last close removed them,
-	// so this runs at each open.
-	for _, name := range storeFiles(path) {
-		if err := os.Chmod(name, 0o600); err != nil {
-			return nil, err
-		}
+	if err := db.Exec(storeFlags); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -157,6 +164,19 @@ func (s *store) load() (_ map[string]int64, _ map[string]discover.File, err erro
 	})
 	return queue, copies, err
 }
+
+// uploadsOn is whether core's setting was on when an earlier run last read it (setUploadsOn).
+func (s *store) uploadsOn() (on bool, err error) {
+	err = s.each("SELECT value FROM flags WHERE name = 'uploads_on'", func(r *sqlite3.Stmt) error { on = r.ColumnBool(0); return nil })
+	return on, err
+}
+
+func (s *store) setUploadsOn(on bool) error {
+	return s.db.Exec(fmt.Sprintf("INSERT INTO flags VALUES ('uploads_on', %t) ON CONFLICT DO UPDATE SET value = %t", on, on))
+}
+
+// checkpoint moves the WAL into the database and empties it, so no dropped copy is left there.
+func (s *store) checkpoint() error { return s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)") }
 
 // write makes the rows of keys what queue has, in one transaction, and drops the copies of those not in
 // copies.

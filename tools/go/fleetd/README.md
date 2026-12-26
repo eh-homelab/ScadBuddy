@@ -275,7 +275,8 @@ scan no longer lists it and the queue has no copy of it. In the last case fleetd
 gone before they were sent. A file core refuses stays queued.
 
 A session's scratchpad and task files can be deleted before core takes them. So while core cannot take
-uploads (reading its setting fails, a pass fails, or core is overloaded), the queue also keeps a copy of
+uploads (reading its setting fails, a pass fails, or core is overloaded), and its setting was on when fleetd last
+read it, also in an earlier run, the queue also keeps a copy of
 the files under `--tmp-root` that wait (`internal/upload/copy.go`, #11769):
 
 - A copy is at most 1 MiB, and all copies together at most 256 MiB. The live sessions' files go first, then
@@ -288,7 +289,9 @@ the files under `--tmp-root` that wait (`internal/upload/copy.go`, #11769):
   every 30 seconds while it waits.
 - When the file is gone, the copy is sent in its place, in the same order and within the same limits. fleetd drops
   the copy once core holds the file or refuses it for good, or its session is swept.
-- While core's setting is off fleetd makes no copy, and drops the ones it has.
+- While core's setting is off fleetd makes no copy, and drops the ones it has: their bytes are overwritten, and
+  the database's WAL is emptied. Until fleetd has read once that the setting is on, it makes none.
+- A file that became a symlink after it was copied goes from its copy. What the link names is never read.
 
 A file that is made and deleted between two scans, or while core still answers, has no copy.
 
