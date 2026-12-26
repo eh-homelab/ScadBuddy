@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import json
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from scadbuddy.bambuddy.filaments3mf import read_filaments
+from scadbuddy.bambuddy.filaments3mf import AUTHOR_VERSION, LocalFilaments, read_filaments
 from scadbuddy.bambuddy.file_settings import (
     CHANGES,
     AuthorChanges,
@@ -21,9 +23,11 @@ from scadbuddy.bambuddy.file_settings import (
     part_changes,
 )
 from scadbuddy.bambuddy.print_run import PrintRunRequest
+from scadbuddy.bambuddy.print_source import LibrarySource
 from scadbuddy.bambuddy.runs import run_key
 from scadbuddy.orders.models import Quote
 from scadbuddy.orders.printing import quoted_setup
+from scadbuddy.print_library.reads import LibraryReads
 from tests.support.fixtures import makerworld_path
 
 #: As Bambu Studio 2.x writes an H2C project of two filaments: one value per filament and
@@ -235,6 +239,52 @@ def test_another_printer_leaves_out_any_option_with_a_value_per_extruder_variant
     another = fit(changes, same_printer=False, nozzle="0.4", materials={})
     assert another.process == {}
     assert _left(another, "process") == {"small_perimeter_threshold": "printer"}
+
+
+class _Bytes:
+    """A library whose file is ``payload``, counting its downloads."""
+
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+        self.downloads = 0
+
+    async def download_library_file(self, file_id: int) -> AsyncGenerator[bytes]:
+        self.downloads += 1
+        yield self.payload
+
+
+@pytest.mark.parametrize("older", [True, False], ids=["older", "same"])
+async def test_a_slots_read_of_an_older_version_gives_no_author(older: bool) -> None:
+    """#11734: a read made before `AUTHOR_VERSION` may lack what `AuthorChanges` holds now
+    (here the keys kept per extruder variant), so the changes come from the file's bytes."""
+    listed = {
+        "small_perimeter_threshold": ["5", "5"],
+        CHANGES: ["small_perimeter_threshold", "", "", ""],
+    }
+    settings = {**H2C, **listed}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("Metadata/project_settings.config", json.dumps(settings))
+    held = _changes(settings).model_copy(update={"per_variant": []})
+    files = _Bytes(buffer.getvalue())
+    source = LibrarySource(
+        file_id=1_000_000_042,
+        colours=["#FF0000"],
+        plates=[1],
+        file_type="3mf",
+        local=LocalFilaments(version=AUTHOR_VERSION - older, author=held),
+        files=cast(LibraryReads, files),
+    )
+
+    changes = await source.author(None)
+
+    if not older:
+        assert changes is held and files.downloads == 0
+        return
+    assert changes is not None and files.downloads == 1
+    assert changes.per_variant == ["small_perimeter_threshold"]
+    another = fit(changes, same_printer=False, nozzle="0.4", materials={})
+    assert another.process == {}
 
 
 def test_another_nozzle_size_leaves_out_what_the_nozzle_bounds() -> None:
