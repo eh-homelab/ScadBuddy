@@ -1346,6 +1346,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
 			// Control it typed after a rotation (#9413).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
+			// fleetd reports the Remote Control servers it keeps in a machine's folders (#11803).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RemoteFolderRoutes(pool)...)
 			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
 			// socket is among the person routes below.
 			terms := opts.terminals
@@ -1370,6 +1372,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// A person chooses a machine's login, or locks it against rotation (#11537, #11538).
 			personRoutes = append(personRoutes, secrets.MachineLoginPublic(pool, keys)...)
 			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
+			personRoutes = append(personRoutes, fleet.RemoteFolderPublic(pool)...)
 			personRoutes = append(personRoutes, terms.Public()...)
 			// A person opens a recorded shell on a machine, and fleetd's recorder sends its
 			// recording (#11495).

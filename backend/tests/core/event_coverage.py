@@ -72,6 +72,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "fleet_machines": ("fleet_machine.changed",),
     "fleet_members": ("fleet_channel.changed",),
     "fleet_messages": ("fleet.message",),
+    "fleet_remote_folders": ("remote_folder.changed",),
     "fleet_rotation_targets": ("rotation_target.changed",),
     "fleet_rotations": ("login_rotation.changed",),
     "fleet_session_files": ("fleet.session_files",),
@@ -238,8 +239,8 @@ SILENT: dict[str, str] = {
         ai_attachments ai_flow_blobs ai_hosted_plugin_files ai_session_blobs
         ai_session_file_bytes ai_session_files ai_session_http_bodies ai_session_tool_images
         ai_tab_images blob_refs camera_segments camera_stills fleet_session_file_chunks
-        fleet_session_indexed_chunks fleet_shell_chunks fleet_transcript_text_chunks
-        fleet_transcript_texts library_copy_files model_previews
+        fleet_session_facts fleet_session_indexed_chunks fleet_shell_chunks
+        fleet_transcript_text_chunks fleet_transcript_texts library_copy_files model_previews
         output_derived output_files piece_geometry print_links store_blobs store_usage
         storefront_item_prices storefront_job_parts storefront_renders
         storefront_slice_price_variants storefront_slice_prices

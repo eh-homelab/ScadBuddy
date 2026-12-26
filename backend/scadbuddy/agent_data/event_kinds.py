@@ -25,6 +25,16 @@ TASK_STATES = frozenset({"active", "done", "cancelled", "failed"})
 CREDENTIAL_STATES = frozenset({"active", "cooling_down", "disabled"})
 REPORT_KINDS = frozenset({"rate_limit", "permanent", "transient", "recovery"})
 COMMAND_STATES = frozenset({"pending", "claimed", "done", "failed"})
+REMOTE_FOLDER_STATES = frozenset(
+    {
+        "starting",
+        "connected",
+        "waiting-for-person",
+        "waiting-for-idle",
+        "other-server",
+        "failed",
+    }
+)
 RUN_OUTCOMES = frozenset({"passed", "failed", "limited", "superseded", "refused"})
 
 
@@ -135,6 +145,13 @@ class MachineLoginFacts(RowFacts):
     #: The machine.
     machine_login_id: str
     credential_id: str | None = None
+
+
+class RemoteFolderFacts(RowFacts):
+    remote_folder_id: UUID
+    machine_id: str
+    #: How the folder's server stands, none until the machine reported it.
+    state: str | None = None
 
 
 class LoginReportFacts(RowFacts):
@@ -368,6 +385,15 @@ EVENT_KINDS: list[EventKindSpec] = [
         MachineLoginFacts,
         area=_FLEET,
         about="A person chose, locked or unlocked the login that a machine uses.",
+    ),
+    row_event(
+        "remote_folder.changed",
+        "When a machine's Remote Control folder changes",
+        RemoteFolderFacts,
+        area=_FLEET,
+        about="A person added, changed or removed a folder where a machine keeps a Remote Control"
+        " server, or that server's state changed.",
+        matchable={"state": REMOTE_FOLDER_STATES},
     ),
     row_event(
         "login_report.recorded",

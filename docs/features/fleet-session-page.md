@@ -151,7 +151,9 @@ the pages say how many files wait, not which.
    `fleet_session_touches` and `fleet_session_refs`, once per blob key
    (`touches.go` `afterCommit`). A touches read first counts a few chunks that no count reached
    and answers `pending_chunks`; the page reads it again while that is above 0. That is the
-   backfill.
+   backfill. At the same moments it reads the session's claude.ai id and its cost from the
+   transcript (`facts.go`, `fleet_session_facts`, [#11881](https://github.com/eh-homelab/ScadBuddy/issues/11881)),
+   which the page shows above the references it named.
 4. The touches read also answers each host's context (`session.go` `touches`): the registry's
    row (`fleet_session_hosts`, with the machine's hostname), the login by a fleet credential's
    name, kind and last 4 characters only (never a secret; an agent-only credential is not named:
