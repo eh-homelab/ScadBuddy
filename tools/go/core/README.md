@@ -1202,7 +1202,8 @@ ends it.
 
 The browser's pod writes its terminal's `seen_at` at each re-check. Each open closes every open
 terminal whose row went unseen for `terminalUnseen`, with `closed`, and writes its close audit
-with null byte counts: the pod that held it is gone, and the row would count against the limits.
+with null byte counts and `by: sweep`, which tells it from a close by the terminal's person: the pod
+that held it is gone, and the row would count against the limits.
 
 When core stops, `run` calls `Terminals.Stop` when its context ends, and again before its flush
 waits, since `http.Server.Shutdown` does not wait for a WebSocket. Each open terminal then ends as any other
