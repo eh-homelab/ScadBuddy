@@ -11,7 +11,7 @@ import { EDIT_TOOLS, groupTouches, type TouchGroup } from './sessionView'
  * latest first. A path it edited opens its changes, built from the edit calls' input
  * (`GET …/touches/edits`). The page reads the touches; this only draws them.
  */
-export function SessionTouched({ sessionId, touches }: { sessionId: string; touches: TouchesPage }) {
+export function SessionTouched({ sessionId, touches, unredacted = false }: { sessionId: string; touches: TouchesPage; unredacted?: boolean }) {
   const groups = groupTouches(touches.touches)
   return (
     <div className="flex flex-col gap-4">
@@ -25,7 +25,7 @@ export function SessionTouched({ sessionId, touches }: { sessionId: string; touc
       ) : (
         <ul aria-label="Touched files" className="flex flex-col divide-y divide-line rounded-sb border border-line">
           {groups.map((group) => (
-            <TouchRow key={group.path} sessionId={sessionId} group={group} />
+            <TouchRow key={group.path} sessionId={sessionId} group={group} unredacted={unredacted} />
           ))}
         </ul>
       )}
@@ -36,23 +36,24 @@ export function SessionTouched({ sessionId, touches }: { sessionId: string; touc
 
 /**
  * One touched path. An open row reads the file's changes, and reads them again when its edit
- * counts change (the page reads the touches on each `fleet:session:` signal), keeping the last
+ * counts or `unredacted` change (the page reads the touches on each `fleet:session:` signal), keeping the last
  * answer on screen meanwhile. A failed read is tried again when the row is opened again.
  */
-function TouchRow({ sessionId, group }: { sessionId: string; group: TouchGroup }) {
+function TouchRow({ sessionId, group, unredacted }: { sessionId: string; group: TouchGroup; unredacted: boolean }) {
   const [open, setOpen] = useState(false)
   const [answer, setAnswer] = useState<{ version: string; edits: EditsPage }>()
   const [failure, setFailure] = useState<{ version: string; message: string }>()
-  const version = group.tools
+  const counts = group.tools
     .filter((tool) => EDIT_TOOLS.has(tool.tool))
     .map((tool) => `${tool.tool}:${tool.count}`)
     .join(',')
+  const version = `${counts}${unredacted ? ' unredacted' : ''}`
   const settled = answer?.version === version || failure?.version === version
 
   useEffect(() => {
     if (!open || settled) return
     const controller = new AbortController()
-    readSessionEdits(sessionId, group.path, controller.signal).then(
+    readSessionEdits(sessionId, group.path, unredacted, controller.signal).then(
       (edits) => {
         setAnswer({ version, edits })
         setFailure(undefined)
@@ -62,7 +63,7 @@ function TouchRow({ sessionId, group }: { sessionId: string; group: TouchGroup }
       },
     )
     return () => controller.abort()
-  }, [open, settled, sessionId, group.path, version])
+  }, [open, settled, sessionId, group.path, unredacted, version])
 
   const edits = answer?.edits
   const busy = open && !settled

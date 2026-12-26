@@ -6,7 +6,7 @@ import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
-import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, hostSays, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
+import { FLEET_SESSION_ID, SEED_KEY, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, hostSays, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, setPaneCapture, terminalOpens, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
@@ -644,4 +644,24 @@ it('opens the tab the address names, and keeps the shown tab in the address', as
 it('shows Messages for a tab the address names that the page does not have', async () => {
   renderPage(<FleetSessionPage />, { route: `/fleet/sessions/${FLEET_SESSION_ID}?tab=nope`, path: '/fleet/sessions/:id' })
   expect(await screen.findByRole('tab', { name: 'Messages' })).toHaveAttribute('aria-selected', 'true')
+})
+
+it('shows passwords and keys in the messages and the changes when asked, and hides them again (#11815)', async () => {
+  const { user } = open()
+  const list = await messages()
+  await within(list).findByText('Build eh-homelab/ScadBuddy#9414. The key is [redacted].')
+  addFleetSessionEdit({ path: '/repo/a.go', tool: 'Edit', old: '', new: 'key = [redacted]', at: new Date().toISOString(), source: 'transcript.jsonl', cursor: '0:13', tool_use_id: 'toolu_key' })
+  const show = screen.getByRole('switch', { name: 'Show passwords and keys' })
+  expect(show).not.toBeChecked()
+  await user.click(show)
+  expect(await within(list).findByText(`Build eh-homelab/ScadBuddy#9414. The key is ${SEED_KEY}.`)).toBeInTheDocument()
+  expect(within(list).getAllByRole('listitem')).toHaveLength(8)
+
+  await user.click(screen.getByRole('tab', { name: 'Touched' }))
+  await user.click(await screen.findByRole('button', { name: 'Show the changes to /repo/a.go' }))
+  expect(await screen.findByText(`key = ${SEED_KEY}`)).toBeInTheDocument()
+  await user.click(show)
+  expect(await screen.findByText('key = [redacted]')).toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Messages' }))
+  expect(await within(await messages()).findByText('Build eh-homelab/ScadBuddy#9414. The key is [redacted].')).toBeInTheDocument()
 })

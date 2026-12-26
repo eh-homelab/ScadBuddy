@@ -198,3 +198,57 @@ func TestAnAssistantsReadCutsNoTextBeforeItIsRedacted(t *testing.T) {
 	}
 	expect(t, len(hidden(session + "/chats").body["channels"].([]any)), 2)
 }
+
+// With `unredacted` a person who may read a session, and a client they let, see all that it holds.
+func TestAnUnredactedReadHidesNothing(t *testing.T) {
+	f := newFilesAPI(t)
+	f.letRead(reader, f.cookie)
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	split := token[:12] + "\x1b[0m" + token[12:]
+	lines := said("user", "2026-12-01T10:00:00Z", "key "+token) + said("assistant", "2026-12-01T10:00:00Z", split) +
+		js(map[string]any{"type": "assistant", "uuid": uuid(), "timestamp": "2026-12-01T10:00:00Z", "message": map[string]any{
+			"content": []any{map[string]any{"type": "tool_use", "id": "t", "name": "Edit",
+				"input": map[string]any{"file_path": "/a/" + token, "old_string": "a", "new_string": token}}}}}) + "\n"
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(lines), "").status, 200)
+	session := "/sessions/" + f.session
+	texts := func(got answer) (out []any) {
+		t.Helper()
+		expect(t, got.status, 200)
+		for _, e := range got.body["events"].([]any)[:2] {
+			out = append(out, e.(map[string]any)["text"])
+		}
+		return out
+	}
+	hidden := []any{"key " + fleet.Redacted, fleet.Withheld}
+	shown := []any{"key " + token, split}
+	page := func(path string) answer { return f.page(path, cookie(f.cookie)) }
+	expect(t, texts(page("/events?unredacted=true")), shown)
+	expect(t, texts(f.readAs(reader, session+"/events")), hidden)
+	expect(t, texts(f.readAs(reader, session+"/events?unredacted=false")), hidden)
+	expect(t, texts(f.readAs(reader, session+"/events?unredacted=true&before=end")), shown)
+	expect(t, f.readAs(reader, session+"/events?unredacted=perhaps").status, 422)
+	expect(t, strings.Contains(page("/events").raw, token), false)
+	file := "?file=" + url.QueryEscape("/a/"+token)
+	for _, got := range []answer{page("/touches/edits" + file + "&unredacted=1"), f.readAs(reader, session+"/edits"+file+"&unredacted=1")} {
+		expect(t, got.body["edits"].([]any)[0].(map[string]any)["new"], any(token))
+	}
+	// The leave still counts.
+	expect(t, f.readAs("token:other", session+"/events?unredacted=true").status, 403)
+
+	// A file reads whole in pages, whatever it holds, and so does a transcript.
+	expect(t, f.upload("transcript.jsonl", 0, int64(len(lines)), []byte(said("user", "2026-12-01T10:00:00Z", strings.Repeat("é", 40<<10))), "").status, 200)
+	raw := page("/files/content?path=transcript.jsonl").raw
+	body := "a" + strings.Repeat("é", 40<<10) + "\x00" + token
+	expect(t, f.upload("scratchpad/a.bin", 0, 0, []byte(body), "application/octet-stream").status, 200)
+	for path, want := range map[string]string{"scratchpad/a.bin": body, "transcript.jsonl": raw} {
+		read, next := "", any(float64(0))
+		for next != nil {
+			got := f.readAs(reader, session+"/file?unredacted=true&path="+path+"&offset="+js(next))
+			expect(t, got.status, 200)
+			read, next = read+got.body["text"].(string), got.body["next"]
+		}
+		if read != want {
+			t.Errorf("%s reads %d bytes, not the %d it holds", path, len(read), len(want))
+		}
+	}
+}

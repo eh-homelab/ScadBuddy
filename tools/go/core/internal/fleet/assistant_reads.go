@@ -8,6 +8,10 @@ package fleet
 // a credential could hide in it, withheld (safe), before anything is cut from it. No read filters by a
 // text: a match on what the answer redacts would tell the asker what it holds. So a query parameter
 // that a read does not name here is refused.
+//
+// With `unredacted=true` a read redacts and withholds nothing (#11815): a person can always see what
+// their sessions hold. The agent service sends it only for a call that a person approved
+// (agent/src/tools/pinnedOutward.ts).
 
 import (
 	"bytes"
@@ -40,6 +44,34 @@ const (
 // letKey is the context's key of the persons whose sessions an assistant's read covers (readers).
 type letKey struct{}
 
+// rawKey is the context's key of whether a read shows its texts as they are.
+type rawKey struct{}
+
+func unredacted(ctx context.Context) bool {
+	on, _ := ctx.Value(rawKey{}).(bool)
+	return on
+}
+
+// asAsked is r with what its `unredacted` asks for.
+func asAsked(r *http.Request) (*http.Request, error) {
+	on, err := queryBool(r, "unredacted")
+	if err != nil || !on {
+		return r, err
+	}
+	return r.WithContext(context.WithValue(r.Context(), rawKey{}, true)), nil
+}
+
+// unredactable is read with the query's `unredacted`.
+func unredactable(read func(*http.Request) (any, error)) func(*http.Request) (any, error) {
+	return func(r *http.Request) (any, error) {
+		r, err := asAsked(r)
+		if err != nil {
+			return nil, err
+		}
+		return read(r)
+	}
+}
+
 // AssistantReads are the agent's reads, under /api/v1/internal/crud/agent. Each takes `on_behalf_of`
 // beside the page route's query.
 func (f *Files) AssistantReads() []crud.Route {
@@ -64,17 +96,19 @@ func (f *Files) let(read func(*http.Request) (any, error), takes ...string) func
 			return nil, err
 		}
 		for name := range r.URL.Query() {
-			if name != "on_behalf_of" && !slices.Contains(takes, name) {
+			if name != "on_behalf_of" && name != "unredacted" && !slices.Contains(takes, name) {
 				return nil, badQuery(name, "Extra inputs are not permitted")
 			}
 		}
-		r = r.WithContext(context.WithValue(r.Context(), letKey{}, persons))
+		if r, err = asAsked(r.WithContext(context.WithValue(r.Context(), letKey{}, persons))); err != nil {
+			return nil, err
+		}
 		for name, v := range p {
 			r.SetPathValue(name, v)
 		}
 		got, err := read(r)
-		if err != nil {
-			return nil, err
+		if err != nil || unredacted(r.Context()) {
+			return got, err
 		}
 		raw, err := json.Marshal(got)
 		if err != nil {
@@ -129,6 +163,9 @@ func hides(text string) bool {
 // parseFor is ParseLine, which redacts each text and then cuts it. For an assistant's read a text that
 // hides something is withheld first, while it is whole: a cut could take away what shows that it hides.
 func parseFor(ctx context.Context, raw []byte, cursor string) Parsed {
+	if unredacted(ctx) {
+		return parseLine(raw, cursor, func(text string) string { return text })
+	}
 	if _, let := ctx.Value(letKey{}).([]string); let {
 		var line any
 		numbers := json.NewDecoder(bytes.NewReader(raw))
@@ -164,8 +201,11 @@ func withheld(v any) any {
 }
 
 // shownPreview is a channel's last text as shown, cut to chatPreview characters.
-func shownPreview(text string) string {
-	r := []rune(shownText(text))
+func shownPreview(ctx context.Context, text string) string {
+	if !unredacted(ctx) {
+		text = shownText(text)
+	}
+	r := []rune(text)
 	return string(r[:min(len(r), chatPreview)])
 }
 
@@ -223,10 +263,14 @@ func (f *Files) sessionFiles(r *http.Request) (any, error) {
 
 // fileText is a session file's text, `?path=`, redacted: up to filePageMax characters from the
 // character `offset` on. A transcript is read by its events, and a file that is no text not at all.
+// Unredacted, any file is read (fileAsIs).
 func (f *Files) fileText(r *http.Request) (any, error) {
-	info, _, session, key, err := f.one(r)
+	info, id, session, key, err := f.one(r)
 	if err != nil {
 		return nil, err
+	}
+	if unredacted(r.Context()) {
+		return f.fileAsIs(r, info, id, session, key)
 	}
 	offset, err := intParam(r, "offset", 0, 0, fileTextMax)
 	if err != nil {
@@ -266,7 +310,69 @@ func (f *Files) fileText(r *http.Request) (any, error) {
 		"text": string(text[from:to]), "characters": len(text), "next": next}, nil
 }
 
-// endedOfEach are the ended sessions (ended) of every person who let the asker, the last seen first.
+// fileAsIs is up to filePageMax bytes of a session file of any size, or of a transcript as it is stored,
+// from the byte `offset` on. Bytes that are no UTF-8 read as U+FFFD.
+func (f *Files) fileAsIs(r *http.Request, info fileInfo, id int64, session string, key *string) (any, error) {
+	ctx := r.Context()
+	from, err := intParam(r, "offset", 0, 0, offsetMax)
+	if err != nil {
+		return nil, err
+	}
+	var parts []part
+	if info.Kind == "transcript" {
+		if parts, err = f.parts(ctx, id, info.Generation); err != nil {
+			return nil, err
+		}
+	} else if key != nil {
+		parts = []part{{Size: info.UploadedBytes, key: *key}}
+	}
+	var page []byte
+	for _, p := range parts {
+		at := from + int64(len(page))
+		if p.Offset+p.Size <= at {
+			continue
+		}
+		if len(page) == filePageMax {
+			break
+		}
+		if err := func() error {
+			body, _, err := f.Blobs.OpenKey(ctx, p.key)
+			if err != nil {
+				return err
+			}
+			defer body.Close()
+			if _, err := io.CopyN(io.Discard, body, at-p.Offset); err != nil {
+				return err
+			}
+			got, err := io.ReadAll(io.LimitReader(body, int64(filePageMax-len(page))))
+			page = append(page, got...)
+			return err
+		}(); err != nil {
+			return nil, storeFailed(ctx, err)
+		}
+	}
+	var next *int64
+	if from+int64(len(page)) < info.UploadedBytes {
+		// A character that the page's end cuts is the next page's.
+		for i := len(page) - 1; i > 0 && i >= len(page)-utf8.UTFMax; i-- {
+			if utf8.RuneStart(page[i]) {
+				if !utf8.FullRune(page[i:]) {
+					page = page[:i]
+				}
+				break
+			}
+		}
+		if len(page) > 0 {
+			end := from + int64(len(page))
+			next = &end
+		}
+	}
+	return map[string]any{"session_id": session, "path": info.Path, "media_type": info.MediaType,
+		"text": strings.ToValidUTF8(string(page), "\uFFFD"), "bytes": info.UploadedBytes, "next": next}, nil
+}
+
+// endedOfEach are the ended sessions (ended) of every person who let the asker, the last seen first, or of the archived
+// ones the last archived.
 func (f *Files) endedOfEach(r *http.Request) (any, error) {
 	persons, err := f.readers(r.Context())
 	if err != nil {
@@ -287,7 +393,16 @@ func (f *Files) endedOfEach(r *http.Request) (any, error) {
 		list = append(list, out["sessions"].([]endedSession)...)
 		more = more || out["more"].(bool)
 	}
+	archived, err := queryBool(r, "archived")
+	if err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(list, func(a, b endedSession) int {
+		if archived && a.ArchivedAt != nil && b.ArchivedAt != nil {
+			if n := cmp.Compare(time.Time(*b.ArchivedAt).UnixNano(), time.Time(*a.ArchivedAt).UnixNano()); n != 0 {
+				return n
+			}
+		}
 		return cmp.Compare(time.Time(b.LastSeen).UnixNano(), time.Time(a.LastSeen).UnixNano())
 	})
 	if len(list) > int(limit) {

@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { hasTier } from '../auth/principal.js'
 import { ToolError, type ToolContext } from './registry.js'
 
@@ -35,4 +36,19 @@ export async function notGranted(answer: Promise<{ response: Response; error?: u
       403,
     )
   }
+}
+
+/** A read's `unredacted` (#11815): it makes the call outward (pinnedOutward.ts), so a person approves it. */
+export const UNREDACTED = z
+  .boolean()
+  .optional()
+  .describe('Show credentials and withheld texts as they are. A person must approve that call in the ScadBuddy UI; leave it out unless the user asks')
+
+/** The query of `unredacted`, once a person approved the call. */
+export function unredactedQuery(unredacted: boolean | undefined, ctx: ToolContext): { unredacted?: true } {
+  if (unredacted !== true) return {}
+  if (ctx.approvedByPerson !== true) {
+    throw new ToolError('to show credentials needs a person\'s own approval of this call in the ScadBuddy UI')
+  }
+  return { unredacted: true }
 }

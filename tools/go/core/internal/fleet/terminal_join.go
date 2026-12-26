@@ -433,14 +433,17 @@ func (t *Terminals) callerLive(ctx context.Context, tx pgx.Tx, o opening) error 
 
 // end closes the browser with state closed and reason, closes fleetd's stream, sends close on the
 // control socket, here or through the Relay on the pod that holds it (so fleetd ends a viewer it
-// may still be building), waits for the goroutines, then records the end and its audit.
+// may still be building), waits for the goroutines, then records the end and its audit. b and in are
+// nil for a terminal that nobody looks at (startShell).
 func (t *Terminals) end(ctx context.Context, term *terminal, b *websocket.Conn, s *streamHalf, in *browserIn,
 	wg *sync.WaitGroup, reason string) {
 	ctx = context.WithoutCancel(ctx)
 	t.untrack(term)
-	close(in.quit)
-	_ = writeFrame(ctx, b, stateFrame{Type: "state", State: "closed", Reason: reason})
-	_ = b.Close(websocket.StatusNormalClosure, reason)
+	if b != nil {
+		close(in.quit)
+		_ = writeFrame(ctx, b, stateFrame{Type: "state", State: "closed", Reason: reason})
+		_ = b.Close(websocket.StatusNormalClosure, reason)
+	}
 	if s != nil {
 		_ = s.conn.Close(websocket.StatusNormalClosure, reason)
 		close(s.done)
