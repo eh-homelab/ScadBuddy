@@ -2238,6 +2238,38 @@ async def test_a_later_copy_gives_way_to_a_run_put_before_it(
     assert not result.lan_awaiting_clear
 
 
+async def test_giving_way_past_its_bound_stops_the_rest_and_says_why(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11779: the time it gives way counts against `GIVE_WAY_BOUND`, never its own print's
+    `LAN_WAIT_BOUND`, and the stop names the prints put before it."""
+    monkeypatch.setattr("scadbuddy.workflows.printing.GIVE_WAY_BOUND", SHORT_WAIT)
+    places = Places()
+    places.ahead = True
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        fake, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            copies=2,
+            reports=FakeReports(fake_lan),
+            places=places,
+            unsandboxed=True,
+        )
+    assert len(fake_lan.project_files()) == 1
+    result = run.result
+    assert result is not None and result.lan_stopped is not None
+    assert result.lan_stopped.stage == "failed"
+    assert result.lan_stopped.message.startswith("The prints put before plate 1 on the printer")
+    # Its own print is recorded as ended before it gives way.
+    assert fake.updates[0].lan[-1].ended == "done"
+
+
 async def test_a_stop_while_it_waits_for_a_clear_stops_the_rest(
     client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
 ) -> None:

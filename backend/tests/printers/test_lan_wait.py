@@ -15,7 +15,7 @@ from scadbuddy.printers.lan_models import LanStarted
 from scadbuddy.printers.print_activities import LanActivities, LanDeps
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.store import PrinterStore
-from scadbuddy.workflows.print_models import LanWaited, LanWaitInput
+from scadbuddy.workflows.print_models import LanGiveWayInput, LanWaitInput
 
 STARTED = LanStarted(
     subtask_name="scadbuddy-run-p1", started_at=datetime(2026, 10, 29, 12, tzinfo=UTC)
@@ -173,10 +173,25 @@ async def test_a_run_gives_way_to_one_put_before_it(
 
     monkeypatch.setattr(lan, "_prints", printing)
     env = ActivityEnvironment()
-    env.info = dataclasses.replace(env.info, heartbeat_details=[True], attempt=attempt)
+    env.info = dataclasses.replace(env.info, attempt=attempt)
     async with asyncio.timeout(5):
-        ended = await env.run(
-            lan.lan_wait, LanWaitInput(printer="p", started=STARTED, run_id="a" * 32)
-        )
-    assert isinstance(ended, LanWaited) is gave_way
+        answer = await env.run(lan.lan_give_way, LanGiveWayInput(printer="p", run_id="a" * 32))
+    assert answer is gave_way
     assert (order.asked, prints) == (asked, [])
+
+
+async def test_a_retry_that_was_giving_way_reads_the_printer_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11779: the heartbeat keeps that it waited, so the plate is asked for after it."""
+    lan = _wait()
+    lan.d.runs = Order(False)
+
+    async def printing(printer: str) -> bool:
+        return False
+
+    monkeypatch.setattr(lan, "_prints", printing)
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, heartbeat_details=[True], attempt=2)
+    async with asyncio.timeout(5):
+        assert await env.run(lan.lan_give_way, LanGiveWayInput(printer="p", run_id="a" * 32))

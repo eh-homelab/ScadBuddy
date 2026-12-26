@@ -282,6 +282,8 @@ LAN_START_WAIT = 30.0
 #: Until the printer has finished a LAN start (#4541): the next plate copy of the run
 #: waits for it, as Bambuddy's queue waits for an idle printer.
 LAN_WAIT_ACTIVITY = "lan_wait"
+#: Until no run a person put before this one waits or prints on the printer (#11779).
+LAN_GIVE_WAY_ACTIVITY = "lan_give_way"
 #: Seconds between its reads of the printer's report: the watch writes one at most a
 #: second, and a plate's next start a few seconds late costs nothing.
 LAN_WAIT_POLL = 10.0
@@ -478,16 +480,13 @@ class LanWaitInput(BaseModel):
 
     printer: str
     started: LanStarted
-    #: The run that starts its next print after this wait with no one asked (#11779): it
-    #: gives way first to a run put before it. ``None`` gives way to none.
-    run_id: str | None = None
 
 
-class LanWaited(LanStarted):
-    """What ``lan_wait`` answers when the run gave way (#11779): its own start, ended."""
+class LanGiveWayInput(BaseModel):
+    """``lan_give_way`` (#11779): the registry row, and the run that gives way."""
 
-    #: Another run printed since this one's print ended, so the plate holds that print.
-    gave_way: bool = False
+    printer: str
+    run_id: str
 
 
 class HandedWait(BaseModel):

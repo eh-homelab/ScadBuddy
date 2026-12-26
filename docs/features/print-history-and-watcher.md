@@ -28,7 +28,7 @@ which reads ScadBuddy's records and the printers' stored reports, so they show w
 offers "Plate is clear" for the first one. A run of several copies that starts its next copy
 with no one asked (`lan_require_plate_clear` off) gives way to a print put before it, and asks
 for a clear plate after that print (`backend/scadbuddy/printers/print_activities.py`
-`_give_way`). A print that waits for a spool holds up none behind it. A model's Prints tab
+`lan_give_way`). A print that waits for a spool holds up none behind it. A model's Prints tab
 does not offer the buttons.
 
 **Group by** (None, Same file, Family; `?group=file|family`, remembered in

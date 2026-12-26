@@ -88,6 +88,7 @@ with workflow.unsafe.imports_passed_through():
         BLOCKS_PATCH,
         FAILED,
         LAN_CHECK_ACTIVITY,
+        LAN_GIVE_WAY_ACTIVITY,
         LAN_HAND_OVER_ACTIVITY,
         LAN_HAND_OVER_WAIT,
         LAN_HANDED_START_ACTIVITY,
@@ -122,6 +123,7 @@ with workflow.unsafe.imports_passed_through():
         InsertInput,
         LanCheck,
         LanCheckInput,
+        LanGiveWayInput,
         LanHandedStartInput,
         LanHandOverInput,
         LanPrintInput,
@@ -132,7 +134,6 @@ with workflow.unsafe.imports_passed_through():
         LanUpdateInput,
         LanUploaded,
         LanUploadInput,
-        LanWaited,
         LanWaitInput,
         NativeSliced,
         PlanInput,
@@ -246,7 +247,7 @@ _LAN_CANCELLED = LanStopped(
 #: be cleared (#4939), waiting for its spools (#8683), waiting for a person to say it may
 #: print without supports (#10167), starting the next copy, or recording a plate it
 #: started.
-LanStep = Literal["wait", "clear", "spools", "supports", "start", "record"]
+LanStep = Literal["wait", "give_way", "clear", "spools", "supports", "start", "record"]
 #: A plate ready to start: its plan, sliced file, slice job, preset key and native slice.
 _SlicedPlate = tuple[PlatePlan, int, int | None, str | None, NativeSliced | None]
 
@@ -307,6 +308,16 @@ def _lan_failed(
         detail = (
             f"The printer did not finish the print before plate {next_id} within"
             f" {LAN_WAIT_BOUND.days} days, so it and the plates after it were not started."
+        )
+        return LanStopped(stage="failed", message=detail)
+    if (
+        step == "give_way"
+        and isinstance(error, ActivityError)
+        and isinstance(error.cause, TemporalTimeoutError)
+    ):
+        detail = (
+            f"The prints put before plate {next_id} on the printer did not all finish within"
+            f" {GIVE_WAY_BOUND.days} days, so it and the plates after it were not started."
         )
         return LanStopped(stage="failed", message=detail)
     if (
@@ -444,6 +455,12 @@ LAN_PRINT_TIMEOUT = timedelta(seconds=LAN_PROBE_TIMEOUT + LAN_START_WAIT + 45)
 #: it starts the next (#4541): a print of days, and the printer off a while between.
 #: Past it the run starts none of the rest, and says so.
 LAN_WAIT_BOUND = timedelta(days=7)
+#: How long a run gives way to the runs a person put before it (#11779): their prints, and
+#: each one's waits, are not this run's own, so the bound is longer than `LAN_WAIT_BOUND`.
+GIVE_WAY_BOUND = timedelta(days=30)
+#: ``workflow.patched`` id of a run that gives way (#11779, ``lan_give_way``) before a next
+#: print that no one is asked about. A sequence recorded before it starts that print at once.
+GIVE_WAY_PATCH = "print-lan-give-way"
 #: ``workflow.patched`` id of a LAN run that waits for a cleared plate before each later
 #: copy (#4939). Only a run planned with ``plate_clear`` asks, and no recorded run was.
 PLATE_CLEAR_PATCH = "print-lan-plate-clear"
@@ -2232,26 +2249,35 @@ class LanSequenceWorkflow(_PlateStarts):
                     # printer is free and its plate said clear.
                     result = await self._wait_busy(input, accepted, planned, queued, result)
                 elif result.lan:
-                    waited = await workflow.execute_activity(
+                    ended = await workflow.execute_activity(
                         LAN_WAIT_ACTIVITY,
-                        LanWaitInput(
-                            printer=planned.printer,
-                            started=result.lan[-1],
-                            # With a clear asked for, the person who gives it picks the run.
-                            run_id=None if planned.plate_clear else accepted.run.id,
-                        ),
-                        result_type=LanWaited,
+                        LanWaitInput(printer=planned.printer, started=result.lan[-1]),
+                        result_type=LanStarted,
                         schedule_to_close_timeout=LAN_WAIT_BOUND,
                         heartbeat_timeout=HEARTBEAT,
                         retry_policy=LAN_WAIT_RETRY,
                     )
-                    ended = LanStarted.model_validate(waited.model_dump(exclude={"gave_way"}))
                     result = result.model_copy(update={"lan": [*result.lan[:-1], ended]})
-                    # After another run's print (#11779) the plate is asked for whatever the
-                    # setting says, as before a queued run's first start.
-                    gate = (planned.plate_clear or waited.gave_way) and workflow.patched(
-                        PLATE_CLEAR_PATCH
-                    )
+                    # With a clear asked for, the person who gives it picks the run.
+                    gives_way = not planned.plate_clear and workflow.patched(GIVE_WAY_PATCH)
+                    gave_way = False
+                    if gives_way:
+                        # Recorded first: the wait may last days, and this print has ended.
+                        self.row = await self._lan_update(input, accepted, result)
+                        self._stop_if_cancelled()
+                        self.step = "give_way"
+                        gave_way = await workflow.execute_activity(
+                            LAN_GIVE_WAY_ACTIVITY,
+                            LanGiveWayInput(printer=planned.printer, run_id=accepted.run.id),
+                            result_type=bool,
+                            schedule_to_close_timeout=GIVE_WAY_BOUND,
+                            heartbeat_timeout=HEARTBEAT,
+                            retry_policy=LAN_WAIT_RETRY,
+                        )
+                    # After it gave way to a run put before it (#11779) the plate is asked for
+                    # whatever the setting says, as before a queued run's first start.
+                    asks = planned.plate_clear or gave_way
+                    gate = asks and workflow.patched(PLATE_CLEAR_PATCH)
                     if gate:
                         result = result.model_copy(update={"lan_awaiting_clear": True})
                         if self.blocks:
@@ -2261,7 +2287,8 @@ class LanSequenceWorkflow(_PlateStarts):
                                 AWAITING_CLEAR.format(printer=_PRINTER),
                                 len(result.lan_waiting),
                             )
-                    self.row = await self._lan_update(input, accepted, result)
+                    if gate or not gives_way:
+                        self.row = await self._lan_update(input, accepted, result)
                     self._stop_if_cancelled()
                     if gate:
                         self.step = "clear"
