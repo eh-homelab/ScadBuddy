@@ -48,6 +48,10 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 	write(t, filepath.Join(own, "remote-control", sessionEnded+".jsonl"), "{}\n")
 	write(t, filepath.Join(project, sessionLive, "tool-results", "toolu_02.txt"), "large")
 	write(t, filepath.Join(project, sessionLive, "remote-control", sessionLive+".jsonl"), "{}\n") // it still runs
+	for name, id := range map[string]string{"bridge-transcript-cse_01Abc": sessionEnded, "bridge-transcript-cse_02Def": sessionLive,
+		"bridge-transcript-cse_03Ghi": "none", "other": sessionEnded} {
+		write(t, filepath.Join(cfg, "child-logs", name+".jsonl"), `{"type":"remote_control_start_mode"}`+"\n"+`{"type":"system","session_id":"`+id+`"}`+"\n")
+	}
 	write(t, filepath.Join(project, sessionEnded+".orphaned-20261225T000000Z-ab.jsonl"), "{}\n")
 	write(t, filepath.Join(project, sessionEnded+".jsonl.superseded-1766620800000"), "{}\n")
 	write(t, filepath.Join(project, "memory", "MEMORY.md"), "- notes")
@@ -60,16 +64,16 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 	write(t, filepath.Join(cfg, "tasks", "a-shared-list", "1.json"), "{}")
 	write(t, filepath.Join(cfg, "image-cache", sessionEnded, "1.png"), "png")
 	write(t, filepath.Join(tmp, "-work-x", sessionEnded, "images", "2.png"), "png")
-	// A session that a /clear began has a second dir.
+	// A session that ran in two projects has two dirs.
 	write(t, filepath.Join(tmp, "-work-x", sessionLive, "tasks", "b1.output"), "out")
-	write(t, filepath.Join(tmp, "s", sessionLive, "scratchpad", "notes.txt"), "scratch")
-	write(t, filepath.Join(tmp, "s", sessionLive, "tasks", "b1.output"), "of the other dir")
+	write(t, filepath.Join(tmp, "-work-y", sessionLive, "scratchpad", "notes.txt"), "scratch")
+	write(t, filepath.Join(tmp, "-work-y", sessionLive, "tasks", "b1.output"), "of the other dir")
 
 	scanned(t, s, "aaaaaaaa:memory/MEMORY.md", "aaaaaaaa:memory/topics/go.md", "aaaaaaaa:scratchpad/notes.txt",
 		"aaaaaaaa:tasks/b1.output", "aaaaaaaa:tool-results/toolu_02.txt",
 		"cccccccc:images/1.png", "cccccccc:images/2.png", "cccccccc:mcp-tasks/t1.json",
 		"cccccccc:plans/calm-blue-fox-agent-a1.md", "cccccccc:plans/calm-blue-fox.md",
-		"cccccccc:remote-control/"+sessionEnded+".jsonl",
+		"cccccccc:remote-control/"+sessionEnded+".jsonl", "cccccccc:remote-control/bridge-transcript-cse_01Abc.jsonl",
 		"cccccccc:set-aside/"+sessionEnded+".jsonl.superseded-1766620800000",
 		"cccccccc:set-aside/"+sessionEnded+".orphaned-20261225T000000Z-ab.jsonl",
 		"cccccccc:task-lists/"+sessionEnded+"/1.json", "cccccccc:task-lists/session-cccccccc/1.json",
@@ -101,6 +105,7 @@ func TestTheFilesBesideASessionKeepTheLimits(t *testing.T) {
 		filepath.Join(cfg, "plans"):                                outside,
 		filepath.Join(cfg, "tasks"):                                outside,
 		filepath.Join(cfg, "image-cache"):                          outside,
+		filepath.Join(cfg, "child-logs"):                           outside,
 	} {
 		if err := os.Symlink(to, link); err != nil {
 			t.Fatal(err)

@@ -319,11 +319,11 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `subagents/agent-<id>.jsonl` | `<config dir>/projects/<slug>/<session>/subagents/agent-<id>.jsonl` (not the `.meta.json` beside it) |
 | `uploads/…` | `<config dir>/uploads/<session>/`, with each file's media type by its extension |
 | `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once: under the one of them core already holds it under, else under the first of them the history names that fleetd has a row of |
-| `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/`, and the same under `<tmp root>/s/<session>/`, where a session that a `/clear` began has its scratchpad |
+| `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/`, for each project the session ran in |
 | `images/…` | the pictures a person pasted: `images/` in those dirs, and `<config dir>/image-cache/<session>/` of an older Claude Code |
 | `tool-results/…` | `<config dir>/projects/<slug>/<session>/tool-results/`: tool outputs too large for the transcript, which only points to them |
 | `mcp-tasks/…` | `<config dir>/projects/<slug>/<session>/mcp-tasks/` |
-| `remote-control/…` | `<config dir>/projects/<slug>/<session>/remote-control/`, once the session ended: it is sent whole at each change |
+| `remote-control/…` | `<config dir>/projects/<slug>/<session>/remote-control/`, and the log a `claude remote-control` server may keep of the session, `<config dir>/child-logs/bridge-transcript-cse_….jsonl`, by the `session_id` its lines name. Both once the session ended: they are sent whole at each change |
 | `set-aside/…` | `<config dir>/projects/<slug>/<session>.orphaned-….jsonl` and `<session>.jsonl.superseded-…`, earlier transcripts that Claude Code set aside |
 | `plans/<name>.md`, `plans/<name>-agent-….md` | `<config dir>/plans/`, by the last `slug` read from the transcript's entries |
 | `task-lists/<list>/…` | `<config dir>/tasks/<session>/` and `tasks/session-<its first 8 characters>/`. A list with a name of its own is no session's, and is not uploaded |

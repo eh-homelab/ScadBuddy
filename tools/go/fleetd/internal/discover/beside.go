@@ -8,7 +8,8 @@ package discover
 //	                transcript, which only points to them
 //	mcp-tasks/      projects/<slug>/<session>/mcp-tasks/: the results of MCP tasks
 //	remote-control/ projects/<slug>/<session>/remote-control/: a remote-control server's own transcript of the
-//	                session, once the session ended, since it is sent whole at each change
+//	                session, and its log of it, child-logs/bridge-transcript-cse_….jsonl, whose lines name the
+//	                session. Both once the session ended, since they are sent whole at each change
 //	set-aside/      projects/<slug>/<session>.orphaned-….jsonl and <session>.jsonl.superseded-…: earlier
 //	                transcripts of the session
 //	plans/          plans/<name>.md and plans/<name>-agent-….md, whose name the transcript's entries have
@@ -29,10 +30,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
-// slugPattern is the name of a session's plan files.
-var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,99}$`)
+var (
+	// slugPattern is the name of a session's plan files.
+	slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,99}$`)
+	// childLogPattern is a remote-control server's log of one session, by the session's id on claude.ai.
+	childLogPattern = regexp.MustCompile(`^bridge-transcript-(cse|session)_[A-Za-z0-9]{1,64}\.jsonl$`)
+	// logSession is where a line of such a log names its session on this machine.
+	logSession = regexp.MustCompile(`"session_id":"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"`)
+)
 
 // beside is the files that Claude Code keeps of the session beside its transcript and in its config
 // dir. A dir that is a symlink is not read, nor is anything under one.
@@ -64,6 +73,11 @@ func (s *Scanner) beside(ctx context.Context, id string, live bool, p place) []F
 	if lists := filepath.Join(p.dir, "tasks"); isDir(lists) {
 		for _, name := range []string{id, "session-" + id[:8]} {
 			out = append(out, s.walk(ctx, id, live, lists, filepath.Join(lists, name), "task-lists/"+name)...)
+		}
+	}
+	if logs := filepath.Join(p.dir, "child-logs"); !live && isDir(logs) {
+		if names := s.childLogs(logs)[id]; len(names) > 0 {
+			out = append(out, s.matching(id, live, logs, "remote-control", names...)...)
 		}
 	}
 	if cache := filepath.Join(p.dir, "image-cache"); isDir(cache) {
@@ -103,6 +117,36 @@ func (s *Scanner) matching(id string, live bool, dir, prefix string, patterns ..
 			Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
 	}
 	return out
+}
+
+// childLogs is the names of the logs in dir by the session each is of, read once a scan. A log whose
+// start names no session is left out.
+func (s *Scanner) childLogs(dir string) map[string][]string {
+	if logs, ok := s.logs[dir]; ok {
+		return logs
+	}
+	logs := map[string][]string{}
+	s.logs[dir] = logs
+	names, _ := s.names(dir)
+	for _, name := range names {
+		if !childLogPattern.MatchString(name) {
+			continue
+		}
+		f, err := openLeaf(unix.AT_FDCWD, filepath.Join(dir, name), name)
+		if err != nil {
+			continue
+		}
+		b, err := readAt(f, 0, tailMax)
+		_ = f.Close()
+		if err != nil {
+			continue
+		}
+		if m := logSession.FindSubmatch(b); m != nil {
+			id := strings.ToLower(string(m[1]))
+			logs[id] = append(logs[id], name)
+		}
+	}
+	return logs
 }
 
 // names is the names in dir that are no session's transcript, read once a scan: a project's dir and

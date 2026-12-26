@@ -131,6 +131,8 @@ type Scanner struct {
 	newest map[string]string
 	// listed is what names read of each dir in this scan.
 	listed map[string][]string
+	// logs is what childLogs read of each dir in this scan.
+	logs map[string]map[string][]string
 	// The last full scan's sessions, as Scan returns them: endedRows by session id,
 	// endedFiles by session id and path. A scan copies them; nothing changes them.
 	endedRows  []Row
@@ -184,7 +186,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	defer s.mu.Unlock()
 	live := Scan(ctx, s.o)
 	now := s.now()
-	s.listed = map[string][]string{}
+	s.listed, s.logs = map[string][]string{}, map[string]map[string][]string{}
 	if s.fullNext.Swap(false) || s.lastFull.IsZero() || now.Sub(s.lastFull) >= s.o.FullEvery {
 		s.full(ctx, now)
 		s.lastFull = now
@@ -327,9 +329,8 @@ func (s *Scanner) tmpOK() bool {
 	return false
 }
 
-// tmpDirs is each wanted session's <slug>/<session> dirs under TmpRoot, by session id: one, or one more
-// under `s`, where Claude Code keeps the scratchpad of a session that a /clear began. A slug
-// or session dir that is a symlink is left out.
+// tmpDirs is each wanted session's <slug>/<session> dirs under TmpRoot, by session id: one for each
+// project it ran in. A slug or session dir that is a symlink is left out.
 func (s *Scanner) tmpDirs(want func(id string) bool) map[string][]string {
 	out := map[string][]string{}
 	if !s.tmpOK() {
