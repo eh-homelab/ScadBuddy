@@ -41,8 +41,9 @@ type TextExpiry struct {
 }
 
 // Activity is the clearing as the Temporal activity TextExpiryActivity. It also closes the
-// continue records their runs left running (CloseStaleContinues) and clears the prompt of each
-// assistant's start that ended (clearStartPrompts), after the clearing; a failure of either is logged and does not fail the activity, so it never holds a text back. It answers
+// continue records their runs left running (CloseStaleContinues) and clears the text of each
+// assistant's action that ended (clearActions), after the clearing; a failure of either is logged and
+// does not fail the activity, so it never holds a text back. It answers
 // how many rows it changed: the sends whose text it cleared and the captures it deleted.
 func (e *TextExpiry) Activity(ctx context.Context) (int64, error) {
 	n, err := clearTexts(ctx, e.Pool)
@@ -52,8 +53,8 @@ func (e *TextExpiry) Activity(ctx context.Context) (int64, error) {
 	if n > 0 {
 		slog.InfoContext(ctx, "expired tmux sends' texts cleared and captures deleted", "rows", n)
 	}
-	if _, err := clearStartPrompts(ctx, e.Pool); err != nil {
-		slog.WarnContext(ctx, "the prompts of the starts that ended could not be cleared", "error", err)
+	if err := clearActions(ctx, e.Pool); err != nil {
+		slog.WarnContext(ctx, "the texts of the fleet actions that ended could not be cleared", "error", err)
 	}
 	if err := CloseStaleContinues(ctx, e.Pool); err != nil {
 		slog.WarnContext(ctx, "the stuck continue records could not be closed", "error", err)

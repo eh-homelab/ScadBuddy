@@ -1931,7 +1931,8 @@ AI design spec (`docs/superpowers/specs/2026-09-27-ai-integration-design.md`,
 issue #250). The two containers share the pod network, so the agent reaches
 the backend on `http://127.0.0.1:8080` (§4.3).
 
-- It listens on port `8081` and answers `GET /healthz` (`agent/src/app.ts`).
+- It listens on port `8081` and answers `GET /healthz` and, for the startup probe, `GET /readyz`
+  (`agent/src/app.ts`).
 - It reads only infrastructure variables (`agent/src/config.ts`; spec §9):
   `SCADBUDDY_BACKEND_URL` (default `http://127.0.0.1:8080`), its service-credential
   proof (`SCADBUDDY_SERVICE_TOKEN_FILE` or `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`, required;
@@ -1980,8 +1981,9 @@ the backend on `http://127.0.0.1:8080` (§4.3).
   Temporal would give a versioned one's tasks to no one while the old replica still ran
   its turns. Roll the worker Deployment out with `RollingUpdate` (`maxSurge: 1`,
   `maxUnavailable: 0`) and its `readinessProbe` on `/readyz`, so an old pod stops only
-  once the new build is current. That `/readyz` is the `worker` role's only: an `all`
-  process (the default) serves the full app and has no such readiness, so run turns in a
+  once the new build is current. That queue-based `/readyz` is the `worker` role's only: an
+  `all` process (the default) serves the full app, whose `/readyz` waits only for the CRUD
+  areas, not for the build to be current, so run turns in a
   `worker` Deployment for this. A release that stops polling one of these queues must
   make its build current with `ignoreMissingTaskQueues` for it (Temporal refuses a build
   that misses a queue the current one polls with recent tasks), or its rollout waits at

@@ -73,12 +73,16 @@ var failureCodes = map[string]bool{
 	noEmptyWeight: true, readingBelowEmpty: true,
 }
 
-// Resolved is the resolve's answer (G6): the spool the tray holds now, and its place.
+// Resolved is the resolve's answer (G6): the spool the tray holds now, its place, and what
+// the slot's configure came to (#11774, printers/tray_configure.py TrayConfigure), as the
+// activity gave it. An API without the configure gives none.
 type Resolved struct {
 	ID         string  `json:"id"`
 	Number     int64   `json:"number"`
 	Code       string  `json:"code"`
 	LocationID *string `json:"location_id"`
+
+	Configure json.RawMessage `json:"configure,omitempty"`
 }
 
 // resolver serves the resolve over starter. A nil starter is a core with no Temporal.

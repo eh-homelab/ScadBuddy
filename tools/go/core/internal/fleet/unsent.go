@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
 const (
@@ -87,7 +86,7 @@ func unsentTx(r *http.Request, p crud.Params, pool *pgxpool.Pool, do func(pgx.Tx
 			return err
 		}
 		if !ready {
-			return httpx.WithReason(http.StatusServiceUnavailable, "the API has not applied this route's migration yet", "not-migrated")
+			return notMigrated()
 		}
 		return do(tx, machineID)
 	})

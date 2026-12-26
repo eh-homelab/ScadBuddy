@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
@@ -63,7 +64,9 @@ func (u *Uploader) readSwept(ctx context.Context) {
 			fresh[id] = true
 		}
 	}
-	u.forget(func(k string) bool { return fresh[sessionOf(k)] })
+	// Core holds what a live one sent since its sweep: the pass reads that again (reload), or a paste
+	// core holds under it would go up under another session (holder).
+	maps.Copy(u.stale, u.forget(func(k string) bool { return fresh[sessionOf(k)] }))
 	if len(swept) > len(u.swept) {
 		slog.Info("fleetd: core's retention swept sessions of this machine; their files are not sent again while they have ended",
 			"sessions", len(swept))

@@ -25,7 +25,7 @@ package fleet
 // Uploads are off by default: the setting fleet_session_files_upload (a row of `settings`,
 // written by the API; core/setting_docs.py) turns them on. Core reads it on every upload and
 // commit and refuses both with 409 uploads-off while it is not true, so turning it off stops
-// uploads at once. fleetd reads it at start from GET …/fleet-rotator/settings.
+// uploads at once. fleetd reads it at start, and every minute while uploads are off, from GET …/fleet-rotator/settings.
 
 import (
 	"context"
@@ -208,6 +208,7 @@ func (f *Files) Public() []auth.Public {
 	}
 	return []auth.Public{
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
+		read("GET /api/v1/fleet/transcripts/search", crud.Serve(f.search, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/urls", crud.Serve(f.urls, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/content", http.HandlerFunc(f.content)),
 		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
@@ -222,6 +223,8 @@ func (f *Files) Public() []auth.Public {
 		person("POST", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/refresh", f.refresh),
 		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
 		person("GET", "/api/v1/fleet/uploads", f.uploads),
+		person("GET", "/api/v1/fleet/search-readers", f.searchReaders),
+		person("PUT", "/api/v1/fleet/search-readers", f.setSearchReader),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
 		person("DELETE", "/api/v1/fleet/transcript-grants/{caller}", f.revoke),
@@ -277,7 +280,7 @@ func scanState(row pgx.CollectableRow) (fileState, error) {
 // SHARE so the machine cannot move meanwhile.
 func owns(ctx context.Context, tx pgx.Tx, machineID string, own owner) error {
 	var owned string
-	err := tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+	err := tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
 		machineID).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id: register it first", "unknown-machine")
@@ -608,6 +611,7 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		return f.commitFile(ctx, g, upload)
 	}
 	// Refuse what would not be recorded before the bytes are stored.
+	recorded := false
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		s, err := g.file(ctx, tx, transcriptMediaType)
 		if err != nil {
@@ -617,6 +621,7 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 			return wrongKind()
 		}
 		if c, err := chunkAt(ctx, tx, s.ID, generation, offset); err != nil || c != nil {
+			recorded = c != nil
 			return err
 		}
 		return next(s, generation, offset)
@@ -627,6 +632,9 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 	name := ChunkName(g.session, g.path, generation, offset)
 	committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload, name, false)
 	if blobstore.Reason(err) == blobstore.ObjectMismatch {
+		if recorded {
+			return nil, chunkDiffers()
+		}
 		return f.replaceLost(ctx, g, generation, offset, upload, name)
 	}
 	if err != nil {
@@ -708,6 +716,8 @@ func (f *Files) replaceLost(ctx context.Context, g target, generation, offset in
 		if err := next(s, generation, offset); err != nil {
 			return err
 		}
+		// Another file's row can name this key only by a fault, and replacing the object would then
+		// change that file's bytes.
 		var named bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_file_chunks WHERE blob_key = $1)`,
 			name).Scan(&named); err != nil {
@@ -730,14 +740,15 @@ func (f *Files) replaceLost(ctx context.Context, g target, generation, offset in
 	return out, nil
 }
 
-// fileInsertLockTimeout bounds each lock wait a file's commit can still have: the insert of
+// fileInsertLockTimeout bounds each lock wait that a commit in holdingRow can still have: the insert of
 // its row when the row is gone (its begin made it) and another transaction inserts the same
 // row, and the FOR KEY SHARE reads of its machine (owns) and of its session's owner. The row
 // itself is taken FOR UPDATE NOWAIT, so a commit never waits for another commit of the same
 // file. Any of these waits past it is a 409 file-busy.
 const fileInsertLockTimeout = "1s"
 
-// FileCommitSlots caps the file commits that run at once in this process. A commit holds a
+// FileCommitSlots caps the commits in holdingRow that run at once in this process: a file's, and a
+// transcript chunk's that replaces a lost commit's object (replaceLost). A commit holds a
 // pool connection and the file's row lock while the store writes the object, and the store's
 // record takes a second connection from the same pool (poolMax in main.go). One slot keeps
 // file commits to two connections, so a burst of commits, to one path or to many, never
@@ -751,7 +762,7 @@ var FileCommitSlots = make(chan struct{}, 1)
 // var so that a test can make it short; a test sets it before its server starts.
 var FileCommitWait = 5 * time.Second
 
-// fileBusy is the 409 of a file's commit that another transaction kept waiting: a commit of
+// fileBusy is the 409 of a commit in holdingRow that another transaction kept waiting: a commit of
 // the same file (its row), any file's commit on this server (the slot), or another write past
 // fileInsertLockTimeout (its machine, its session's owner or its new row). The upload stays
 // good to commit again.
@@ -847,6 +858,9 @@ func (f *Files) holdingRow(ctx context.Context, g target, mediaType string, do f
 // setting auth.PersonAnonymousAsSetting names (auth.FleetReader) reads that person's; a
 // service reads those of the persons that granted its caller. Anyone else is a 403 not_granted.
 func (f *Files) readers(ctx context.Context) ([]string, error) {
+	if persons, ok := ctx.Value(letKey{}).([]string); ok {
+		return persons, nil
+	}
 	c := auth.CallerOf(ctx)
 	if reader := auth.FleetReader(c); reader != "" {
 		return []string{reader}, nil
@@ -1220,7 +1234,7 @@ func person(ctx context.Context) (string, error) {
 }
 
 // archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's
-// machines: {archived: bool}. A live session PUT clears the mark (registry.go putSession).
+// machines: {archived: bool, when_ended?: bool}. A live session PUT clears the mark (registry.go putSession).
 func (f *Files) archive(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1448,7 +1462,9 @@ func noSuchHost() error {
 
 // setArchived sets or clears the mark for `by`, once `may` lets the caller write the machine's
 // rows. It refuses to archive a session that still runs on the machine (409 session-live): the
-// mark puts away a finished session and stops nothing. Clearing is never refused for that.
+// mark puts away a finished session and stops nothing. With {when_ended: true} it keeps the ask
+// instead, and the session is archived once it ends there (archive_ask.go): the answer's
+// `archive_asked_at` says since when. Clearing is never refused, and ends an ask too.
 // Setting it asks the machine for the session's unsent files, again when it was set already
 // (archive_push.go); the answer's `push` says where that stands.
 func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
@@ -1461,18 +1477,18 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "archived")
+	b, err := crud.ReadBody(r, "archived", "when_ended")
 	if err != nil {
 		return nil, err
 	}
-	archived := b.RequiredBool("archived")
+	archived, whenEnded := b.RequiredBool("archived"), b.Bool("when_ended", false)
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
 	ctx := r.Context()
 	var (
-		at   *time.Time
-		push *archivePush
+		at, asked *time.Time
+		push      *archivePush
 	)
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		if err := may(ctx, tx, machineID); err != nil {
@@ -1487,6 +1503,20 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		if err != nil {
 			return err
 		}
+		asks, err := archiveAsks(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if archived && live && whenEnded {
+			if !asks {
+				return notMigrated()
+			}
+			return tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
+					archive_asked_at = COALESCE(h.archive_asked_at, now()),
+					archive_asked_by = COALESCE(h.archive_asked_by, $3), updated_at = now()
+				WHERE h.session_id = $1 AND h.machine_id = $2
+				RETURNING h.archive_asked_at`, session, machineID, by).Scan(&asked)
+		}
 		if archived && live {
 			return httpx.WithReason(http.StatusConflict,
 				"that session still runs on that machine: end it first, then archive it", "session-live")
@@ -1494,6 +1524,12 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		if !archived {
 			if err := endArchivePush(ctx, tx, session, machineID); err != nil {
 				return err
+			}
+			if asks {
+				if _, err := tx.Exec(ctx, `UPDATE fleet_session_hosts SET archive_asked_at = NULL, archive_asked_by = NULL
+					WHERE session_id = $1 AND machine_id = $2`, session, machineID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
@@ -1516,7 +1552,7 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		return nil, err
 	}
 	return map[string]any{"session_id": session, "machine_id": machineID, "archived": at != nil,
-		"archived_at": crud.TimeOf(at), "push": push}, nil
+		"archived_at": crud.TimeOf(at), "archive_asked_at": crud.TimeOf(asked), "push": push}, nil
 }
 
 // archivePushOwn is where the push of one session stands, for the machine's own fleetd: what

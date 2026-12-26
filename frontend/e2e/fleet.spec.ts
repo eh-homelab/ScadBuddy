@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { devices, expect, test, type Page } from '@playwright/test'
 
 test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
@@ -164,4 +164,104 @@ test('the fleet page plays a recorded shell', async ({ page }) => {
   await expect(recording.getByText('last line')).toBeVisible()
   const scroller = page.getByTestId('fleet-shell-page')
   expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+})
+
+// #11806 — the live terminal in a real browser: its links and its keys, with a mouse and by touch.
+const LIVE_SHELL = '/fleet/shells/5e110000-0000-4000-8000-000000000002'
+
+async function liveShell(page: Page) {
+  await page.addInitScript(() => localStorage.setItem('sb-mock-live-shell', '1'))
+  // The links open nothing on the network.
+  await page.context().route('https://links.example/**', (route) => route.fulfill({ contentType: 'text/plain', body: 'opened' }))
+  await page.goto(LIVE_SHELL)
+  await expect(page.getByText('Live: what you type goes to the shell')).toBeVisible()
+  return page.getByRole('region', { name: 'Live terminal on newoldboy' })
+}
+
+test('a click on a link in the live terminal opens it, and Ctrl+C reaches the shell', async ({ page }) => {
+  const terminal = await liveShell(page)
+  await terminal.click()
+  await page.keyboard.type('see https://links.example/plain ')
+  const rows = terminal.locator('.xterm-rows')
+  await expect(rows).toContainText('https://links.example/plain')
+  const cell = async (column: number) => {
+    const box = (await rows.locator('> div').first().boundingBox())!
+    const width = await rows
+      .locator('span')
+      .first()
+      .evaluate((span) => span.getBoundingClientRect().width / span.textContent!.length)
+    return { x: box.x + (column + 0.5) * width, y: box.y + box.height / 2 }
+  }
+  const link = await cell(10)
+  const [plain] = await Promise.all([page.waitForEvent('popup'), page.mouse.click(link.x, link.y)])
+  await expect(plain).toHaveURL('https://links.example/plain')
+  await plain.close()
+
+  // A drag over it opens nothing.
+  const end = await cell(20)
+  let popups = 0
+  page.on('popup', () => (popups += 1))
+  await page.mouse.move(link.x, link.y)
+  await page.mouse.down()
+  await page.mouse.move(end.x, end.y, { steps: 4 })
+  await page.mouse.up()
+  await page.mouse.click(end.x + 400, end.y + 100)
+  expect(popups).toBe(0)
+
+  await page.keyboard.press('Control+c')
+  await expect(rows).toContainText('^C')
+  for (const letter of ['a', 'd', 'l', 'r', 'z']) {
+    await page.keyboard.press(`Control+${letter}`)
+    await expect(rows).toContainText(`^${letter.toUpperCase()}`)
+  }
+})
+
+test('a link that the program marks opens its own address', async ({ page }) => {
+  const terminal = await liveShell(page)
+  await terminal.click()
+  // The mock echoes what is typed, so typing OSC 8 (ESC ] 8 ; ; URL BEL) writes one.
+  const mark = async (uri: string) => {
+    await page.keyboard.press('Escape')
+    await page.keyboard.type(`]8;;${uri}`)
+    await page.keyboard.press('Control+g')
+  }
+  await mark('https://links.example/marked')
+  await page.keyboard.type('the pull request')
+  await mark('')
+  const text = terminal.locator('.xterm-rows').getByText('the pull request')
+  const [marked] = await Promise.all([page.waitForEvent('popup'), text.click({ force: true, position: { x: 20, y: 5 } })])
+  await expect(marked).toHaveURL('https://links.example/marked')
+})
+
+test('on a phone the live terminal takes Ctrl keys, a whole word and a tap on a link', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ ...devices['Pixel 7'], baseURL })
+  const page = await context.newPage()
+  const terminal = await liveShell(page)
+  const rows = terminal.locator('.xterm-rows')
+  const keys = page.getByRole('group', { name: 'Keys' })
+  const keyboard = await context.newCDPSession(page)
+  // A phone's keyboard: the word stays a composition until it ends.
+  const compose = (text: string) => keyboard.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+
+  await keys.getByRole('button', { name: 'Ctrl+C' }).tap()
+  await expect(rows).toHaveText(/\^C\s*$/)
+
+  await keys.getByRole('button', { name: 'Ctrl', exact: true }).tap()
+  await compose('d')
+  await expect(rows).toHaveText(/\^C\^D\s*$/)
+  await expect(keys.getByRole('button', { name: 'Ctrl', exact: true })).toHaveAttribute('aria-pressed', 'false')
+
+  // A key of the bar ends the word that is being typed, which goes first.
+  await compose('mak')
+  await compose('make')
+  await keys.getByRole('button', { name: 'Ctrl+C' }).tap()
+  await expect(rows).toHaveText(/\^C\^Dmake\^C\s*$/)
+
+  await compose('https://links.example/tap')
+  await keyboard.send('Input.insertText', { text: 'https://links.example/tap ' })
+  await expect(rows).toContainText('make^Chttps://links.example/tap')
+  const box = (await rows.locator('> div').first().boundingBox())!
+  const [tapped] = await Promise.all([page.waitForEvent('popup'), page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)])
+  await expect(tapped).toHaveURL('https://links.example/tap')
+  await context.close()
 })

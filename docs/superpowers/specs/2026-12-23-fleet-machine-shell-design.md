@@ -118,10 +118,10 @@ saved command can hold a secret. The most used come first.
 
 ## 10. Events, audit, metrics
 
-- Events: `fleet.shell` (`opened`, `started`, `ended`, `deleted`) and `fleet.snippet` (`created`,
+- Events: `fleet.shell` (`opened`, `started`, `ended`, `archived`, `unarchived`, `deleted`) and `fleet.snippet` (`created`,
   `updated`, `deleted`, `used`), with ids, the machine and a snippet's name. Never a command,
   output or input. A read raises none, as nowhere in ScadBuddy: reads are counted in the metrics.
-- Audit: each open, stop, delete and read of a recording, and each change of a snippet. A command
+- Audit: each open, stop, archive, delete and read of a recording, and each change of a snippet. A command
   appears as its length and SHA-256.
 - Metrics: `scadbuddy.fleet.shells.*` and `scadbuddy.fleet.snippets.*`, on the dashboard
   "ScadBuddy / Fleet". No attribute holds a name or a command.

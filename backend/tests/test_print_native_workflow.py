@@ -1547,8 +1547,7 @@ async def test_an_h3c_print_sends_the_ams_3hs_slots_and_no_nozzle_mapping(
 ) -> None:
     """#10333: filament 1 (sliced for 0.4 Standard) from slot 1 and filament 2 (0.4 High
     Flow) from slot 5, whose hotend is High Flow. Both arrays go, as Bambu Studio sends
-    them, and no ``nozzle_mapping``: the slot decides the hotend. The run's own check, which
-    refuses every H3C start for now, is the fake's here."""
+    them, and no ``nozzle_mapping``: the slot decides the hotend."""
     h3c_state(fake_lan.printer.state, p5="HH01 0.4")
     _, run = await _run(
         client, pg_pool, registry_h3c, blobs=Blobs(h3c_3mf()), plan=_h3c_plan(0, 4), rack=Usage()

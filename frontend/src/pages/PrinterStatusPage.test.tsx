@@ -1,0 +1,70 @@
+import { act, screen } from '@testing-library/react'
+import type * as GooeyReact from '@wonderforgelabs/gooey-react'
+import { Route, Routes, useLocation } from 'react-router'
+import { expect, it, vi } from 'vitest'
+import { OPEN_PRINTER, PRINTERS_NEWS } from '../gooey/events'
+import type { RealtimeSignal } from '../lib/realtime'
+import type * as Realtime from '../lib/realtime'
+import { renderPage } from '../test/utils'
+import { PrinterStatusPage } from './PrinterStatusPage'
+
+/** What the page listens to, held here: the socket has tests of its own (`realtime.test.ts`). */
+const realtime = vi.hoisted(() => ({ topic: undefined as string | undefined, signal: undefined as ((signal: unknown) => void) | undefined }))
+vi.mock('../lib/realtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof Realtime>()),
+  useSubscription: (topic: string, onSignal: (signal: unknown) => void) => {
+    realtime.topic = topic
+    realtime.signal = onSignal
+  },
+}))
+// The program is a build of its own, which `e2e/printer-status.spec.ts` runs in a browser.
+vi.mock('../gooey/program', () => ({ program: {} }))
+vi.mock('@wonderforgelabs/gooey-react', async (importOriginal) => ({
+  ...(await importOriginal<typeof GooeyReact>()),
+  wasmTransport: ({ surface }: { surface: string }) => surface,
+  Gooey: ({ transport }: { transport: unknown }) => <div data-testid="gooey">{String(transport)}</div>,
+}))
+
+function Where() {
+  return <output data-testid="where">{useLocation().pathname}</output>
+}
+
+function show() {
+  return renderPage(
+    <>
+      <Routes>
+        <Route path="/printers/status" element={<PrinterStatusPage />} />
+        <Route path="*" element={null} />
+      </Routes>
+      <Where />
+    </>,
+    { route: '/printers/status' },
+  )
+}
+
+it('draws the program’s printers page', () => {
+  show()
+  expect(screen.getByRole('heading', { level: 1, name: 'Printer status' })).toBeInTheDocument()
+  expect(screen.getByTestId('gooey')).toHaveTextContent('printers')
+})
+
+it('tells the program of a printer’s news, and of nothing else', () => {
+  show()
+  const news = vi.fn()
+  window.addEventListener(PRINTERS_NEWS, news)
+  const signal = (one: Pick<Exclude<RealtimeSignal, 'resync'>, 'kind'> | 'resync') => act(() => realtime.signal?.(one))
+  expect(realtime.topic).toBe('printers')
+  signal('resync')
+  signal({ kind: 'printer.command' })
+  expect(news).not.toHaveBeenCalled()
+  signal({ kind: 'printer.report' })
+  signal({ kind: 'printer.changed' })
+  expect(news).toHaveBeenCalledTimes(2)
+  window.removeEventListener(PRINTERS_NEWS, news)
+})
+
+it('goes to the printer that the program opens', () => {
+  show()
+  act(() => void window.dispatchEvent(new CustomEvent(OPEN_PRINTER, { detail: 'a/b' })))
+  expect(screen.getByTestId('where')).toHaveTextContent('/printers/a%2Fb')
+})

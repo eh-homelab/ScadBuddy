@@ -86,7 +86,7 @@ function sourceText(item: NeedsYouItem): string {
       return `${item.tray.printer_name} ${item.tray.slot}`
     case 'spool-wait':
       // #8841 — a tray colour names no spool: the printer and the slot of the print.
-      if (item.tray) return `${item.tray.printer_name ?? 'A printer'}, filament ${item.tray.slot_id} of the print`
+      if (item.tray) return `${item.tray.printer_name ?? 'A printer'}, filament ${item.tray.slot_id} of ${item.tray.print_name ? `“${item.tray.print_name}”` : 'the print'}`
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
     case 'spool-offer':
       return item.offer.box.name

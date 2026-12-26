@@ -144,7 +144,7 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
 run sends the machine and its live sessions every --interval and on each change in
 <config dir>/sessions: only the rows that changed, and every live row every --refresh
 (except a row core refused with 422, which waits until it changes). It also sends each
-ended session found under <config dir>/projects once. Uploads are off by default: only when core's setting fleet_session_files_upload is on at start, and
+ended session found under <config dir>/projects once. Uploads are off by default: only while core's setting fleet_session_files_upload is on, and
 --no-upload is not given, it uploads every session's transcripts and files (uploads,
 pastes, scratchpad and task outputs, never file-history) to ScadBuddy's blob store, where
 they are kept in plain text: the live sessions' first, then the rest at --backfill-rate
@@ -193,7 +193,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.BoolVar(&cfg.Telemetry.Disabled, "no-telemetry", false, "send no traces, metrics or logs")
 		set.DurationVar(&cfg.UpdateInterval, "update-interval", defaultUpdateIntervalFromEnv(), "how often to look for a new signed release (default $FLEETD_UPDATE_INTERVAL, else 15m)")
 		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
-		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
+		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded and the queue of those not sent yet (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
 		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
 		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send, adopt, live terminal and shell a person asks for")
 		set.StringVar(&cfg.Pprof, "pprof", os.Getenv("FLEETD_PPROF"), "serve Go's pprof profiles at this loopback address, like 127.0.0.1:6061; off when empty (default $FLEETD_PPROF)")
@@ -442,13 +442,22 @@ func run(cfg config, stderr io.Writer) int {
 			}
 		}()
 	}
+	var settings *settingsRead
 	rep := report.New(client, m, cfg.Refresh)
 	rep.Keep(filepath.Join(cfg.StateDir, "sessions-known.json"))
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
+	queue := filepath.Join(cfg.StateDir, "uploads-queue.db")
+	if cfg.NoUpload {
+		queue = "" // nothing would take a file off it
+	}
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, CommitsPerMinute: cfg.BackfillCommits,
-		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent, Rescan: scanner.FullNext,
+		DoneFile:  filepath.Join(cfg.StateDir, "uploads-done.json"),
+		QueueFile: queue, CopyRoot: scanOptions(cfg).TmpRoot,
+		// The start read is the rotator's too; the uploader asks again while uploads are off.
+		Settings: firstThen(func(ctx context.Context) (registry.Settings, error) { return settings.wait(ctx) }, client.Settings),
+		Known:    rep.Sent, Rescan: scanner.FullNext,
 		Wrote: tel.uploaded, Stands: tel.uploadsStand})
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
@@ -486,17 +495,21 @@ func run(cfg config, stderr io.Writer) int {
 			Home: homeDir(), ShellCommand: shellCommand(cfg)})
 	}()
 	var rotating sync.WaitGroup
-	rot, settings := startRotator(ctx, opts, client.Settings, rows, cfg.Interval, &rotating)
-	// The uploads wait for the settings read and run beside the scans, so a long backfill never
-	// holds the registry back; each pass takes the newest scan's files. They are off unless
-	// core's setting is on; the scans and the registry rows run either way.
+	var rot *rotator.Rotator
+	rot, settings = startRotator(ctx, opts, client.Settings, rows, cfg.Interval, &rotating)
+	// The uploads run beside the scans, so a long backfill never holds the registry back; each pass
+	// takes the newest scan's files. While core's setting is not known to be on, the uploader only
+	// queues them; the scans and the registry rows run either way.
 	scans := make(chan discover.Result, 1)
 	uploads := make(chan struct{})
 	go func() {
 		defer close(uploads)
-		if upload.Enabled(ctx, settings.wait, cfg.NoUpload, nil) {
-			up.Run(ctx, scans)
+		if cfg.NoUpload {
+			slog.Info("fleetd: uploads are off: --no-upload")
+			return
 		}
+		defer up.Close()
+		up.Run(ctx, scans)
 	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
 	first := true
@@ -544,6 +557,7 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	loop(ctx, cfg.Interval, changes, scan, backlog)
 	cancel()
+	rep.Save()
 	rotating.Wait()
 	terminals.Wait()
 	updating.Wait()
@@ -668,6 +682,16 @@ func (r *settingsRead) wait(ctx context.Context) (registry.Settings, error) {
 		return r.s, r.err
 	case <-ctx.Done():
 		return registry.Settings{}, ctx.Err()
+	}
+}
+
+// firstThen is a read that calls first once, and then again each time after.
+func firstThen[T any](first, again func(context.Context) (T, error)) func(context.Context) (T, error) {
+	read := first
+	return func(ctx context.Context) (T, error) {
+		now := read
+		read = again
+		return now(ctx)
 	}
 }
 

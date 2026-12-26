@@ -83,10 +83,15 @@ the same button on a machine's row starts one there (`components/fleet/TmuxContr
 Its status shows under the button, with fleetd's reason when it fails, and links to the session's page once the
 machine reported the session.
 
-The assistant and a ScadBuddy MCP client do the same with `fleet_machines` and `fleet_session_start`. A person
-approves each start in the UI, where the pending action shows the machine, the folder and the whole prompt.
-The setting `person_routes_also_allow` must name `delegated`, and the person who approves must be one who may start a
-session there from the page (`tools/go/core/README.md`, "The assistant's start").
+The assistant and a ScadBuddy MCP client do the same with tools
+([#11773](https://github.com/eh-homelab/ScadBuddy/issues/11773)). `fleet_machines` and
+`fleet_sessions_list` read. `fleet_session_start`, `fleet_session_send`, `fleet_session_adopt`, `fleet_session_restart`,
+`fleet_session_copy`, `fleet_continue`, `fleet_machine_rescan`, `fleet_session_refresh`, `fleet_session_archive`
+and `fleet_session_summary` act, and `fleet_action_get` reads
+how one ended. A person approves each action in the UI, where the pending action shows the machine and the whole
+input. The setting `person_routes_also_allow` must name `delegated`, the action's own setting must be on, and the person
+who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). No tool
+reads or changes a login, a grant or a setting.
 
 ### The Fleet page's session list
 
@@ -297,9 +302,8 @@ version) and `fleet_session_hosts` (one row per session id and machine, keyed by
 and `proc_start`, paths, git facts, Claude Code facts, the credential's id, the account, the
 last rate limit, and `previous_session_id`, the row of the same process on the same machine
 before a `/clear`). It also adds
-`fleet-rotator` to the two caller CHECKs, `fleet_machines.token_id` (#8041: the
-`fleet` access token that registered the row), and two columns of the retired bootstrap proofs that
-nothing reads (#8367): `fleet_machines.proof_name` and `service_credentials.machine`.
+`fleet-rotator` to the two caller CHECKs. `20261127T2101Z_fleet_token_scope.sql` adds
+`fleet_machines.token_id`, the `fleet` access token that registered the row (#8041).
 
 ## Tests
 

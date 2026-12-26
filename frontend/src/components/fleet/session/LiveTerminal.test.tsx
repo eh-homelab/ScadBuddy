@@ -36,12 +36,12 @@ const live = () => screen.findByText('Live: what you type goes to the session')
 const region = () => screen.getByRole('region', { name: 'Live terminal on newoldboy' })
 const keysTyped = () => terminalInput().join('')
 
-/** Answers `(pointer: coarse)` as a touch screen does. */
-function touchScreen() {
+/** Answers `(any-pointer: coarse)` as a device with a touch screen does, and `(pointer: coarse)` unless `mouseFirst`. */
+function touchScreen({ mouseFirst = false } = {}) {
   const original = window.matchMedia
   const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
     const list = original(query)
-    if (query !== '(pointer: coarse)') return list
+    if (query !== '(any-pointer: coarse)' && (mouseFirst || query !== '(pointer: coarse)')) return list
     return { matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} } as unknown as MediaQueryList
   })
   onTestFinished(() => spy.mockRestore())
@@ -172,6 +172,34 @@ it('adds Esc, Ctrl, Tab and the arrows on a touch screen', async () => {
   await waitFor(() => expect(keysTyped()).toBe('\x1b\x03\t\x1b[A\x1b[B\x1b[C\x1b[Decho hi'))
 })
 
+it('shows the key bar beside the mouse help on a laptop with a touch screen, and sends Ctrl+C from it', async () => {
+  touchScreen({ mouseFirst: true })
+  const { user } = mount()
+  await live()
+  expect(screen.getByText(/The wheel scrolls back/)).toBeInTheDocument()
+  await user.click(within(screen.getByRole('group', { name: 'Keys' })).getByRole('button', { name: 'Ctrl+C' }))
+  await waitFor(() => expect(keysTyped()).toBe('\x03'))
+})
+
+it('takes a letter that the keyboard composes as the key bar’s Ctrl key at once, and only once', async () => {
+  touchScreen()
+  const { user } = mount()
+  await live()
+  await user.click(within(screen.getByRole('group', { name: 'Keys' })).getByRole('button', { name: 'Ctrl' }))
+  const textarea = within(region()).getByRole<HTMLTextAreaElement>('textbox')
+  // As Gboard types a letter: keyCode 229, then a composition that does not end.
+  fireEvent.keyDown(textarea, { key: 'Unidentified', keyCode: 229 })
+  fireEvent.compositionStart(textarea, { data: '' })
+  fireEvent(textarea, new InputEvent('beforeinput', { data: 'c', inputType: 'insertCompositionText', isComposing: true, bubbles: true }))
+  textarea.value = 'c'
+  fireEvent(textarea, new InputEvent('input', { data: 'c', inputType: 'insertCompositionText', isComposing: true, bubbles: true }))
+  fireEvent.compositionEnd(textarea, { data: 'c' })
+  await waitFor(() => expect(keysTyped()).toBe('\x03'))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(keysTyped()).toBe('\x03')
+  expect(within(screen.getByRole('group', { name: 'Keys' })).getByRole('button', { name: 'Ctrl' })).toHaveAttribute('aria-pressed', 'false')
+})
+
 it('sends the arrows in application cursor mode once the session sets it', async () => {
   touchScreen()
   const { user } = mount()
@@ -249,6 +277,13 @@ it('sends Ctrl+B to the session, for tmux', async () => {
   // user-event gives a letter's own code as the keyCode, which no browser does and xterm.js reads.
   fireEvent.keyDown(within(region()).getByRole('textbox'), { key: 'b', code: 'KeyB', keyCode: 66, ctrlKey: true })
   await waitFor(() => expect(keysTyped()).toBe('\x02'))
+})
+
+it('sends Ctrl+C to the session while nothing is selected', async () => {
+  mount()
+  await live()
+  fireEvent.keyDown(within(region()).getByRole('textbox'), { key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true })
+  await waitFor(() => expect(keysTyped()).toBe('\x03'))
 })
 
 it('leaves Ctrl+V to the browser, whose paste then types the clipboard', async () => {

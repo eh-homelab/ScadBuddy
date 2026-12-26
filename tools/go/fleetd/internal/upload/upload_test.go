@@ -438,73 +438,6 @@ func runOnce(u *Uploader, lists ...[]discover.File) {
 	u.Run(context.Background(), ch)
 }
 
-// The setting true turns uploads on, and the loop uploads.
-func TestUploadsOnWhenTheSettingIsTrue(t *testing.T) {
-	buf := logs(t)
-	var calls int
-	if !Enabled(context.Background(), settings(&calls, on), false, noSleep) {
-		t.Fatal("uploads are off with the setting true")
-	}
-	core := newCore()
-	u := newUploader(core)
-	runOnce(u, []discover.File{file(t, t.TempDir(), "transcript.jsonl", "{\"a\":1}\n", true, 0)})
-	if core.puts == 0 {
-		t.Fatal("nothing was uploaded")
-	}
-	if strings.Count(buf.String(), "uploads are on") != 1 {
-		t.Fatalf("logs %q", buf)
-	}
-}
-
-// The setting false turns uploads off, and says so once.
-func TestUploadsOffWhenTheSettingIsFalse(t *testing.T) {
-	buf := logs(t)
-	var calls int
-	if Enabled(context.Background(), settings(&calls, off), false, noSleep) {
-		t.Fatal("uploads are on with the setting false")
-	}
-	if calls != 1 || strings.Count(buf.String(), "uploads are off") != 1 || !strings.Contains(buf.String(), "setting") {
-		t.Fatalf("calls %d, logs %q", calls, buf)
-	}
-}
-
-// A core with no settings route (404) means off, with no retry.
-func TestUploadsOffWhenTheSettingsRouteIs404(t *testing.T) {
-	buf := logs(t)
-	var calls int
-	missing := func() (registry.Settings, error) { return registry.Settings{}, registry.ErrRouteMissing }
-	if Enabled(context.Background(), settings(&calls, missing), false, noSleep) {
-		t.Fatal("uploads are on after a 404")
-	}
-	if calls != 1 || strings.Count(buf.String(), "uploads are off") != 1 {
-		t.Fatalf("calls %d, logs %q", calls, buf)
-	}
-}
-
-// A transient failure is tried again; the setting true then turns uploads on. A failure that
-// lasts means off.
-func TestUploadsOnAfterATransientErrorThenTrue(t *testing.T) {
-	logs(t)
-	var calls int
-	unavailable := func() (registry.Settings, error) { return registry.Settings{}, &registry.ProblemError{Status: 503} }
-	var waits []time.Duration
-	sleep := func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
-	if !Enabled(context.Background(), settings(&calls, unavailable, unavailable, on), false, sleep) {
-		t.Fatal("uploads are off after a 503 then true")
-	}
-	if calls != 3 || len(waits) != 2 {
-		t.Fatalf("calls %d, waits %v", calls, waits)
-	}
-	buf := logs(t)
-	calls = 0
-	if Enabled(context.Background(), settings(&calls, unavailable), false, noSleep) {
-		t.Fatal("uploads are on while core keeps failing")
-	}
-	if calls < 2 || strings.Count(buf.String(), "uploads are off") != 1 {
-		t.Fatalf("calls %d, logs %q", calls, buf)
-	}
-}
-
 // #9063: fleetd reads the settings at start for the uploads and the login capture, and again at each rescan for the capture (#9297); a
 // transient failure is tried again, and the answer's capture_logins comes back as read.
 func TestReadSettingsKeepsTheCaptureSetting(t *testing.T) {
@@ -519,17 +452,14 @@ func TestReadSettingsKeepsTheCaptureSetting(t *testing.T) {
 
 // A request that timed out (http.Client's timeout matches context.DeadlineExceeded) while
 // fleetd's own context is live is transient: it is tried again.
-func TestUploadsOnAfterARequestTimeoutThenTrue(t *testing.T) {
-	logs(t)
+func TestReadSettingsTriesATimedOutReadAgain(t *testing.T) {
 	var calls int
 	timeout := func() (registry.Settings, error) {
 		return registry.Settings{}, fmt.Errorf("GET settings: %w", context.DeadlineExceeded)
 	}
-	if !Enabled(context.Background(), settings(&calls, timeout, on), false, noSleep) {
-		t.Fatal("uploads are off after a request timeout then true")
-	}
-	if calls != 2 {
-		t.Fatalf("calls %d, want 2", calls)
+	s, err := ReadSettings(context.Background(), settings(&calls, timeout, on), noSleep)
+	if err != nil || !s.SessionFilesUpload || calls != 2 {
+		t.Fatalf("%+v %v, calls %d", s, err, calls)
 	}
 }
 
@@ -552,36 +482,6 @@ func TestRetryTriesATimedOutCallAgain(t *testing.T) {
 	_ = u.retry(ctx, true, func() error { calls++; return fmt.Errorf("PUT: %w", context.DeadlineExceeded) })
 	if calls != 1 {
 		t.Fatalf("calls %d after fleetd's context ended, want 1", calls)
-	}
-}
-
-// --no-upload forces uploads off and never asks core.
-func TestNoUploadForcesUploadsOff(t *testing.T) {
-	buf := logs(t)
-	var calls int
-	if Enabled(context.Background(), settings(&calls, on), true, noSleep) {
-		t.Fatal("uploads are on with --no-upload")
-	}
-	if calls != 0 || strings.Count(buf.String(), "--no-upload") != 1 {
-		t.Fatalf("calls %d, logs %q", calls, buf)
-	}
-}
-
-// Core's 409 uploads-off mid-run stops the uploads for the run: logged once, never retried.
-func TestUploadsOffMidRunStops(t *testing.T) {
-	buf := logs(t)
-	core := newCore()
-	u := newUploader(core)
-	dir := t.TempDir()
-	a := file(t, dir, "transcript.jsonl", "{\"a\":1}\n", true, 0)
-	b := file(t, dir, "scratchpad/b.txt", "b", true, 0)
-	core.off = true
-	runOnce(u, []discover.File{a, b}, []discover.File{a, b}, []discover.File{a, b})
-	if core.begins != 1 {
-		t.Fatalf("%d begins after uploads-off, want 1", core.begins)
-	}
-	if strings.Count(buf.String(), "uploads-off") != 1 {
-		t.Fatalf("logs %q", buf)
 	}
 }
 

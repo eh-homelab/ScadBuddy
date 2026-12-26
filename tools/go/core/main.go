@@ -20,6 +20,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -566,11 +567,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		expiry := &fleet.TextExpiry{Pool: pool}
 		continues := &fleet.Continues{Pool: pool}
 		retention := &fleet.Retention{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Meter: tel.Meter()}
+		searchIndex := &fleet.SearchIndex{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)}
 		stopWorkers = append(stopWorkers, startWorker(ctx, "fleet", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FleetQueue, worker.Options{})
 			fleet.RegisterTextExpiry(w, expiry)
 			fleet.RegisterContinue(w, continues)
 			fleet.RegisterRetention(w, retention)
+			fleet.RegisterSearchIndex(w, searchIndex)
 			return w
 		}))
 	}
@@ -581,7 +584,14 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		scheduled := make(chan struct{})
 		go func() {
 			defer close(scheduled)
-			fleet.KeepRetentionSchedule(ctx, temporalClient, temporal.FleetQueue, 30*time.Second)
+			var schedules sync.WaitGroup
+			schedules.Go(func() {
+				fleet.KeepRetentionSchedule(ctx, temporalClient, temporal.FleetQueue, 30*time.Second)
+			})
+			schedules.Go(func() {
+				fleet.KeepSearchIndexSchedule(ctx, temporalClient, temporal.FleetQueue, 30*time.Second)
+			})
+			schedules.Wait()
 		}()
 		stopWorkers = append(stopWorkers, func(drain context.Context) {
 			select {
@@ -591,7 +601,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		})
 	} else if fleetFilesArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the fleet uploads' retention does not run, " +
-			"so the fleet's transcripts and session files are never deleted")
+			"so the fleet's transcripts and session files are never deleted, and no transcript is indexed for search")
 	}
 	// The camera footage's retention (#7333): core decides what goes, and the recorders, which
 	// alone hold the camera bucket's keys, delete it through sealed activities on their camera
@@ -1330,8 +1340,6 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
 			// Control it typed after a rotation (#9413).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
-			// The assistant asks for a session on a machine, which a person approves (#9454).
-			router.Add(fleet.AssistantCaller, fleet.AssistantStartRoutes(pool, keys)...)
 			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
 			// socket is among the person routes below.
 			terms := opts.terminals
@@ -1362,6 +1370,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			shells := &fleet.Shells{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Meter: tel.Meter()}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, shells.Routes()...)
 			personRoutes = append(personRoutes, shells.Public()...)
+			// The assistant asks for what the Fleet page does, and a person approves each (#9454, #11773).
+			router.Add(fleet.AssistantCaller, (&fleet.AssistantActions{Pool: pool, Keys: keys, Continues: opts.fleetContinues}).Routes()...)
 			personRoutes = append(personRoutes, (&fleet.Snippets{Pool: pool, Meter: tel.Meter()}).Public()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
@@ -1386,6 +1396,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.PushRoutes(pool)...)
 			// How many of each session's files are only on the machine, as fleetd counts them (#11588).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.UnsentRoutes(pool)...)
+			// What the assistant's principals may read of the sessions (#11773).
+			router.Add(fleet.AssistantCaller, tr.AssistantReads()...)
 			for _, p := range tr.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

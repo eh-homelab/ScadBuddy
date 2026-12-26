@@ -67,8 +67,12 @@ func passesPerson(c Caller, also []string) bool {
 
 // PersonLabel is the caller as a person route's audit row names it (principal_label): the
 // principal for a person signed in themselves, else the kind of caller the setting let
-// through, so the row tells which one acted.
+// through, so the row tells which one acted. An action a person approved for another (Via) names both.
 func PersonLabel(c Caller) string {
+	if via := c.Via; via != "" {
+		c.Via = ""
+		return via + ", approved by " + PersonLabel(c)
+	}
 	switch PersonEntry(c) {
 	case AlsoDelegated:
 		return "delegated session of " + c.Principal

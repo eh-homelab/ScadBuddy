@@ -15,6 +15,7 @@ import { initialPrinters, setLanLinked } from '../../mocks/features/printers'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { NeedsYouContext, type NeedsYou } from '../../lib/needsYou'
+import { getToasts } from '../../lib/toast'
 import { NO_MATERIAL } from '../../lib/unknownSpools'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { NeedsYouHarness } from '../../test/needsYou'
@@ -101,6 +102,19 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(posts).toEqual([{ spool_id: spoolId(9), reading_g: 980, seen_at: tray.seen_at }])
     expect((posts[0] as { seen_at: string }).seen_at).toBe('2026-11-26T09:30:00.123456Z')
     expect(onResolved.mock.calls[0]?.[0]).toMatchObject({ id: spoolId(9), number: 9, code: 'S-9' })
+  })
+
+  it.each([
+    ['a skipped configure', { outcome: 'skipped', code: 'printer_busy', detail: 'H2C is printing.' }, 'H2C is printing.'],
+    ['a configure the printer did not confirm', { outcome: 'unconfirmed' }, 'Check the tray on the printer.'],
+  ])('says that the spool is linked but its slot is not set up, for %s (#11774)', async (_, configure, detail) => {
+    server.use(http.post(RESOLVE, () => HttpResponse.json({ id: spoolId(9), number: 9, code: 'S-9', location_id: null, configure })))
+    const { dialog, onResolved } = await show()
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '980')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(getToasts().map((toast) => toast.detail)).toContain(detail))
   })
 
   it('names the material the printer reports', async () => {

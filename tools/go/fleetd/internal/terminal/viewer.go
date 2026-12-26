@@ -91,9 +91,11 @@ func makeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, co
 
 // AttachArgs are the tmux arguments a client runs to attach to the viewer session name. The
 // same command line sets destroy-unattached once the client is attached, so the session ends
-// with the client.
+// with the client. -T hyperlinks says that the browser's terminal takes links (OSC 8): tmux 3.4's
+// default terminal-features for xterm do not hold it, and tmux drops each link then (#11806). A tmux
+// that does not know the feature skips it.
 func AttachArgs(socket, name string) []string {
-	return []string{"-S", socket, "attach-session", "-t", "=" + name, ";", "set-option", "-t", "=" + name + ":", "destroy-unattached", "on"}
+	return []string{"-S", socket, "-T", "hyperlinks", "attach-session", "-t", "=" + name, ";", "set-option", "-t", "=" + name + ":", "destroy-unattached", "on"}
 }
 
 // KillViewer ends the viewer session name. A session already gone is not an error.

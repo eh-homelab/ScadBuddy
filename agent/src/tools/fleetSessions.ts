@@ -1,47 +1,51 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { ownerOf } from '../approvals/mcp.js'
-import { fleetClient, type FleetMachine, type FleetMachines, type FleetStart } from '../api/fleetSessions.js'
-import { defineTool, json, ToolError, type ToolContext } from './registry.js'
+import { fleetClient, type ActionInput, type FleetAction, type FleetMachine, type FleetMachines } from '../api/fleetSessions.js'
+import { defineTool, json, type Tool, ToolError, type ToolContext } from './registry.js'
 
-// #9454: the assistant starts Claude Code on a fleet machine through Go core
-// (`tools/go/core/internal/fleet/assistant_start.go`). Core holds the start as a pending action
-// that shows a person the hostname, the directory and the whole prompt, and queues the command only
-// once a person approved it, for that person. That approval is the gate, so the tool parks for no
-// second one here (`approval: 'none'`), as device_call_confirm.
+// #9454, #11773: what the Fleet page lets a person do, as tools, through Go core
+// (`tools/go/core/internal/fleet/assistant_actions.go`). Core holds each action as a pending action
+// that shows a person the machine and the whole input, and runs it once a person approved it, as that
+// person. That approval is the gate, so these tools park for no second one here (`approval: 'none'`),
+// as device_call_confirm.
 //
-// The prompt stays out of the audit log: `withoutFleetPrompt` gives its length and SHA-256.
+// A text (a prompt, a message, a summary) stays out of the audit log: `withoutFleetText`
+// gives its length and SHA-256.
 
-export const FLEET_START_TOOL = 'fleet_session_start'
-
-/** core `sendTextMax`. */
-const PROMPT_MAX = 8000
+/** core `SummaryMax`. */
+const SUMMARY_MAX = 500
 const MACHINE_ID = /^[0-9a-f]{64}$/
 
 const SETTINGS = 'Settings › System › Administration'
+const NEEDS = `Needs the setting person_routes_also_allow to name \`delegated\` (${SETTINGS}).`
 
 /** core's reasons, each with what the user can do. A reason not here is not named. */
 const HINTS: Record<string, string> = {
   'assistant-not-allowed': ` The setting person_routes_also_allow must name \`delegated\` (${SETTINGS}); only a person changes it.`,
-  'tmux-off': ` The setting fleet_tmux_spawn is off (${SETTINGS}); only a person changes it.`,
+  'tmux-off': ` This action's fleet setting is off (the tool's description names it; ${SETTINGS}); only a person changes it.`,
   'tmux-not-allowed':
     ` The person who approved it did not register that machine: its own person must approve, or the setting fleet_tmux_any_person must be on (${SETTINGS}).`,
   'machine-offline': ' The machine is not live (fleet_machines): ask the user to turn it on or start fleetd there.',
   'unknown-machine': ' Read fleet_machines for the machines.',
+  'unknown-session': ' Read fleet_sessions_list for the live sessions.',
   'unknown-dir': " The directory is not one of the machine's `dirs` (fleet_machines).",
-  'too-many-starts': ' Ask the user to decide the starts that wait.',
+  'not-in-tmux': ' The session does not run in tmux: fleet_session_adopt brings a live one there.',
+  'too-many-actions': ' Ask the user to decide the actions that wait.',
   'too-many-commands': ' The machine already holds as many commands as it may: try again in a few minutes.',
-  'approval-mismatch': ' Pass the same machine, dir and prompt as in the call that asked.',
-  'approval-not-a-person': ' A person must approve it in the ScadBuddy UI. Ask again without start_id.',
-  'approver-signed-out': ' Whoever approved it was not signed in. Ask again without start_id.',
+  'continue-too-soon': ' Each target takes one continue a minute: confirm it again in a minute.',
+  'not-migrated': ' ScadBuddy still updates its database: try again in a minute.',
+  'approval-mismatch': ' Pass the same input as in the call that asked.',
+  'approval-not-a-person': ' A person must approve it in the ScadBuddy UI. Ask again without action_id.',
+  'approver-signed-out': ' Whoever approved it was not signed in. Ask again without action_id.',
   'approval-denied': ' The user denied it. Do not ask again unless the user wants it.',
-  'approval-expired': ' Ask again without start_id.',
+  'approval-expired': ' Ask again without action_id.',
   'approval-cancelled': '',
   'approval-revoked': '',
-  'unknown-start': '',
+  'unknown-action': '',
 }
 
-/** Why fleetd did not start it (fleetd `internal/tmuxcmd`), and core's own ends of a command. */
+/** Why fleetd did not run a tmux command (fleetd `internal/tmuxcmd`), and core's own ends of one. */
 const FAILED: Record<string, string> = {
   'no-tmux': 'tmux is not installed on the machine',
   'tmux-off': 'fleetd runs with --no-tmux there, or the setting went off',
@@ -50,20 +54,27 @@ const FAILED: Record<string, string> = {
   'no-dir': 'the command named no directory',
   'outside-home': "the directory is gone, or is outside the home of fleetd's user",
   'name-taken': 'a tmux session of that name already runs',
-  'tmux-failed': 'tmux refused to start the session',
+  'tmux-failed': 'tmux refused it',
 }
 
 const NEXT: Record<string, string> = {
   pending_approval:
-    'Nothing has started. The user must approve it in the ScadBuddy UI (a pending action, which shows the machine, the ' +
-    'directory and the whole prompt). Then call fleet_session_start again with this start_id and the same machine, dir and ' +
-    'prompt. The approval ends after 10 minutes.',
-  approved: 'Approved, not started: call fleet_session_start with this start_id and the same machine, dir and prompt.',
-  pending: "Queued: the machine's fleetd takes it at its next poll. Read fleet_session_start_get in a few seconds.",
-  claimed: 'fleetd is starting it. Read fleet_session_start_get in a few seconds.',
-  expired: 'It ended with nothing started: no one approved it in time, or the machine did not take it.',
-  lost: 'fleetd took it and sent no result, so it may or may not have started: read the Fleet page before you ask again.',
-  denied: 'The user denied it. Nothing started.',
+    'Nothing has happened. The user must approve it in the ScadBuddy UI (a pending action, which shows the machine and the ' +
+    'whole input). Then call this tool again with this action_id and the same input. The approval ends after 10 minutes.',
+  approved: 'Approved, not run: call the tool again with this action_id and the same input.',
+  running: 'It runs. Read fleet_action_get in a few seconds.',
+  unknown: 'It may or may not have run: read the fleet (fleet_sessions_list) before you ask again.',
+  expired: 'It ended with nothing done: no one approved it in time.',
+  used: 'It was already used, and how it ended is no longer kept. To do it again, ask again without action_id.',
+  denied: 'The user denied it. Nothing happened.',
+}
+
+/** What to do next with a tmux command of a done action, by the command's own state. */
+const COMMAND_NEXT: Record<string, string> = {
+  pending: "Queued: the machine's fleetd takes it at its next poll. Read fleet_action_get in a few seconds.",
+  claimed: 'fleetd runs it. Read fleet_action_get in a few seconds.',
+  expired: 'Nothing happened: the machine did not take it in time.',
+  lost: 'fleetd took it and sent no result, so it may or may not have happened: read fleet_sessions_list before you ask again.',
 }
 
 type Answer<T> = { data?: T; error?: unknown; response: Response }
@@ -101,45 +112,136 @@ async function machineId(machine: string, ctx: ToolContext): Promise<string> {
   )
 }
 
-function shown(start: FleetStart) {
-  const { command } = start
-  const failed = start.state === 'failed'
-  const why = command?.reason ? FAILED[command.reason] : undefined
-  const next =
-    start.state === 'done'
-      ? start.session_id
-        ? `The session runs: /fleet/sessions/${start.session_id} on ScadBuddy opens it.`
-        : 'Claude Code started in tmux. Its session id follows once the machine reports it: read fleet_session_start_get in a few seconds.'
-      : failed
-        ? `Nothing started${why ? `: ${why}` : ''}.`
-        : NEXT[start.state]
+function nextOf(action: FleetAction): string | undefined {
+  const { state, result } = action
+  if (state !== 'done') return NEXT[state]
+  if (result === null) return undefined
+  const its = typeof result.state === 'string' ? result.state : ''
+  if ('command_id' in result) {
+    if (its === 'failed') {
+      const why = typeof result.reason === 'string' ? FAILED[result.reason] : undefined
+      return `The machine did not do it${why ? `: ${why}` : ''}.`
+    }
+    if (its !== 'done') return COMMAND_NEXT[its]
+    if (typeof result.new_session_id === 'string') return `The session runs: /fleet/sessions/${result.new_session_id} on ScadBuddy opens it.`
+    if (action.tool === 'fleet_session_start' || action.tool === 'fleet_session_copy') {
+      return 'Claude Code started in tmux. Its session id (new_session_id) follows once the machine reports it: read fleet_action_get in a few seconds.'
+    }
+    return undefined
+  }
+  if (action.tool === 'fleet_machine_rescan' && result.pending === true) return 'Read fleet_action_get in a minute: the machine has not checked yet.'
+  return undefined
+}
+
+function shown(action: FleetAction) {
+  const next = nextOf(action)
   return {
-    status: start.state,
-    start_id: start.start_id,
-    ...(start.expires_at ? { approval_ends_at: start.expires_at } : {}),
-    ...(command
-      ? {
-          command_id: command.id,
-          machine_id: command.machine_id,
-          dir: command.dir,
-          tmux_session: command.tmux_session,
-          ...(command.reason ? { reason: command.reason } : {}),
-        }
-      : {}),
-    session_id: start.session_id,
+    status: action.state,
+    action_id: action.action_id,
+    ...(action.expires_at ? { approval_ends_at: action.expires_at } : {}),
+    ...(action.result ? { result: action.result } : {}),
     ...(next ? { next } : {}),
   }
 }
 
-/** The tool's input as the audit log keeps it: the prompt's length and SHA-256, never the prompt. */
-export function withoutFleetPrompt(tool: string, input: Record<string, unknown>): Record<string, unknown> {
-  if ((tool !== FLEET_START_TOOL && !tool.endsWith(`__${FLEET_START_TOOL}`)) || input.prompt === undefined) return input
-  const { prompt, ...rest } = input
-  const text = typeof prompt === 'string' ? prompt : JSON.stringify(prompt)
-  return { ...rest, prompt_length: [...text].length, prompt_sha256: createHash('sha256').update(text, 'utf8').digest('hex') }
+/** The inputs that hold a person's or the assistant's own words. */
+const TEXTS = ['prompt', 'text']
+
+/** A fleet tool's input as the audit log keeps it: each text's length and SHA-256, never the text. */
+export function withoutFleetText(tool: string, input: Record<string, unknown>): Record<string, unknown> {
+  if (!tool.replace(/^mcp__.*?__/, '').startsWith('fleet_')) return input
+  return Object.fromEntries(
+    Object.entries(input).flatMap(([name, value]): [string, unknown][] => {
+      if (!TEXTS.includes(name) || value === undefined) return [[name, value]]
+      const text = typeof value === 'string' ? value : JSON.stringify(value)
+      return [
+        [`${name}_length`, [...text].length],
+        [`${name}_sha256`, createHash('sha256').update(text, 'utf8').digest('hex')],
+      ]
+    }),
+  )
 }
 
 const SOURCE = "the fleet's registry, as each machine's fleetd reported it"
+
+const MACHINE = z.string().min(1).max(255).describe("The machine's `machine_id` or its exact `hostname` (fleet_machines)")
+const DIR = z.string().min(1).max(4096).describe("One of the machine's `dirs` (fleet_machines), exactly")
+const SESSION = z.string().uuid().describe('The `session_id` (fleet_sessions_list)')
+const STOP_WORK = z.boolean().optional().describe('True also stops the work that runs in it; else a session that works is left alone')
+const text = (max: number, what: string) =>
+  z.string().min(1).max(max).describe(`${what} No control character but a new line and a tab, and no invisible one. The approver reads all of it`)
+const chars = (value: string) => `${[...value].length} characters`
+
+const ACTION_ID = z.string().uuid().optional().describe('The `action_id` of the call that asked, once the user approved it')
+
+type ActionSpec<S extends z.ZodRawShape> = {
+  name: string
+  label: string
+  /** What it does and which settings it needs, before the text every action shares. */
+  does: string
+  input: S
+  body: (args: z.infer<z.ZodObject<S>>, ctx: ToolContext) => Promise<ActionInput>
+  title: (args: z.infer<z.ZodObject<S>>) => string
+  /** The line in the log, with no text. */
+  line: (args: z.infer<z.ZodObject<S>>) => string
+}
+
+/** An action core holds until a person approved it: called to ask, then again with `action_id`. */
+function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
+  type Args = z.infer<z.ZodObject<S>>
+  return defineTool({
+    name: spec.name,
+    label: spec.label,
+    description:
+      `${spec.does} A person must approve it: the first call does nothing and answers \`status: pending_approval\` with ` +
+      '`action_id`; the pending action in the ScadBuddy UI shows the machine and the whole input. Once the user approved it, call ' +
+      'again with `action_id` and the same input. That does it once (the same call again answers the same action), as the person ' +
+      `who approved it, who must be one who may do it on the Fleet page. fleet_action_get reads the outcome. ${NEEDS}`,
+    input: z.object({ ...spec.input, action_id: ACTION_ID }),
+    risk: 'outward',
+    // Core's pending action is the approval (above).
+    approval: 'none',
+    source: SOURCE,
+    routes: [],
+    title: (args) => spec.title(args as Args),
+    summarize: (args) => spec.line(args as Args),
+    handler: async (args, ctx) => {
+      const id = (args as { action_id?: string }).action_id
+      const body = { ...(await spec.body(args as Args, ctx)), tool: spec.name, asked_by: ownerOf(ctx.principal) }
+      const client = fleetClient(ctx.backend)
+      if (id === undefined) {
+        const asked = client.POST('/api/v1/internal/crud/agent/fleet/actions', { body, signal: ctx.signal })
+        return json(shown(await fleetOk(asked, `ask for ${spec.name}`)))
+      }
+      const answer = await client.POST('/api/v1/internal/crud/agent/fleet/actions/{id}/confirm', {
+        params: { path: { id } },
+        body,
+        signal: ctx.signal,
+      })
+      if ((answer.error as { reason?: unknown } | undefined)?.reason === 'approval-pending') {
+        return json({ status: 'pending_approval', action_id: id, next: `Not approved yet. ${NEXT.pending_approval}` })
+      }
+      return json(shown(await fleetOk(Promise.resolve(answer), spec.name)))
+    },
+  })
+}
+
+const LIST = {
+  machine: MACHINE.optional(),
+  limit: z.number().int().min(1).max(200).optional().describe('At most this many (50)'),
+}
+const listQuery = async ({ machine, limit }: { machine?: string | undefined; limit?: number | undefined }, ctx: ToolContext) => ({
+  ...(machine === undefined ? {} : { machine_id: await machineId(machine, ctx) }),
+  ...(limit === undefined ? {} : { limit }),
+})
+const onHost = async ({ machine, session_id }: { machine: string; session_id: string }, ctx: ToolContext) => ({
+  machine_id: await machineId(machine, ctx),
+  session_id,
+})
+const reopen = async (args: { machine: string; session_id: string; stop_work?: boolean | undefined }, ctx: ToolContext) => ({
+  ...(await onHost(args, ctx)),
+  ...(args.stop_work === undefined ? {} : { stop_work: args.stop_work }),
+})
 
 export const fleetSessionTools = [
   defineTool({
@@ -147,8 +249,8 @@ export const fleetSessionTools = [
     label: "List the fleet's machines",
     description:
       "The fleet's machines (each runs fleetd): `machine_id`, `hostname`, `os`, `last_seen`, `live` (it reported in the last " +
-      '10 minutes) and `dirs`, the directories a new session may start in: those its sessions ran in, newest first. `spawn` is ' +
-      `whether the setting fleet_tmux_spawn lets fleet_session_start work. Needs the setting person_routes_also_allow to name \`delegated\` (${SETTINGS}).`,
+      '10 minutes) and `dirs`, the directories a new session may start in: those its sessions ran in, newest ' +
+      `first. \`spawn\` is whether the setting fleet_tmux_spawn lets fleet_session_start work. ${NEEDS}`,
     input: z.object({}),
     risk: 'read',
     source: SOURCE,
@@ -156,77 +258,159 @@ export const fleetSessionTools = [
     handler: async (_input, ctx) => json(await machinesOf(ctx)),
   }),
   defineTool({
-    name: FLEET_START_TOOL,
-    label: 'Start a session on a fleet machine',
+    name: 'fleet_sessions_list',
+    label: "List the fleet's live sessions",
     description:
-      "Start a new Claude Code session on a fleet machine, in a tmux session, in one of the machine's `dirs` (fleet_machines), " +
-      'with an optional first prompt. It runs code on that machine, so a person must approve it: the first call starts nothing and ' +
-      'answers `status: pending_approval` with `start_id`; the pending action in the ScadBuddy UI shows the hostname, the directory ' +
-      'and the whole prompt. Once the user approved it, call again with `start_id` and the same machine, dir and prompt. That ' +
-      'queues the start once (the same call again answers the same command) and answers `command_id`, `tmux_session` and `status`; ' +
-      'read fleet_session_start_get for the outcome and the session id. It acts for the person who approved it, who must have ' +
-      'registered the machine unless the setting fleet_tmux_any_person is on. Needs the settings fleet_tmux_spawn on and ' +
-      `person_routes_also_allow with \`delegated\` (${SETTINGS}).`,
-    input: z.object({
-      machine: z.string().min(1).max(255).describe("The machine's `machine_id` or its exact `hostname` (fleet_machines)"),
-      dir: z.string().min(1).max(4096).describe("One of the machine's `dirs`, exactly"),
-      prompt: z
-        .string()
-        .min(1)
-        .max(PROMPT_MAX)
-        .optional()
-        .describe("Claude Code's first message there. No control character but a new line and a tab, and no invisible one. The approver reads all of it"),
-      start_id: z.string().uuid().optional().describe('The `start_id` of the call that asked, once the user approved it'),
-    }),
-    risk: 'outward',
-    // Core's pending action is the approval (above).
-    approval: 'none',
-    source: SOURCE,
-    routes: [],
-    title: ({ machine }) => `Start a session on ${machine}`,
-    summarize: ({ machine, dir, prompt }) =>
-      `Start Claude Code on ${machine} in ${dir}${prompt === undefined ? '' : `, with a prompt of ${[...prompt].length} characters`}`,
-    handler: async ({ machine, dir, prompt, start_id }, ctx) => {
-      const body = {
-        machine_id: await machineId(machine, ctx),
-        dir,
-        ...(prompt === undefined ? {} : { prompt }),
-        asked_by: ownerOf(ctx.principal),
-      }
-      const client = fleetClient(ctx.backend)
-      if (start_id === undefined) {
-        const asked = client.POST('/api/v1/internal/crud/agent/fleet/session-starts', { body, signal: ctx.signal })
-        return json(shown(await fleetOk(asked, 'ask to start the session')))
-      }
-      const answer = await client.POST('/api/v1/internal/crud/agent/fleet/session-starts/{id}/confirm', {
-        params: { path: { id: start_id } },
-        body,
-        signal: ctx.signal,
-      })
-      if ((answer.error as { reason?: unknown } | undefined)?.reason === 'approval-pending') {
-        return json({ status: 'pending_approval', start_id, session_id: null, next: `Not approved yet. ${NEXT.pending_approval}` })
-      }
-      return json(shown(await fleetOk(Promise.resolve(answer), 'start the session')))
-    },
-  }),
-  defineTool({
-    name: 'fleet_session_start_get',
-    label: "Read a session start's outcome",
-    description:
-      'Where a fleet_session_start of yours stands, by its `start_id`: `status` is pending_approval, approved, denied, expired, ' +
-      'then the command\'s: pending (queued), claimed (fleetd runs it), done, failed (with `reason`) or lost. `tmux_session` names ' +
-      'the tmux session, and `session_id` the Claude Code session once the machine reported it (seconds after done). It starts nothing.',
-    input: z.object({ start_id: z.string().uuid().describe("fleet_session_start's `start_id`") }),
+      "The fleet's live Claude Code sessions, the last seen first: `session_id`, `name`, machine, directory, branch, `status`, " +
+      '`in_tmux` (fleet_session_send needs it) and `uploads`, how many of its files ScadBuddy has and still waits for ' +
+      `(fleet_session_refresh sends them). No transcript. \`more\` says that there are others. ${NEEDS}`,
+    input: z.object(LIST),
     risk: 'read',
     source: SOURCE,
     routes: [],
-    handler: async ({ start_id }, ctx) => {
-      const { kind, id } = ownerOf(ctx.principal)
-      const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/session-starts/{id}', {
-        params: { path: { id: start_id }, query: { asked_by_kind: kind, asked_by_id: id } },
+    handler: async (args, ctx) => {
+      const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/sessions', {
+        params: { query: await listQuery(args, ctx) },
         signal: ctx.signal,
       })
-      return json(shown(await fleetOk(read, 'read the start')))
+      return json(await fleetOk(read, "list the fleet's sessions"))
+    },
+  }),
+  action({
+    name: 'fleet_session_start',
+    label: 'Start a session on a fleet machine',
+    does:
+      "Start a new Claude Code session on a fleet machine, in a tmux session, in one of the machine's `dirs` (fleet_machines), " +
+      'with an optional first prompt. It runs code on that machine. Needs the setting fleet_tmux_spawn on.',
+    input: { machine: MACHINE, dir: DIR, prompt: text(8000, "Claude Code's first message there.").optional() },
+    body: async ({ machine, dir, prompt }, ctx) => ({
+      machine_id: await machineId(machine, ctx),
+      dir,
+      ...(prompt === undefined ? {} : { text: prompt }),
+    }),
+    title: ({ machine }) => `Start a session on ${machine}`,
+    line: ({ machine, dir, prompt }) =>
+      `Start Claude Code on ${machine} in ${dir}${prompt === undefined ? '' : `, with a prompt of ${chars(prompt)}`}`,
+  }),
+  action({
+    name: 'fleet_session_send',
+    label: 'Send a text to a fleet session',
+    does: 'Type a text into a live Claude Code session that runs in tmux, and send it, as its user would. Needs the setting fleet_tmux_send on.',
+    input: { machine: MACHINE, session_id: SESSION, text: text(8000, 'What to type.') },
+    body: async (args, ctx) => ({ ...(await onHost(args, ctx)), text: args.text }),
+    title: ({ machine }) => `Send a text to a session on ${machine}`,
+    line: (args) => `Send ${chars(args.text)} to session ${args.session_id} on ${args.machine}`,
+  }),
+  action({
+    name: 'fleet_session_adopt',
+    label: 'Bring a fleet session into tmux',
+    does:
+      'Bring a live session that runs outside tmux into tmux, where it takes texts and a live terminal: fleetd ends it and resumes ' +
+      'it there. Needs the settings fleet_tmux_spawn and fleet_tmux_send on.',
+    input: { machine: MACHINE, session_id: SESSION, stop_work: STOP_WORK },
+    body: reopen,
+    title: ({ machine }) => `Bring a session on ${machine} into tmux`,
+    line: ({ machine, session_id }) => `Bring session ${session_id} on ${machine} into tmux`,
+  }),
+  action({
+    name: 'fleet_session_restart',
+    label: 'Restart a fleet session',
+    does: 'Restart a session in tmux, live or ended: its conversation goes on. Needs the settings fleet_tmux_spawn and fleet_tmux_send on.',
+    input: { machine: MACHINE, session_id: SESSION, stop_work: STOP_WORK },
+    body: reopen,
+    title: ({ machine }) => `Restart a session on ${machine}`,
+    line: ({ machine, session_id }) => `Restart session ${session_id} on ${machine}`,
+  }),
+  action({
+    name: 'fleet_session_copy',
+    label: 'Open a copy of a fleet session',
+    does:
+      "Open a copy of a session's conversation as a new session in tmux on the same machine; the session itself goes on. Needs the " +
+      'settings fleet_tmux_spawn and fleet_tmux_send on.',
+    input: { machine: MACHINE, session_id: SESSION },
+    body: onHost,
+    title: ({ machine }) => `Copy a session on ${machine}`,
+    line: ({ machine, session_id }) => `Open a copy of session ${session_id} on ${machine}`,
+  }),
+  action({
+    name: 'fleet_continue',
+    label: 'Tell fleet sessions to continue',
+    does:
+      'Tell every live session of the fleet (`all`), of one machine, or one session a text through fleet chat: the default says that ' +
+      'the login may have changed and to go on. Give exactly one of `all`, `machine` and `session_id`. Each target takes one a minute.',
+    input: {
+      all: z.literal(true).optional().describe('Every live session of the fleet'),
+      machine: MACHINE.optional(),
+      session_id: SESSION.optional(),
+      text: text(4000, 'What to tell them, in place of the default.').optional(),
+    },
+    body: async ({ all, machine, session_id, text: told }, ctx) => ({
+      ...(all === undefined ? {} : { all }),
+      ...(machine === undefined ? {} : { machine_id: await machineId(machine, ctx) }),
+      ...(session_id === undefined ? {} : { session_id }),
+      ...(told === undefined ? {} : { text: told }),
+    }),
+    title: ({ machine, session_id }) => `Tell ${machine ?? (session_id ? 'a session' : 'the fleet')} to continue`,
+    line: ({ machine, session_id, text: told }) =>
+      `Tell ${machine ? `the sessions on ${machine}` : session_id ? `session ${session_id}` : 'every live session'} ` +
+      (told === undefined ? 'the default text' : chars(told)),
+  }),
+  action({
+    name: 'fleet_machine_rescan',
+    label: "Check a fleet machine's logins again",
+    does: "Ask a machine's fleetd to look for its Claude logins again and report them. It shows no login.",
+    input: { machine: MACHINE },
+    body: async ({ machine }, ctx) => ({ machine_id: await machineId(machine, ctx) }),
+    title: ({ machine }) => `Rescan ${machine}`,
+    line: ({ machine }) => `Check the Claude logins of ${machine} again`,
+  }),
+  action({
+    name: 'fleet_session_refresh',
+    label: "Refresh a fleet session's files",
+    does: "Have a session's machine send the session's transcripts and files that ScadBuddy does not have yet.",
+    input: { machine: MACHINE, session_id: SESSION },
+    body: onHost,
+    title: ({ machine }) => `Refresh a session's files on ${machine}`,
+    line: ({ machine, session_id }) => `Send the files of session ${session_id} from ${machine}`,
+  }),
+  action({
+    name: 'fleet_session_archive',
+    label: 'Archive a fleet session',
+    does: 'Archive an ended session, or take one out of the archive with `archived: false`. Its files stay in ScadBuddy.',
+    input: { machine: MACHINE, session_id: SESSION, archived: z.boolean().describe('True archives it; false takes it out of the archive') },
+    body: async (args, ctx) => ({ ...(await onHost(args, ctx)), archived: args.archived }),
+    title: ({ archived }) => (archived ? 'Archive a session' : 'Unarchive a session'),
+    line: ({ machine, session_id, archived }) => `${archived ? 'Archive' : 'Unarchive'} session ${session_id} on ${machine}`,
+  }),
+  action({
+    name: 'fleet_session_summary',
+    label: "Set a fleet session's summary",
+    does: "Set the summary the Fleet page shows for a session, or clear it with no `text`. The person who approves must be signed in themselves.",
+    input: { session_id: SESSION, text: text(SUMMARY_MAX, 'The summary.').optional() },
+    body: async ({ session_id, text: summary }) => ({ session_id, ...(summary === undefined ? {} : { text: summary }) }),
+    title: () => "Set a session's summary",
+    line: ({ session_id, text: summary }) =>
+      summary === undefined ? `Clear the summary of session ${session_id}` : `Set the summary of session ${session_id} (${chars(summary)})`,
+  }),
+  defineTool({
+    name: 'fleet_action_get',
+    label: "Read a fleet action's outcome",
+    description:
+      'Where a fleet action of yours stands, by its `action_id`: `status` is pending_approval, approved, denied, expired, cancelled ' +
+      'or revoked before it runs; then running, done, unknown (it may or may not have run) or used (long over). `result` is what it did as it stands ' +
+      'now: a tmux command with its own `state` (pending, claimed, done, failed with a `reason`, expired or lost) and ' +
+      '`new_session_id`, a rescan, or a session\'s files that still wait. It does nothing itself.',
+    input: z.object({ action_id: z.string().uuid().describe("The action's `action_id`") }),
+    risk: 'read',
+    source: SOURCE,
+    routes: [],
+    handler: async ({ action_id }, ctx) => {
+      const { kind, id } = ownerOf(ctx.principal)
+      const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/actions/{id}', {
+        params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id } },
+        signal: ctx.signal,
+      })
+      return json(shown(await fleetOk(read, 'read the action')))
     },
   }),
 ]

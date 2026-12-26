@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Toggle } from '@/components/ui/toggle'
 
 /** A key of the bar; the caller turns it into bytes. */
-export type BarKey = 'Esc' | 'Tab' | 'Up' | 'Down' | 'Right' | 'Left'
+export type BarKey = 'Esc' | 'Ctrl+C' | 'Tab' | 'Up' | 'Down' | 'Right' | 'Left'
 
 const ARROWS = [
   { name: 'Left', icon: ArrowLeftIcon },
@@ -13,8 +13,8 @@ const ARROWS = [
 ] as const
 
 /**
- * #11247 — the keys a touch screen's keyboard lacks: Esc, Ctrl (held for the next key), Tab, the
- * arrows and paste. `onKey` gets the key; Ctrl is the caller's state, which the next typed
+ * #11247 — the keys a touch screen's keyboard lacks: Esc, Ctrl (held for the next key), Ctrl+C, Tab,
+ * the arrows and paste. `onKey` gets the key; Ctrl is the caller's state, which the next typed
  * character clears.
  */
 export function TerminalKeys({
@@ -38,6 +38,9 @@ export function TerminalKeys({
       <Toggle variant="outline" size="sm" className="font-mono" disabled={disabled} pressed={ctrl} onPressedChange={onCtrl}>
         Ctrl
       </Toggle>
+      <Button type="button" variant="outline" size="sm" className="font-mono" disabled={disabled} onClick={() => onKey('Ctrl+C')}>
+        Ctrl+C
+      </Button>
       <Button type="button" variant="outline" size="sm" className="font-mono" disabled={disabled} onClick={() => onKey('Tab')}>
         Tab
       </Button>

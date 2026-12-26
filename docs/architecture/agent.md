@@ -77,7 +77,7 @@ Routes are auto-registered from every `routes/*.ts` that exports `route`
 
 | Path | What | Code |
 |---|---|---|
-| `GET /healthz` | health; the worker also has `/readyz` | `app.ts:195`, `runtime/health.ts:41` |
+| `GET /healthz`, `GET /readyz` | liveness and health; whether the process can serve yet | `app.ts` `createApp`, `runtime/health.ts` `workerHealthApp` |
 | `/mcp` | Streamable HTTP MCP server with `ALL_TOOLS` | `mcp/http.ts:451` |
 | `GET /api/v1/ai/chat` (WebSocket) | the assistant panel | `routes/chat.ts:76` |
 | `GET /api/v1/ai/bridge` (WebSocket) | the browser bridge | `routes/bridge.ts:34` |

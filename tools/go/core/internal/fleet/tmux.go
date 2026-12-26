@@ -291,15 +291,10 @@ func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args
 // audit records a tmux command for principal, naming the caller that acted (auth.PersonLabel):
 // a delegated session, write token or anonymous caller the setting let through says so.
 func audit(ctx context.Context, tx pgx.Tx, principal, action, detail string) error {
-	return auditAs(ctx, tx, principal, auth.PersonLabel(auth.CallerOf(ctx)), action, detail)
-}
-
-// auditAs is audit with the row's own label.
-func auditAs(ctx context.Context, tx pgx.Tx, principal, label, action, detail string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 		principal_label, outcome, detail, started_at, finished_at)
 		VALUES ('credential', $2, 'http', 'person', $1, $4, 'ok', $3, now(), now())`,
-		principal, action, detail, label)
+		principal, action, detail, auth.PersonLabel(auth.CallerOf(ctx)))
 	return err
 }
 
@@ -378,8 +373,7 @@ func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
 			return err
 		}
 		var err error
-		out, err = enqueueSpawn(ctx, tx, spawnAsk{machine: id, dir: dir, prompt: prompt, principal: principal,
-			label: auth.PersonLabel(auth.CallerOf(ctx))})
+		out, err = enqueueSpawn(ctx, tx, spawnAsk{machine: id, dir: dir, prompt: prompt, principal: principal})
 		return err
 	})
 	if err != nil {
@@ -388,13 +382,11 @@ func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
 	return out, nil
 }
 
-// spawnAsk is a spawn that principal may ask for (mayCommand). label names in the audit row who
-// asked, and id is the command's, or nil for a new one.
+// spawnAsk is a spawn that principal may ask for (mayCommand).
 type spawnAsk struct {
-	id               *string
-	machine, dir     string
-	prompt           *string
-	principal, label string
+	machine, dir string
+	prompt       *string
+	principal    string
 }
 
 // enqueueSpawn queues a spawn in one of the machine's known directories and audits it, with the
@@ -420,13 +412,13 @@ func enqueueSpawn(ctx context.Context, tx pgx.Tx, a spawnAsk) (command, error) {
 	name := "fleet-" + randomHex(4)
 	out, err := enqueue(ctx, tx, a.machine, `INSERT INTO fleet_machine_commands (id, machine_id, kind, dir, tmux_session,
 		text, text_length, text_sha256, requested_by, copy_session_id)
-		VALUES (coalesce($8::uuid, gen_random_uuid()), $1, 'spawn', $2, $3, $4, $5, $6, $7,
-			CASE WHEN $9 THEN gen_random_uuid() END)`,
-		a.machine, a.dir, name, a.prompt, length, digest, a.principal, a.id, named)
+		VALUES (gen_random_uuid(), $1, 'spawn', $2, $3, $4, $5, $6, $7,
+			CASE WHEN $8 THEN gen_random_uuid() END)`,
+		a.machine, a.dir, name, a.prompt, length, digest, a.principal, named)
 	if err != nil {
 		return command{}, err
 	}
-	return out, auditAs(ctx, tx, a.principal, a.label, "fleet.tmux-spawn",
+	return out, audit(ctx, tx, a.principal, "fleet.tmux-spawn",
 		fmt.Sprintf("tmux session %s in %s on machine %s%s asked", name, a.dir, a.machine[:12], asked))
 }
 

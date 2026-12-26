@@ -326,7 +326,7 @@ to a working one. a lease should be optional"):
 - Tables (each with `created_at`, and `updated_at` where the row changes, #7968):
   - `fleet_machines`: id (the hash of `/etc/machine-id` and the user, never the raw id)
     **(call)**, the id of the `fleet` token that registered it (§6.2,
-    `token_id`, #8041; nothing reads #8003's `proof_name` since #8367, which drops it), hostname, OS, user, service version, first and last seen.
+    `token_id`, #8041; #8367 dropped #8003's `proof_name`), hostname, OS, user, service version, first and last seen.
   - `fleet_session_hosts`: `session_id` (a fleet agent), machine, pid, `procStart`, cwd, config
     dir, transcript path, git remote, branch, worktree root and HEAD, Claude Code version,
     kind, entrypoint, name, status, the credential in use (id), the account uuid, the last rate
@@ -376,7 +376,8 @@ to a working one. a lease should be optional"):
   with their media type.
 - Uploads are off by default (owner, 2026-11-28: "default to off. have it read the setting on
   startup"). The setting `fleet_session_files_upload` (Settings → Administration) turns them on.
-  fleetd reads `session_files_upload` at start (`GET …/fleet-rotator/settings`); core also
+  fleetd reads `session_files_upload` at start, and every minute while uploads are off (#11763)
+  (`GET …/fleet-rotator/settings`); core also
   refuses uploads while it is off (409 `uploads-off`, read on every upload and commit), so
   turning it off stops them at once. Core keeps each transcript's uploaded offset and each chunk's SHA-256 and length,
   checks each commit against them, and takes a chunk once per (file, generation, offset). A

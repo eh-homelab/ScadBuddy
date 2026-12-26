@@ -241,7 +241,7 @@ sends nothing, uploads nothing and needs no token.
 ## Uploads are off by default
 
 fleetd uploads no file unless core's setting `fleet_session_files_upload` (Settings ›
-System › Administration, "Upload fleet session files") is on. It reads the setting once, at start:
+System › Administration, "Upload fleet session files") is on. It reads the setting at start:
 `GET /api/v1/internal/crud/fleet-rotator/settings`, which answers
 `{"session_files_upload": bool, "capture_logins": bool}` (core's README, "A session's files").
 A transient failure (no answer, a 5xx, a 429) is tried again, up to 5 times, from 1 s to 8 s
@@ -249,17 +249,59 @@ apart. fleetd reads it in the background, beside the registry and the rotator, s
 does not answer never holds them up. The uploads start when the read ends, and fleetd logs one
 line that says which:
 
-- `true`: uploads are on for this run.
+- `true`: uploads are on.
 - `false`, a 404 (a core that does not serve the setting), a refusal, or a failure that lasts:
-  uploads are off for this run.
+  uploads are off. fleetd reads the setting again every minute, so uploads start by themselves once
+  core answers or a person turns the setting on (#11763). It logs a reason again only when it changes.
 - `--no-upload`: uploads are off. Core is still asked, for `capture_logins` (Login rotation,
   "Capture").
 
 With uploads off, fleetd still finds every session, live and ended, and sends the registry
-rows; it only uploads nothing. Core also refuses each upload while the setting is off (409
-`uploads-off`). When it answers that during a run, fleetd stops uploading for the rest of
-the run, logs it once, and never tries again in a loop. To start uploads after the setting
-is turned on, restart fleetd (`systemctl --user restart fleetd`).
+rows, and, unless `--no-upload` is given, queues the files on its disk ("The queue"). Core also refuses each upload while the setting is off (409
+`uploads-off`). When it answers that during a run, fleetd stops uploading at once, and goes on when
+the setting reads as on again.
+
+## The queue
+
+fleetd sends each file that core does not hold without being asked. `uploads-queue.db` in
+`--state-dir`, a SQLite database in WAL mode, holds what waits: each such file that a scan listed, by session
+and path (a paste by its path alone), with when it was first queued (`internal/upload/queue.go`, `store.go`, #11763, #11769). fleetd writes a
+row when it changes, and during a pass at most once a second (`flushEvery`). It fills the queue with no answer from core, so it
+is there while core is down and while the setting is off. Before core's states are read, a file whose
+size, mtime and inode are those `uploads-done.json` keeps counts as sent.
+
+A file leaves the queue when core holds it, when core's retention swept its session, or when a full
+scan no longer lists it and the queue has no copy of it. In the last case fleetd logs how many files were
+gone before they were sent. A file core refuses stays queued.
+
+A session's scratchpad and task files can be deleted before core takes them. So while core cannot take
+uploads (reading its setting fails, a pass fails, or core is overloaded), the queue also keeps a copy of
+the files under `--tmp-root` that wait (`internal/upload/copy.go`, #11769):
+
+- A copy is at most 1 MiB, and all copies together at most 256 MiB. The live sessions' files go first, then
+  the newest. When a file no longer fits, fleetd logs it once. Measured on one machine on 2026-12-25 (`.git` and
+  `node_modules` left out): 99.7 % of the files under the tmp root were at most 1 MiB, and those of them
+  that changed in 24 hours were 256 MB together.
+- It copies only what a scan listed, opened as an upload opens it, so it follows no symlink. It copies no
+  transcript, and no file from outside `--tmp-root`.
+- A file that changes is copied again at the next scan. After a failed pass fleetd looks for a newer scan
+  every 30 seconds while it waits.
+- When the file is gone, the copy is sent in its place, in the same order and within the same limits. fleetd drops
+  the copy once core holds the file or refuses it for good, or its session is swept.
+- While core's setting is off fleetd makes no copy, and drops the ones it has.
+
+A file that is made and deleted between two scans, or while core still answers, has no copy.
+
+A damaged database never stops fleetd: it is removed with a warning, and the next scan fills a
+new one. Its copies are lost. When the database cannot be opened at all, the queue
+is in memory only for that run. fleetd reads an `uploads-queue.json` that an earlier fleetd wrote once,
+and removes it.
+
+After a restart the files that an earlier run left in the queue go before core's states of all files
+are read, which takes minutes on a machine with tens of thousands of files. fleetd reads the states of
+those sessions only, at most 50 of them, the live ones first. The rest goes in the order of
+"What `run` does", step 5. A refresh or an archive that a person asked for is a row in core, so a restart
+does not lose it either.
 
 Core keeps everything of one session under one prefix, `fleet/sessions/<session>/`, and
 builds every key itself; fleetd sends only the paths below.
@@ -312,7 +354,8 @@ sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its fi
 (`GET …/machines/{machine_id}/files?session_id=`, not every session's, which can take minutes), compares
 each file with them, and sends what core lacks as for an archived one, with no
 backfill limit. A session with very many files takes several passes: in each, its files have 30 seconds of their own and
-then share the live files' minute, so the ended sessions still get their turn (#11651), and core hears the new count. A session core's retention swept is sent again by a refresh or an archive after that.
+then share the live files' minute, so the ended sessions still get their turn (#11651), and core hears the new count. Once only
+files are left that are not sent as they are (too large, refused or swept), the session's files wait as any other ended session's do. A session core's retention swept is sent again by a refresh or an archive after that.
 
 Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
 `GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes
@@ -774,7 +817,8 @@ session, a one-time secret and the size) and `close`. For each `open`, fleetd:
    tmux's prompt or menus, only say that they do not work there. The work session's options and
    the person's key tables do not change, and fleetd does not zoom the pane.
 3. Runs `tmux attach-session` on the viewer in a PTY of the browser's size, with
-   `TERM=xterm-256color`, and sets `destroy-unattached on` on the viewer once it is attached
+   `TERM=xterm-256color` and `-T hyperlinks`, so that tmux passes a program's links (OSC 8) on, and sets
+   `destroy-unattached on` on the viewer once it is attached
    (`AttachArgs`), so the viewer ends with its client.
 4. Dials the terminal's stream (`GET …/machines/{machine_id}/terminals/{terminal_id}`, with the
    token and the secret in `X-ScadBuddy-Terminal-Secret`). Binary frames are the PTY's bytes,
@@ -840,13 +884,17 @@ In each config dir where fleetd holds a lease (never with `--no-rotate`):
 three lock directories while it writes, and `oauthAccount` and `approvedAccountMoves` in
 `.claude.json`.
 
+`uploads-queue.db`, with SQLite's `-wal` and `-shm` beside it (0600), in `--state-dir`: the files that core
+does not hold yet, and copies of small tmp files from when core could not take them ("The queue"). Without
+it, the next scan fills it again, and only the times and the copies are lost. `--no-upload` makes none.
+
 When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that was all in
 core, by session and path, with its size, mtime and inode then, and core's generation,
 offset and SHA-256 of it (see "What `run` does", step 5). fleetd writes it at most once a
 minute while it changes, and when the uploads stop. It holds no file's bytes.
 
 `sessions-known.json` (0600) in `--state-dir`: the machine's id and the ids of its sessions that core took a
-registry row of. fleetd writes it at most once a minute while it changes. Without it, a restart holds a session's
+registry row of. fleetd writes it at most once a minute while it changes, and at its end. Without it, a restart holds a session's
 files back until its row went out again.
 
 To turn rotation off, add `--no-rotate` to the unit's `ExecStart`.

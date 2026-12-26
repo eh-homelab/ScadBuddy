@@ -168,7 +168,10 @@ export const listSpools = (options: { includeArchived?: boolean; needsType?: boo
 /** #8841 — the tray colours native print runs wait for (no SB spool named), the oldest first. */
 export const listAwaitedTrays = () => request<AwaitedTray[]>(`${BASE}/awaited-trays`)
 
-export const getSpool = (id: string) => request<SpoolDetail>(`${BASE}/spools/${seg(id)}`)
+/** A spool without its suppliers' prices: the server's cost service can take seconds to give them (#11793). */
+export const getSpool = (id: string) => request<SpoolDetail>(`${BASE}/spools/${seg(id)}?prices=false`)
+/** A spool with its suppliers' prices, for a view that shows them. */
+export const getPricedSpool = (id: string) => request<SpoolDetail>(`${BASE}/spools/${seg(id)}`)
 
 /**
  * Spools from CSV rows the browser parsed (no file bytes are sent). `dry_run` answers what

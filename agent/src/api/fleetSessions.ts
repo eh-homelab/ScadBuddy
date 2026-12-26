@@ -1,10 +1,10 @@
 import type { Client } from 'openapi-fetch'
 import type { BackendClient } from './backend.js'
 
-// #9454: the assistant's start of a Claude Code session on a fleet machine. Go core serves the
-// routes (`tools/go/core/internal/fleet/assistant_start.go`, area `fleet-logins`), so
+// #9454, #11773: the assistant's actions on the fleet. Go core serves the routes
+// (`tools/go/core/internal/fleet/assistant_actions.go`, area `fleet-logins`), so
 // `pnpm gen:api`, which exports Python's OpenAPI only, has no types for them. These types are
-// written by hand from the routes' JSON (tools/go/core/README.md, "The assistant's start").
+// written by hand from the routes' JSON (tools/go/core/README.md, "The assistant's actions").
 
 export interface FleetMachine {
   machine_id: string
@@ -21,30 +21,41 @@ export interface FleetMachines {
   machines: FleetMachine[]
 }
 
-export interface FleetCommand {
-  id: string
+export interface FleetSessionRow {
+  session_id: string
+  name: string | null
   machine_id: string
-  hostname?: string
-  dir: string | null
-  tmux_session: string | null
-  state: string
-  reason: string | null
+  hostname: string
+  cwd: string | null
+  git_branch: string | null
+  status: string | null
+  in_tmux: boolean
+  last_seen: string
+  uploads: unknown
 }
 
-export interface FleetStart {
-  start_id: string
+export interface FleetAction {
+  action_id: string
+  tool: string
+  /** The approval's state, then running, done or unknown. */
   state: string
   expires_at: string | null
-  command: FleetCommand | null
-  session_id: string | null
+  /** What the action answered, as it stands now (core `assistantAction.follow`). */
+  result: Record<string, unknown> | null
 }
 
-export interface StartBody {
-  machine_id: string
-  dir: string
-  prompt?: string
-  asked_by: { kind: string; id: string; label: string }
+/** What an action takes beside its tool and its asker (core `actionInput`). */
+export interface ActionInput {
+  machine_id?: string
+  session_id?: string
+  dir?: string
+  text?: string
+  stop_work?: boolean
+  archived?: boolean
+  all?: boolean
 }
+
+export type ActionBody = ActionInput & { tool: string; asked_by: { kind: string; id: string; label: string } }
 
 interface Json<T> {
   headers: Record<string, unknown>
@@ -55,20 +66,26 @@ interface FleetPaths {
   '/api/v1/internal/crud/agent/fleet/machines': {
     get: { responses: { 200: Json<FleetMachines>; default: Json<unknown> } }
   }
-  '/api/v1/internal/crud/agent/fleet/session-starts': {
-    post: { requestBody: { content: { 'application/json': StartBody } }; responses: { 200: Json<FleetStart>; default: Json<unknown> } }
-  }
-  '/api/v1/internal/crud/agent/fleet/session-starts/{id}': {
+  '/api/v1/internal/crud/agent/fleet/sessions': {
     get: {
-      parameters: { path: { id: string }; query: { asked_by_kind: string; asked_by_id: string } }
-      responses: { 200: Json<FleetStart>; default: Json<unknown> }
+      parameters: { query: { machine_id?: string; limit?: number } }
+      responses: { 200: Json<{ sessions: FleetSessionRow[]; more: boolean }>; default: Json<unknown> }
     }
   }
-  '/api/v1/internal/crud/agent/fleet/session-starts/{id}/confirm': {
+  '/api/v1/internal/crud/agent/fleet/actions': {
+    post: { requestBody: { content: { 'application/json': ActionBody } }; responses: { 200: Json<FleetAction>; default: Json<unknown> } }
+  }
+  '/api/v1/internal/crud/agent/fleet/actions/{id}': {
+    get: {
+      parameters: { path: { id: string }; query: { asked_by_kind: string; asked_by_id: string } }
+      responses: { 200: Json<FleetAction>; default: Json<unknown> }
+    }
+  }
+  '/api/v1/internal/crud/agent/fleet/actions/{id}/confirm': {
     post: {
       parameters: { path: { id: string } }
-      requestBody: { content: { 'application/json': StartBody } }
-      responses: { 200: Json<FleetStart>; default: Json<unknown> }
+      requestBody: { content: { 'application/json': ActionBody } }
+      responses: { 200: Json<FleetAction>; default: Json<unknown> }
     }
   }
 }

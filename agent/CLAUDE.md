@@ -441,6 +441,13 @@ opens every one and seals it again byte for byte).
     `printerCommand` as the slot writes do (a 202 is followed at Python's
     `GET …/commands/{command_id}`). A 404 with no reason says core does not serve area
     `printer-refill`. Tests: `test/printerRefill.test.ts`.
+  - The fleet's transcripts (#8632): `fleet_transcripts_search` (`read`, `src/tools/fleetSearch.ts`)
+    calls Go core's search (`src/api/fleetSearch.ts`, types by hand). It takes only a caller of the
+    `outward` tier, sends its principal as `on_behalf_of`, and core answers only for the persons who
+    let that principal search and read their sessions (`PUT /api/v1/fleet/search-readers`; none by default). It refuses a call from an assistant
+    session, whose turn another browser caller may have written. Tests: `test/fleetSearch.test.ts`.
+    `src/tools/fleetReads.ts` (#11773) reads a session by the same rule (`src/tools/fleetReader.ts`): its events,
+    touches, edits, files and chat, and the ended sessions. Tests: `test/fleetReads.test.ts`.
   - Traces, logs and metrics (#10737): `trace_search`, `trace_get`, `log_search`, `metric_list`
     and `metric_query` (`read`, `src/tools/observability.ts`) call Go core's area `observability`
     (`src/api/observability.ts`, types by hand): ScadBuddy's own spans from Tempo, lines from Loki
@@ -448,8 +455,8 @@ opens every one and seals it again byte for byte).
     keeps them to the `scadbuddy…` services and redacts secrets). A
     404 with no reason says core does not serve the area. Tests: `test/observability.test.ts`.
   - Unknown spools (#7143): `filament_unknown_trays` (read: the loaded trays no spool holds, with
-    ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (write, linked as a
-    `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
+    ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (outward,
+    because the server then configures the slot over the LAN, #11774; linked as a `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
     are in `src/tools/filament.ts`. They call the Go routes through `src/api/unknownTrays.ts`, whose
     types are written by hand, because `pnpm gen:api` exports Python's OpenAPI only. There is no
     dismiss tool (D10). The resolve tool's errors name the Go route's code (`resolveOk`: only a code
@@ -462,12 +469,12 @@ opens every one and seals it again byte for byte).
     and does not fail the tool. `get_render_job` says a finished job is checked once it is
     saved. `list_mesh_checks` (`read`) lists the notices that wait and `dismiss_mesh_check`
     (`write`) closes one. Tests: `test/meshChecks.test.ts`.
-  - Fleet sessions (#9454): `fleet_machines` (read), `fleet_session_start` (`outward`, `approval: 'none'`) and
-    `fleet_session_start_get` (read) are in `src/tools/fleetSessions.ts`, over Go core's routes
-    (`tools/go/core/README.md`, "The assistant's start") through `src/api/fleetSessions.ts`, whose types are
-    written by hand. Core holds the start as a pending action that shows the whole prompt, so the agent's gate
-    asks for no second approval; the same call with `start_id` then starts it, for the person who approved.
-    `AuditLog.summarise` keeps the prompt's length and SHA-256 only (`withoutFleetPrompt`). Tests:
+  - The fleet (#9454, #11773): `src/tools/fleetSessions.ts`, over Go core's routes (`tools/go/core/README.md`,
+    "The assistant's actions") through `src/api/fleetSessions.ts`, whose types are written by hand. The reads are
+    `fleet_machines`, `fleet_sessions_list` and `fleet_action_get`. Each action is a call of the
+    file's `action` (`outward`, `approval: 'none'`): core holds it as a pending action that shows the whole input, so
+    the agent's gate asks for no second approval; the same call with `action_id` then runs it, for the person who
+    approved. `AuditLog.summarise` keeps a text's length and SHA-256 only (`withoutFleetText`). Tests:
     `test/fleetSessions.test.ts`.
   - Devices (#8244): `device_list` (read), `device_call` (read for `nfc.read`, `code.scan` and
     `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`

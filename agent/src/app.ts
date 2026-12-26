@@ -13,6 +13,7 @@ import type { OriginPolicy } from './http/origins.js'
 import { type McpEndpointDeps, type McpHandle, mountMcp } from './mcp/http.js'
 import type { RemoteAddress } from './routes/guard.js'
 import { ROUTES } from './routes/index.js'
+import { ready as areasReady } from './routes/module.js'
 import type { TemporalHealth } from './temporal/worker.js'
 import type { TabHub } from './bridge/hub.js'
 import type { SessionManager } from './sessions/manager.js'
@@ -20,7 +21,7 @@ import { type BrowserSessions, personSessions } from './auth/browserSession.js'
 import type { AuthMode } from './config.js'
 
 // The HTTP surface. Hono per spec §4.5: web-standard Request/Response and
-// direct streaming. /healthz and /mcp (when `mcp` is given; #251, mcp/http.ts) are
+// direct streaming. /healthz, /readyz and /mcp (when `mcp` is given; #251, mcp/http.ts) are
 // here; every other route group is a file in routes/ that exports `route`
 // (routes/module.ts), registered below without an edit to this file: among them
 // /api/v1/ai/status (routes/status.ts) and the session routes and the assistant's
@@ -212,6 +213,13 @@ export function createApp(deps: AppDeps): AgentApp {
     }
     return c.json(body)
   })
+
+  // For the container's startup probe (#11797): 200 once the data routes answer, so a new pod takes
+  // no traffic before that. It asks the API nothing. Like those routes, it does not wait for the
+  // input-hash key, which an API with no KEK never releases.
+  app.get('/readyz', async (c) =>
+    (await areasReady(deps)()) ? c.json({ ready: true }) : c.json({ ready: false, reason: "the API does not serve the agent's CRUD areas yet" }, 503),
+  )
 
   // Credential, MCP token and plugin writes, refused attempts included, go in the
   // audit log (#258). App-wide, like the service header, and mounted before the

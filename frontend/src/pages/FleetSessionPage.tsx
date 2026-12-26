@@ -194,7 +194,7 @@ export function FleetSessionPage() {
 /** When the session was last seen on a machine where it ended (`uploadsState`). */
 const endedAt = (host: SessionHost) => (host.live ? undefined : host.last_seen)
 
-/** Where the session ran: the machine, its directory, branch and head, with "Refresh" and, once it ended there, "Archive" or "Unarchive" (#11414), where its files are after either (#11410), and else how many are not uploaded yet (#11588). */
+/** Where the session ran: the machine, its directory, branch and head, with "Refresh", "Archive" or "Unarchive" (#11414), or "Archive when it ends" while it runs there (#11802), where its files are after either (#11410), and else how many are not uploaded yet (#11588). */
 function HostLine({
   sessionId,
   host,
@@ -208,6 +208,7 @@ function HostLine({
 }) {
   // The count is newer than what a push last answered, but while one runs its answer is awaited, and what is not known the push may say.
   const pushing = host.push && (pushState(host.push) === 'sending' || !host.uploads || uploadsState(host.uploads, endedAt(host)) === 'unknown')
+  const waits = host.live && !host.archived_at && !!host.archive_asked_at
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
       <dl aria-label={`On ${host.hostname}`} className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -221,6 +222,11 @@ function HostLine({
             {host.archived_at && (
               <span className="text-muted-foreground" title={formatFullTime(Date.parse(host.archived_at))}>
                 , archived {timeAgo(host.archived_at)}
+              </span>
+            )}
+            {waits && (
+              <span className="text-muted-foreground" title={`Asked ${formatFullTime(Date.parse(host.archive_asked_at!))}`}>
+                , to be archived when it ends
               </span>
             )}
           </dd>
@@ -248,9 +254,15 @@ function HostLine({
       </dl>
       <div className="flex items-start gap-1.5">
         <RefreshControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} onAsked={onRefreshed} />
-        {(!host.live || host.archived_at) && (
-          <ArchiveControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} archived={host.archived_at !== null} onChanged={onArchived} />
-        )}
+        <ArchiveControl
+          sessionId={sessionId}
+          machineId={host.machine_id}
+          hostname={host.hostname}
+          archived={host.archived_at !== null}
+          live={host.live}
+          asked={waits}
+          onChanged={onArchived}
+        />
       </div>
       {pushing ? (
         <PushNote push={host.push} hostname={host.hostname} live={host.live} className="basis-full" />
@@ -296,7 +308,7 @@ function useTouches(sessionId: string, signal: number) {
     setPage((shown) => shown && { ...shown, hosts: shown.hosts.map((host) => (host.machine_id === machineId ? { ...host, ...changed } : host)) })
     setRecount((n) => n + 1)
   }, [])
-  const setArchived = useCallback((mark: ArchiveMark) => change(mark.machine_id, { archived_at: mark.archived_at, push: mark.push }), [change])
+  const setArchived = useCallback((mark: ArchiveMark) => change(mark.machine_id, { archived_at: mark.archived_at, archive_asked_at: mark.archive_asked_at, push: mark.push }), [change])
   const setPush = useCallback((machineId: string, push: ArchivePush | null) => change(machineId, { push }), [change])
   return { page, error, setArchived, setPush }
 }

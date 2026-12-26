@@ -123,10 +123,6 @@ func MachineToken(r *http.Request) (string, error) {
 	return own.token, err
 }
 
-// ownerColumn is a machine row's owner, the id of the token that registered it. A row with none
-// reads as "", which is no token's id, so no token owns it.
-const ownerColumn = `coalesce(token_id, '')`
-
 func anotherPersonsSession() error {
 	return httpx.WithReason(http.StatusForbidden,
 		"that session is another person's: a machine writes only its own person's sessions", "session-of-another-person")
@@ -198,7 +194,7 @@ func OwnMachine(ctx context.Context, tx pgx.Tx, r *http.Request, id string) erro
 		return err
 	}
 	var owned string
-	err = tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+	err = tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
 		id).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound,
@@ -306,7 +302,7 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 				return err
 			}
 			// The row exists: lock it, then decide whether the caller may write it.
-			err = tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR UPDATE`,
+			err = tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR UPDATE`,
 				id).Scan(&owned)
 			if err == nil {
 				break
@@ -432,7 +428,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	ctx := r.Context()
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		var owned string
-		err := tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+		err := tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
 			machineID).Scan(&owned)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound,
@@ -470,6 +466,10 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				return err
 			}
 		}
+		asks, err := archiveAsks(ctx, tx)
+		if err != nil {
+			return err
+		}
 		update := `pid = $3, proc_start = $4, cwd = $5,
 				config_dir = $6, transcript_path = $7, git_remote = $8, git_branch = $9,
 				worktree_root = $10, git_head = $11, cc_version = $12, kind = $13, entrypoint = $14,
@@ -489,7 +489,18 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				last_reset_at = COALESCE($20::timestamptz, h.last_reset_at), live = false,
 				continued_in_session_id = COALESCE($22, h.continued_in_session_id), tmux_pane = $23`
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO fleet_session_hosts AS h (session_id, machine_id, pid, proc_start,
+		// A session that a person asked to archive while it ran is archived as it ends, and one that
+		// runs again in another process is back in use, which ends the ask (archive_ask.go).
+		switch {
+		case asks && live:
+			update += `, archive_asked_at = CASE WHEN ` + sameRun + ` THEN h.archive_asked_at END,
+				archive_asked_by = CASE WHEN ` + sameRun + ` THEN h.archive_asked_by END`
+		case asks:
+			update += `, archived_at = COALESCE(h.archived_at, CASE WHEN h.archive_asked_at IS NOT NULL THEN now() END),
+				archived_by = COALESCE(h.archived_by, h.archive_asked_by)`
+		}
+		var archivedNow bool
+		err = tx.QueryRow(ctx, `INSERT INTO fleet_session_hosts AS h (session_id, machine_id, pid, proc_start,
 				cwd, config_dir, transcript_path, git_remote, git_branch, worktree_root, git_head, cc_version,
 				kind, entrypoint, name, status, credential_id, account_uuid, last_rate_limit_at,
 				last_reset_at, previous_session_id, live, continued_in_session_id, tmux_pane)
@@ -499,11 +510,21 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				 WHERE $21 AND p.machine_id = $2 AND p.pid = $3 AND p.proc_start = $4 AND p.session_id <> $1
 				 ORDER BY p.created_at DESC LIMIT 1), $21, $22, $23)
 			ON CONFLICT (session_id, machine_id) DO UPDATE SET `+update+`,
-				last_seen = CASE WHEN $21 THEN now() ELSE h.last_seen END, updated_at = now()`,
+				last_seen = CASE WHEN $21 THEN now() ELSE h.last_seen END, updated_at = now()
+			RETURNING COALESCE(h.archived_at = now(), false)`,
 			session, machineID, pid, proc, cwd, configDir, transcript, remote, branch, worktree, head,
 			ccVersion, kind, entrypoint, name, status, credential, account, rateLimited, reset, live,
-			continuedIn, pane)
-		return err
+			continuedIn, pane).Scan(&archivedNow)
+		if err != nil {
+			return err
+		}
+		if archivedNow {
+			return askPush(ctx, tx, session, machineID)
+		}
+		if asks && !live {
+			return askMissedPush(ctx, tx, session, machineID)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
