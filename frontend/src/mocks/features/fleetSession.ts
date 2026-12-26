@@ -226,7 +226,7 @@ export const handlers = [
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const left = pending
     pending = Math.max(0, pending - 1)
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS.map((host) => ({ ...host, ...hostFacts, tmux_pane: inTmux ? host.tmux_pane : null, live: !hasEnded(FLEET_SESSION_ID, host.machine_id), archived_at: archivedAt(FLEET_SESSION_ID, host.machine_id), archive_asked_at: archiveAskedAt(FLEET_SESSION_ID, host.machine_id), push: pushOf(FLEET_SESSION_ID, host.machine_id), uploads: uploadsOf(FLEET_SESSION_ID, host.machine_id) })), pending_chunks: left })
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS.map((host) => ({ ...host, ...hostFacts, tmux_pane: inTmux ? host.tmux_pane : null, live: !hasEnded(FLEET_SESSION_ID, host.machine_id), archived_at: archivedAt(FLEET_SESSION_ID, host.machine_id), archive_asked_at: archiveAskedAt(FLEET_SESSION_ID, host.machine_id), push: pushOf(FLEET_SESSION_ID, host.machine_id), uploads: uploadsOf(FLEET_SESSION_ID, host.machine_id) })), pending_chunks: left, claude_session: 'session_01A1b2C3d4', cost_usd: 3.4267 })
   }),
   http.get(`${base}/touches/edits`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
