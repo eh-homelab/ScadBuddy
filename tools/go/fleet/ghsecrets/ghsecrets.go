@@ -129,9 +129,10 @@ type Writer struct {
 	cfg  Config
 	http *http.Client
 	log  *slog.Logger
-	// lists are the tokens that FailedRuns lists with, by repository (runs.go).
+	// lists are the tokens that FailedRuns lists with, by repository (runs.go). listsMu guards the
+	// map alone, never a call to GitHub.
 	listsMu sync.Mutex
-	lists   map[string]listToken
+	lists   map[string]*listToken
 }
 
 // New returns a Writer. Nothing is sent until the first call.

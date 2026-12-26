@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,17 +61,45 @@ func repoPath(owner, repo string) string {
 // listTokenLife is how long FailedRuns keeps a token: GitHub's end after an hour.
 const listTokenLife = 50 * time.Minute
 
+// listToken is one repository's token. Its mu is held while the token is minted, so that a
+// repository's callers share one mint and no other repository waits for it.
 type listToken struct {
+	mu    sync.Mutex
 	token string
 	until time.Time
+}
+
+// drop forgets token, unless another has taken its place.
+func (l *listToken) drop(token string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.token == token {
+		l.token, l.until = "", time.Time{}
+	}
+}
+
+// listOf is repo's entry in lists.
+func (w *Writer) listOf(repo string) *listToken {
+	w.listsMu.Lock()
+	defer w.listsMu.Unlock()
+	if w.lists == nil {
+		w.lists = map[string]*listToken{}
+	}
+	held := w.lists[repo]
+	if held == nil {
+		held = &listToken{}
+		w.lists[repo] = held
+	}
+	return held
 }
 
 // listToken is the token that lists repo's runs, `actions: read` alone. It is kept, since GitHub's
 // answers vary by the Authorization header: another token's ETag may never match.
 func (w *Writer) listToken(ctx context.Context, repo string) (string, error) {
-	w.listsMu.Lock()
-	defer w.listsMu.Unlock()
-	if held := w.lists[repo]; w.cfg.Now().Before(held.until) {
+	held := w.listOf(repo)
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	if w.cfg.Now().Before(held.until) {
 		return held.token, nil
 	}
 	until := w.cfg.Now().Add(listTokenLife)
@@ -78,10 +107,7 @@ func (w *Writer) listToken(ctx context.Context, repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if w.lists == nil {
-		w.lists = map[string]listToken{}
-	}
-	w.lists[repo] = listToken{token, until}
+	held.token, held.until = token, until
 	return token, nil
 }
 
@@ -100,9 +126,7 @@ func (w *Writer) FailedRuns(ctx context.Context, owner, repo, file, etag string)
 		repoPath(owner, repo), url.PathEscape(file), runsPage), etag, nil, &answer, http.StatusOK)
 	if err != nil {
 		if !errors.Is(err, ErrNotModified) {
-			w.listsMu.Lock()
-			delete(w.lists, repo) // GitHub may have ended it
-			w.listsMu.Unlock()
+			w.listOf(repo).drop(token) // GitHub may have ended it
 		}
 		return nil, etag, err
 	}
