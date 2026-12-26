@@ -1384,8 +1384,8 @@ pools break outright. `ci.yml`'s own header carries the full reasoning.
 - `build-image.yml`: buildx multi-arch to GHCR on main and tags; digest
   output; **no `type=gha` cache** (self-hosted TLS intercept breaks it) —
   registry cache on GHCR instead.
-- `claude-code-review.yml`: the clusters merge-gate pattern — review run
-  dispatched from `ci.yml` after CI, commit status `claude-review` as the
+- `claude-review.yml`: the review and merge gate of ci-kit, dispatched
+  on `main` from `ci.yml` after CI, commit status `claude-review` as the
   required check, sticky comment via the `eh-homelab-org-runners` App token.
 - `claude.yml`: `@claude` mention agent with the trust gate job.
 - `issue-intake.yml`: forge's intake port (`needs-triage` label, triage

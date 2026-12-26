@@ -1,0 +1,36 @@
+---
+name: Review hold
+
+# The label `must-read-comments-do-not-merge-yet` fails the required `claude-review` status while it is
+# on a pull request, and the pull request cannot merge. The gate in claude-review.yml
+# reads the label. This starts that gate at once when the label is added or taken off.
+# On a pull request from a fork the token may start no workflow, so this fails there and
+# the label counts at the next review.
+
+on:
+  pull_request:
+    types: [labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  # Other labels get a group of their own, so that they cancel no hold.
+  group: review-hold-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  grade:
+    name: Grade the review again
+    if: github.event.label.name == 'must-read-comments-do-not-merge-yet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN: ${{ github.event.repository.default_branch }}
+          PR: ${{ github.event.pull_request.number }}
+        run: >-
+          gh workflow run claude-review.yml --repo "$GITHUB_REPOSITORY" --ref "$MAIN"
+          -f pr_number="$PR" -f gate_only=true

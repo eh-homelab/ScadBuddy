@@ -379,7 +379,8 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
 - Shepherd each PR you open until it merges (skill `project-ops:shepherding-prs`): fix red checks
   and all review feedback.
 - A PR that the owner holds, in words or with the
-  `must-read-comments-do-not-merge-yet` label, stays on hold.
+  `must-read-comments-do-not-merge-yet` label, stays on hold. While the label is there, the
+  `claude-review` gate fails (`review-hold.yml` starts it again when the label comes or goes).
 - Print and slicer settings: never add an allowlist of keys or a named field per setting. Any Bambu Studio key goes through one generic `process_overrides` (decision on #2998). A shorthand choice that expands into `process_overrides` (such as `prime_tower`) is allowed. A new print or quote option is also a remembered choice with a toggle (#6219).
 - Conventional-commit titles (`feat(scope):`, `fix(scope):`, `docs:`, `ci:` …);
   Release Drafter labels and groups PRs by title. Body links the issue: `Fixes #N`.
@@ -396,8 +397,9 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
   statusCheckRollup` gives it `.state`, not `.conclusion`), and the gate's outstanding
   findings are in the PR comment marked `<!-- merge-gate-sticky -->`. The gate reads
   review findings only; when `CI Summary` is not green for the commit, the comment's heading and a
-  **CI:** line say so (`.github/scripts/ci-summary-state.sh`, #8390).
-- `claude-review` is a merge gate: the review runs after CI and sorts its findings into
+  **CI:** line say so (#8390).
+- `claude-review` is a merge gate from [ci-kit](https://github.com/WonderForgeLabs/ci-kit),
+  through `claude-review.yml`: the review runs after CI and sorts its findings into
   `## Blocking`, `## Docs and comments` and `## Non-blocking` (#8757). A classifier
   passes only when every Blocking finding in the review for *this* commit is fixed or
   tracked in an open `pr-feedback` issue for the PR. Docs and comments and Non-blocking
@@ -436,10 +438,11 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
   real defect or a missing test, in ONE issue per PR, split only when it has more than
   five findings in unrelated areas. An issue with no Blocking finding is titled
   `(non-blocking)`.
-- When claude-code-action's workflow-validation guard skips the review (the PR's
-  `claude-code-review.yml` differs from `main`'s), the gate passes **only if the PR
-  itself edits that file**. A PR merely branched before `main` changed it fails closed
-  (#487): merge `main` and re-dispatch the review.
+- The review always runs `main`'s copy of `claude-review.yml`, with the PR as an input. So a
+  PR that edits that file is reviewed with the old copy, and one branched before a change
+  of it needs no merge of `main`. To review a PR again: `gh workflow run claude-review.yml
+  -f pr_number=<n>`. After its open findings were filed as issues, add `-f gate_only=true`,
+  which grades the review that is there.
 - Never commit `backend/openapi.json` or either `schema.d.ts`. An API change shows up
   as the `freshness` job's diff comment on the PR, not in the PR's own diff.
 

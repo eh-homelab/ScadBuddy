@@ -3,7 +3,7 @@ name: Review Remediation
 
 # Applies the fixes a review marked for an agent (#8757): every item under
 # `## Docs and comments`, and every Blocking finding whose `**Fix kind:**` is
-# `mechanical`. The merge gate in claude-code-review.yml dispatches this on
+# `mechanical`. The merge gate in claude-review.yml dispatches this on
 # `main`'s copy of the file, never the PR's, so a PR cannot change what runs here.
 #
 # Three jobs, so that no job holds both the agent and the push token:
