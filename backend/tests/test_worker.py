@@ -2704,8 +2704,10 @@ async def test_a_settings_read_that_hangs_does_not_hold_the_workers_healthz(tmp_
     async with httpx.AsyncClient(transport=transport, base_url="http://worker") as http:
         answer = await asyncio.wait_for(http.get("/healthz"), 2)
     assert answer.status_code == 200 and answer.json()["store"]["backend"] == "s3"
-    assert source._refreshing is not None
-    source._refreshing.cancel()
+    refreshing = source._refreshing
+    assert refreshing is not None
+    refreshing.cancel()
+    await asyncio.gather(refreshing, return_exceptions=True)
 
 
 @pytest.mark.requires_postgres
