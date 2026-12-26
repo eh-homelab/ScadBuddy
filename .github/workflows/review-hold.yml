@@ -4,6 +4,8 @@ name: Review hold
 # The label `must-read-comments-do-not-merge-yet` fails the required `claude-review` status while it is
 # on a pull request, and the pull request cannot merge. The gate in claude-review.yml
 # reads the label. This starts that gate at once when the label is added or taken off.
+# On a pull request from a fork the token may start no workflow, so this fails there and
+# the label counts at the next review.
 
 on:
   pull_request:

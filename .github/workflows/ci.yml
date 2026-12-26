@@ -3785,5 +3785,5 @@ jobs:
           gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" \
             -f state=failure \
             -f context=claude-review \
-            -f description="No review was dispatched (see the job Dispatch Claude Code Review)." \
+            -f description="No review was dispatched (see the step Dispatch the review)." \
             -f target_url="$RUN_URL" >/dev/null
