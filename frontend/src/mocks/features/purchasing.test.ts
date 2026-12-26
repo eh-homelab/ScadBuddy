@@ -122,6 +122,25 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect((await refusal(deleteInvoice(INVOICE.CONFIRMED_A))).status).toBe(409)
   })
 
+  it('keeps both of two saves that overlap: a save reads the invoice once its body has arrived (#12015)', async () => {
+    resetMockState()
+    let arrive = () => {}
+    const arrived = new Promise<void>((resolve) => (arrive = resolve))
+    const json = Request.prototype.json
+    const read = vi.spyOn(Request.prototype, 'json').mockImplementationOnce(async function (this: Request) {
+      const body: unknown = await json.call(this)
+      await arrived
+      return body
+    })
+    const slow = patchInvoice(INVOICE.DRAFT_A, { tax: '4' })
+    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    await patchInvoice(INVOICE.DRAFT_A, { total: '59' })
+    arrive()
+    await slow
+    read.mockRestore()
+    expect(await getInvoice(INVOICE.DRAFT_A)).toMatchObject({ tax: '4.0000', total: '59.0000' })
+  })
+
   it('refuses a wrong currency, an empty draft, an unreconciled total and a line with no item on confirm, writing nothing', async () => {
     resetMockState()
     const base = { supplier_id: SUPPLIER.BAMBU, invoice_date: '2026-11-16', subtotal: '10', total: '10' }

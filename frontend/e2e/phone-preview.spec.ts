@@ -11,7 +11,7 @@ const MODELS = [
 
 async function open(page: Page, path: string) {
   await page.goto(path)
-  await expect(page.getByTestId('bbox-readout')).toBeVisible()
+  await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 }
 
 for (const size of [

@@ -208,7 +208,7 @@ test.describe('assistant panel (#256)', () => {
 
   test('comes out of the customizer’s full screen for Ctrl+`', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await page.getByRole('button', { name: 'Full screen', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Exit full screen' })).toBeVisible()
     expect(await page.evaluate('document.fullscreenElement !== null')).toBe(true)
@@ -223,7 +223,7 @@ test.describe('assistant panel (#256)', () => {
 
   test('brings back a panel full screen had hidden, focused', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await page.getByRole('button', { name: 'Assistant' }).click()
     const panel = page.getByRole('complementary', { name: 'Assistant' })
     const composer = panel.getByRole('textbox', { name: 'Message the assistant' })

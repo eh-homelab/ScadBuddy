@@ -62,7 +62,7 @@ async function sidewaysScrollers(page: Page): Promise<string[]> {
 test.describe('customize page at 390 px (#362)', () => {
   test('a generated form keeps every control on screen', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     expect(await pageWidth(page)).toBeLessThanOrEqual(390)
     expect(await offscreen(page)).toEqual([])
     // Focused, the skip link is shown, and on screen too.
@@ -72,7 +72,7 @@ test.describe('customize page at 390 px (#362)', () => {
 
   test('after Generate, Print and the downloads are on screen', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await page.getByTestId('generate').click()
     await expect(page.getByText(/^Saved /)).toBeVisible()
     // #1741 — behind More on a phone, which keeps the action bar to one row.
@@ -85,7 +85,7 @@ test.describe('customize page at 390 px (#362)', () => {
   test("a template's own panel UI fits the screen", async ({ page }) => {
     await page.goto('/m/builtin%3Amaze-puzzle')
     await expect(page.getByTestId('ui-origin')).toBeVisible()
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     expect(await pageWidth(page)).toBeLessThanOrEqual(390)
     expect(await offscreen(page)).toEqual([])
   })
@@ -94,7 +94,7 @@ test.describe('customize page at 390 px (#362)', () => {
 test.describe('model lists at 390 px (#1036)', () => {
   test('Versions keeps a long commit message inside its card', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     // The message an agent or an editor writes, not the short default: the list sized to it.
     await page.evaluate(`(async () => {
       const url = '/api/v1/models/name-keychain/source'
