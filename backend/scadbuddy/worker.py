@@ -913,8 +913,10 @@ def _health_app(
     async def healthz(_: Request) -> JSONResponse:
         body = _body()
         if store is not None:
-            # Never waits on a settings read (#11981): it asks the API, which needs the
-            # database, and a probe that times out on it restarts a working worker.
+            # Answers from the settings last read, with the re-read in the background (#11981,
+            # test_a_settings_read_that_hangs_does_not_hold_the_workers_healthz): the read asks
+            # the API, which needs the database, and a probe that times out on it restarts a
+            # working worker.
             body["store"] = (await store_health(store, wait=False)).model_dump()
         return JSONResponse(body)
 
