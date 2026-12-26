@@ -2925,7 +2925,18 @@ async def _native_check(
 
     # The SB spool in each tray, which a plan names by the tray's id (#6872).
     with span("print_check.route_trays"):
-        held = await route_trays(sb_trays, route.row, route.status)
+        try:
+            held = await route_trays(sb_trays, route.row, route.status)
+        except Exception as error:
+            if not source.is_sliced:
+                raise
+            # A sliced file's check reads the trays only to judge the hotend an SB spool's
+            # tray feeds, which the start judges again (#11972).
+            logger.warning(
+                "the SB spools in the trays could not be read; judging the trays chosen",
+                extra={"printer": prepared.printer, "error": type(error).__name__},
+            )
+            held = None
     # #8683: an SB spool a tray holds is judged as that tray, as the run maps it at send.
     # One no tray holds is a refusal only with ``force_colour_match`` off; with it on (the
     # default) the run queues and waits for it, and the dialog says to load it (advisory).
