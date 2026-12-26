@@ -251,13 +251,16 @@ def span(
     kind: SpanKind = SpanKind.INTERNAL,
     attributes: Mapping[str, AttributeValue] | None = None,
     links: Sequence[Link] = (),
+    parent: Context | None = None,
 ) -> Iterator[Span]:
-    """A span of our own, made current. On an `Exception` it records the exception, sets
+    """A span of our own, made current, a child of ``parent`` or, with none given, of the
+    current span. On an `Exception` it records the exception, sets
     ERROR and adds `scadbuddy.failure_class` (`_record_failure`); the SDK's own handling
     is off, so nothing else decides what fails a span."""
     tracer = trace.get_tracer(TRACER_NAME)
     with tracer.start_as_current_span(
         name,
+        context=parent,
         kind=kind,
         attributes=attributes,
         links=links,
@@ -269,6 +272,16 @@ def span(
         except Exception as error:
             _record_failure(current, error)
             raise
+
+
+@contextmanager
+def root_span(name: str) -> Iterator[Span]:
+    """`span` as the root of a trace of its own, with a link to the current span. For each
+    step of an activity that lasts for hours: as its children the steps would make one trace
+    of tens of thousands of spans, which Tempo's compactor holds in memory whole (#11833)."""
+    here = trace.get_current_span().get_span_context()
+    with span(name, links=[Link(here)] if here.is_valid else (), parent=Context()) as current:
+        yield current
 
 
 @contextmanager
@@ -378,6 +391,7 @@ __all__ = [
     "detached_span",
     "failure_class",
     "link_to",
+    "root_span",
     "span",
     "traced_thread",
     "traced_transaction",
