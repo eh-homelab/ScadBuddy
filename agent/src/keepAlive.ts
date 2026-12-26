@@ -1,4 +1,4 @@
-import type { Server } from 'node:http'
+import type { ServerType } from '@hono/node-server'
 
 /**
  * How long the listener keeps an idle connection. The gateway keeps its own for an hour (Envoy's
@@ -9,6 +9,17 @@ import type { Server } from 'node:http'
  */
 export const IDLE_CONNECTION_MS = 65 * 60_000
 
-export function holdIdleConnections(server: Pick<Server, 'keepAliveTimeout'>): void {
-  server.keepAliveTimeout = IDLE_CONNECTION_MS
+/** The HTTP/1 listener that `serve` starts; its HTTP/2 servers have no keep-alive timeout. */
+export function holdIdleConnections(server: ServerType): void {
+  if ('keepAliveTimeout' in server) server.keepAliveTimeout = IDLE_CONNECTION_MS
+}
+
+/**
+ * Stops the listener; resolves once every connection has ended. `http.Server#close` ends only the
+ * connections idle at the call, so one that answers its last request later would stay open for
+ * `IDLE_CONNECTION_MS`, past the deadline in shutdown.ts. The short timeout ends it soon after the answer.
+ */
+export function drainServer(server: ServerType): Promise<void> {
+  if ('keepAliveTimeout' in server) server.keepAliveTimeout = 1
+  return new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())))
 }
