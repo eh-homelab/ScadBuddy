@@ -1,8 +1,12 @@
 package devices
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -244,6 +248,72 @@ func TestTaskScanRunsADefinitionThatRefusesNoStepOfTheScan(t *testing.T) {
 			h.define(find.LoadSpool, def)
 			sec := firstSection(t, h.do("POST", scanPath, d.token, tagOf(boxEAN)))
 			expect(t, sec["sort"].(map[string]any)["current"], any("oldest_purchase"))
+		})
+	}
+}
+
+// The same holds for the edited task.scan, both named by the field and in place of a definition
+// that does not scan.
+func TestTaskScanRunsAnEditedTaskScanWhoseDecodeRefuses(t *testing.T) {
+	edited := refuseStep(t, find.TaskScan, find.Decode)
+	edited.Steps.Rank = find.Seeds()[find.LoadSpool].Steps.Rank
+	for _, field := range []string{find.TaskScan, "pick"} {
+		t.Run(field, func(t *testing.T) {
+			h := newHarness(t, auth.Observe)
+			d := h.pair(h.person(owner))
+			h.scanTask(`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]},"x-find":{"definition":"` + field + `"}}`)
+			h.define(find.TaskScan, edited)
+			h.typedSpools(2)
+			sec := firstSection(t, h.do("POST", scanPath, d.token, tagOf(boxEAN)))
+			expect(t, sec["sort"].(map[string]any)["current"], any("oldest_purchase"))
+		})
+	}
+}
+
+// loads counts the definitions it reads.
+type loads struct {
+	find.Definitions
+	ids []string
+}
+
+func (l *loads) Load(ctx context.Context, id string) (find.Definition, bool, error) {
+	l.ids = append(l.ids, id)
+	return l.Definitions.Load(ctx, id)
+}
+
+// The log names each definition that does not scan, and task.scan is read once when the field
+// names it.
+func TestTaskScanLogsTheDefinitionThatDoesNotScan(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	h.define(find.TaskScan, refuseStep(t, find.TaskScan, find.Rank))
+	for field, want := range map[string][]string{find.TaskScan: {find.TaskScan}, "pick": {"pick", find.TaskScan}} {
+		t.Run(field, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			defs := &loads{Definitions: find.Store{Pool: h.pool}}
+			d, err := scannable(t.Context(), defs, field, find.Request{Codes: []find.Code{{Text: boxEAN}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expect(t, d.Steps.Rank.Handler, find.Seeds()[find.TaskScan].Steps.Rank.Handler)
+			var warned []string
+			for line := range strings.Lines(logs.String()) {
+				var entry struct {
+					Msg        string `json:"msg"`
+					Definition string `json:"definition"`
+				}
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(entry.Msg, "does not scan") {
+					warned = append(warned, entry.Definition)
+				}
+			}
+			if !slices.Equal(warned, want) || !slices.Equal(defs.ids, want) {
+				t.Errorf("warned of %v and read %v, want %v", warned, defs.ids, want)
+			}
 		})
 	}
 }

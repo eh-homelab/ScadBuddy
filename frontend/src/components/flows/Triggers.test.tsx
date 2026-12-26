@@ -107,6 +107,18 @@ describe('FlowTriggers', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('closes the new trigger of a link when its flow is archived, and opens it again when the flow is unarchived', async () => {
+    const page = (disabled: boolean) => <FlowTriggers name="swap" definitionId="def-swap" schema={null} disabled={disabled} />
+    const { rerender } = renderPage(page(false), { route: '/?on=print.finished' })
+    expect(await screen.findByRole('dialog', { name: 'New trigger' })).toBeInTheDocument()
+    rerender(page(true))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await screen.findByText('An archived or deleted flow takes no new trigger.')).toBeInTheDocument()
+    rerender(page(false))
+    const dialog = await screen.findByRole('dialog', { name: 'New trigger' })
+    expect(within(dialog).getByRole('combobox', { name: 'Event' })).toHaveTextContent('A print finishes')
+  })
+
   // #8221: a standing grant has no chain above it, so out of force means expired, and
   // one whose expiry has passed still says Expired (#8188 changed grantStatus, #8220 made
   // `expired` the server's).

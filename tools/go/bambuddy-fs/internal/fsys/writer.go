@@ -84,17 +84,26 @@ var (
 // none, and a created file's is uploaded even if nothing is written to it; a reader
 // only joins one, and gets nil without. A writer of a queued write holds its entry and
 // works on a copy of it, never the queued copy itself.
-func (n *file) attach(write, created bool) (*pendingHandle, syscall.Errno) {
+//
+// A write open of a removed node takes writes again once its folder shows it again: a stored file
+// restored from the library's trash, or a queued one whose replacement was refused. An open can
+// also reach a node that stays removed (through /proc/<pid>/fd), and then nothing written is sent.
+func (n *file) attach(ctx context.Context, write, created bool) (*pendingHandle, syscall.Errno) {
+	restored := false
+	if write && n.isRemoved() {
+		var errno syscall.Errno
+		if restored, errno = n.shown(ctx); errno != 0 {
+			return nil, errno
+		}
+	}
 	var held *entry
 	if e := n.entry(); write && e != nil && n.tree.unsent.hold(e) {
 		held = e
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if write && (n.file.ID != 0 || held != nil) {
-		// Opened anew, so the file is shown again: a stored one restored from the library's trash,
-		// or a queued one whose replacement was refused. An older handle may still hold the write
-		// that this one joins.
+	if restored {
+		// An older handle may still hold the write that this one joins.
 		n.removed = false
 	}
 	p := n.pending
@@ -451,11 +460,8 @@ func (p *pending) upload(ctx context.Context) syscall.Errno {
 		return 0
 	}
 	n, t := p.node, p.node.tree
-	n.mu.Lock()
-	removed := n.removed
-	n.mu.Unlock()
 	name, parent := n.Parent()
-	if removed || parent == nil {
+	if parent == nil || n.isRemoved() {
 		slog.Info("not uploaded: the file was removed while open", "name", n.current().Name)
 		p.dirty = false
 		return 0
