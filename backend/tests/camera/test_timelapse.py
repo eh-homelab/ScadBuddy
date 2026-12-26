@@ -476,6 +476,29 @@ async def test_a_timelapse_of_no_footage_fails(
     assert "X-Amz" not in str(failed.value) and PRINTER not in str(failed.value)
 
 
+async def test_a_make_that_breaks_says_so_and_one_that_is_stopped_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Core counts the tries that break (`timelapse.go` `brokenTries`), never a recorder's
+    stop."""
+    activities = CameraActivities(
+        recorder_settings(camera_presign_key=SecretStr(PRESIGN_SECRET)),
+        ffmpeg="/nonexistent/ffmpeg",
+    )
+    segments = [{"name": _name(START), "start_ms": _ms(START), "duration_ms": 4000}]
+    ends: list[BaseException] = [OSError("no bucket"), asyncio.CancelledError()]
+
+    async def client() -> None:
+        raise ends.pop(0)
+
+    monkeypatch.setattr(activities, "client", client)
+    with pytest.raises(ApplicationError) as broke:
+        await ActivityEnvironment().run(activities.timelapse, _ask(segments))
+    assert broke.value.type == camera_activities.RECORDER_BROKE and not broke.value.non_retryable
+    with pytest.raises(asyncio.CancelledError):
+        await ActivityEnvironment().run(activities.timelapse, _ask(segments))
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
