@@ -1113,8 +1113,8 @@ export const handlers = [
     return row ? HttpResponse.json(supplierView(row)) : problem(404, 'supplier_not_found', `no supplier ${String(params.id)}`)
   }),
   http.patch(`${BASE}/suppliers/:id`, async ({ params, request }) => {
-    const row = supplierOf(String(params.id))
     const body = (await request.json()) as Record<string, unknown>
+    const row = supplierOf(String(params.id))
     const extra = extraKeys(body, [...FIELDS.supplier, 'archived'])
     if (extra) return extra
     if (!row) return problem(404, 'supplier_not_found', `no supplier ${String(params.id)}`)
@@ -1224,8 +1224,8 @@ export const handlers = [
     return row ? HttpResponse.json(detailView(row)) : problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
   }),
   http.patch(`${BASE}/invoices/:id`, async ({ params, request }) => {
-    const row = invoiceOf(String(params.id))
     const body = (await request.json()) as Record<string, unknown>
+    const row = invoiceOf(String(params.id))
     const extra = extraKeys(body, [...FIELDS.invoice.filter((field) => field !== 'lines' && field !== 'import_run_id'), 'if_import_run_id'])
     if (extra) return extra
     for (const field of ['supplier_id', 'invoice_date', 'currency', 'subtotal', 'shipping', 'tax', 'total']) if (field in body && body[field] === null) return fieldProblem(`${field} cannot be cleared`)
@@ -1254,8 +1254,8 @@ export const handlers = [
     return HttpResponse.json(detailView(next))
   }),
   http.put(`${BASE}/invoices/:id/lines`, async ({ params, request }) => {
-    const row = invoiceOf(String(params.id))
     const body = (await request.json()) as Record<string, unknown>
+    const row = invoiceOf(String(params.id))
     const extra = extraKeys(body, ['lines'])
     if (extra) return extra
     if (!Array.isArray(body.lines)) return fieldProblem('lines: Input should be a valid list')
@@ -1304,8 +1304,8 @@ export const handlers = [
     return HttpResponse.json({ ...detailView(row), new_type_ids: done })
   }),
   http.post(`${BASE}/invoices/:id/amend`, async ({ params, request }) => {
-    const row = invoiceOf(String(params.id))
     const body = (await request.json()) as Record<string, unknown>
+    const row = invoiceOf(String(params.id))
     const extra = extraKeys(body, FIELDS.amend)
     if (extra) return extra
     for (const field of ['subtotal', 'tax', 'shipping', 'total'] as const) {
@@ -1634,8 +1634,8 @@ export const handlers = [
     return HttpResponse.json({ removed: before - state.shopping.length } satisfies S['ShoppingCleared'])
   }),
   http.patch(`${BASE}/shopping-list/:id`, async ({ params, request }) => {
-    const row = state.shopping.find((item) => item.id === params.id)
     const body = (await request.json()) as Record<string, unknown>
+    const row = state.shopping.find((item) => item.id === params.id)
     const extra = extraKeys(body, ['quantity_packs', 'note', 'status', 'offer_id'])
     if (extra) return extra
     if (body.quantity_packs === null || body.status === null) return fieldProblem('quantity_packs and status cannot be cleared')
