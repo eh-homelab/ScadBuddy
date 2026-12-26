@@ -105,6 +105,10 @@ the archived ones when they are asked for ([#11662](https://github.com/eh-homela
 stops and deletes nothing, and it does not archive the session on claude.ai. An archived session
 stays readable, and it is no longer archived once it runs again.
 
+Core archives a session by itself a day after it ended
+([#11820](https://github.com/eh-homelab/ScadBuddy/issues/11820)), and asks its machine for any file it
+lacks. One that a person unarchives stays with the ended ones until it runs again.
+
 Archiving asks the machine's fleetd to send the session's unsent files before the other ended
 sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
 pages say where the files are (`frontend/src/components/fleet/PushNote.tsx`): all in ScadBuddy,

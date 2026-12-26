@@ -86,6 +86,24 @@ jobs:
             [registry."docker.io"]
             [registry."ghcr.io"]
               mirrors = ["mirror.gcr.io"]
+  kit:
+    steps:
+      - uses: WonderForgeLabs/ci-kit/image@v2 # kit
+        with:
+          image: a
+          config: |
+            buildx:
+              driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+              buildkitd-config-inline: |
+                [registry."docker.io"]
+                  mirrors = ["mirror.gcr.io"]
+            build:
+              target: b
+  barekit:
+    steps:
+      - uses: WonderForgeLabs/ci-kit/image@v2 # barekit
+        with:
+          image: a
 YML
 at() { grep -n "# $1\$" "$w" | cut -d: -f1; }
 if out="$("$here/lint-buildx-mirror.sh" "$work" 2>&1)"; then
@@ -100,7 +118,9 @@ flagged noconfig "a buildkitd" || { echo "FAIL: a daemon without the registry mi
 flagged othertable "a buildkitd" || { echo "FAIL: a mirror for another registry passed: $out"; exit 1; }
 # Only a `|` block of buildkitd config is read (driver-opts is read inline too): a quoted one is flagged.
 flagged quotedconfig "a buildkitd" || { echo "FAIL: an inline buildkitd config passed: $out"; exit 1; }
-for ok in ok block; do
+# ci-kit's image action starts buildx too, with the options in its `config`.
+grep -q "w.yml:$(at barekit): ci-kit/image without driver-opts" <<<"$out" || { echo "FAIL: a bare ci-kit/image step passed: $out"; exit 1; }
+for ok in ok block kit; do
   if grep -q "w.yml:$(at "$ok"):" <<<"$out"; then echo "FAIL: the mirrored step $ok was flagged: $out"; exit 1; fi
 done
 for step in wrongblock folded noconfig quotedconfig othertable; do

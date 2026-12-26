@@ -20,16 +20,23 @@ presigned GET), and each at most once while it is in `Thumbs`' cache. Each chose
 then read again at full size from its segment and piped into one libx264 encode, whose
 fragmented MP4 goes from its stdout to the caller: nothing lands on the recorder's disk. No
 URL reaches a log or an error: ffmpeg's own output is dropped.
+
+The progress. A long print's make takes hours, and a rollout or a lost recorder ends the run
+that makes it. So each `CHUNK_LAYERS` layer changes' windows, and then their frames, are kept
+through `Progress` as they are done, and the next run of the same make takes them from there.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import logging
+import zipfile
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -58,18 +65,28 @@ SPREAD_KEPT: Final = 16
 #: The most layer changes the park's look is found from, spread over the print.
 LOOK_LAYERS: Final = 60
 #: The seconds before each new try of a read that failed (#11656). Reads that each stall for
-#: `READ_LIMIT_S` go on for about 10 minutes: a make that fails starts again from its first
-#: segment, and the bucket or the node can stall for minutes (#11757).
+#: `READ_LIMIT_S` go on for about 10 minutes: the bucket or the node can stall for minutes
+#: (#11757).
 READ_RETRY_S: tuple[float, ...] = (1, 5, *(15,) * 12)
 #: The longest one ffmpeg read of the bucket may take: ffmpeg has no limit of its own, and a
-#: connection that stalled held the make until its heartbeat timeout. With the longest wait of
-#: `READ_RETRY_S` and the SDK's throttle of the heartbeats (60 s) it stays below core's
-#: `timelapseBeat`.
+#: connection that stalled would hold the make for good.
 READ_LIMIT_S: float = 30
+
+#: How many layer changes' work is kept at a time: what a run that ends loses at most.
+CHUNK_LAYERS: Final = 20
 
 logger = logging.getLogger(__name__)
 
 Frames = npt.NDArray[np.uint8]
+
+
+class Progress(Protocol):
+    """What a make has done, by name, for the next run of the same make. Neither call fails a
+    make: work that cannot be read is done again."""
+
+    async def load(self, name: str) -> bytes | None: ...
+
+    async def save(self, name: str, body: bytes) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -125,6 +142,40 @@ class _Window:
     spread: npt.NDArray[np.uint8]
     #: The frame nearest the layer change.
     nearest: tuple[Segment, int, int]
+
+
+def _pack(windows: Sequence[_Window], segments: Sequence[Segment]) -> bytes:
+    """``windows`` as an npz; a segment is its place in ``segments``."""
+    place = {segment: i for i, segment in enumerate(segments)}
+    arrays: dict[str, npt.NDArray[np.generic]] = {
+        "layers": np.asarray([w.layer_ms for w in windows], dtype=np.int64)
+    }
+    for i, window in enumerate(windows):
+        where = [*window.still_where, window.nearest]
+        arrays[f"where{i}"] = np.asarray([(place[s], k, at) for s, k, at in where], dtype=np.int64)
+        arrays[f"still{i}"] = window.still
+        arrays[f"spread{i}"] = window.spread
+    out = io.BytesIO()
+    np.savez_compressed(out, allow_pickle=False, **arrays)
+    return out.getvalue()
+
+
+def _unpack(body: bytes, segments: Sequence[Segment]) -> list[_Window] | None:
+    """The windows `_pack` wrote, or None when ``body`` is not that."""
+    windows: list[_Window] = []
+    try:
+        with np.load(io.BytesIO(body), allow_pickle=False) as arrays:
+            for i, layer_ms in enumerate(arrays["layers"].tolist()):
+                *still_where, nearest = [
+                    (segments[s], k, at) for s, k, at in arrays[f"where{i}"].tolist()
+                ]
+                still, spread = arrays[f"still{i}"], arrays[f"spread{i}"]
+                if still.shape != (len(still_where), THUMB_W * THUMB_H):
+                    return None
+                windows.append(_Window(layer_ms, still_where, still, spread, nearest))
+    except (ValueError, KeyError, IndexError, OSError, EOFError, zipfile.BadZipFile):
+        return None
+    return windows
 
 
 def _msd_rows(a: npt.NDArray[np.uint8], b: npt.NDArray[np.uint8]) -> npt.NDArray[np.float32]:
@@ -219,16 +270,29 @@ async def choose(
     segments: Sequence[Segment],
     thumbs: Thumbs,
     beat: Callable[[], None] = lambda: None,
+    progress: Progress | None = None,
 ) -> list[Pick]:
-    """One pick per layer change that has footage after it, in order."""
+    """One pick per layer change that has footage after it, in order. The windows kept in
+    ``progress`` are not looked at again."""
     ordered = sorted(segments, key=lambda s: s.start_ms)
     times = sorted(set(layers))
     windows: list[_Window] = []
-    for i, at in enumerate(times):
-        end = times[i + 1] if i + 1 < len(times) else at + PARK_WINDOW_MS
-        window = await _window(thumbs, ordered, at, min(end, at + PARK_WINDOW_MS))
-        if window is not None:
-            windows.append(window)
+    for first in range(0, len(times), CHUNK_LAYERS):
+        name = f"windows-{first // CHUNK_LAYERS}.npz"
+        kept = await progress.load(name) if progress else None
+        chunk = _unpack(kept, ordered) if kept else None
+        if chunk is None:
+            chunk = []
+            for i in range(first, min(first + CHUNK_LAYERS, len(times))):
+                at = times[i]
+                end = times[i + 1] if i + 1 < len(times) else at + PARK_WINDOW_MS
+                window = await _window(thumbs, ordered, at, min(end, at + PARK_WINDOW_MS))
+                if window is not None:
+                    chunk.append(window)
+                beat()
+            if progress:
+                await progress.save(name, _pack(chunk, ordered))
+        windows += chunk
         beat()
     look = _park_look(windows)
     return [_pick(window, look) for window in windows]
@@ -347,18 +411,32 @@ async def run_ffmpeg(argv: list[str], what: str) -> bytes:
     return out
 
 
-async def read_bucket(argv: Callable[[], list[str]], what: str, beat: Callable[[], None]) -> bytes:
+async def read_bucket(
+    argv: Callable[[], list[str]],
+    what: str,
+    beat: Callable[[], None],
+    *,
+    empty: str | None = None,
+) -> bytes:
     """`run_ffmpeg` of a read from the bucket, tried again after each of `READ_RETRY_S`: a long
     print takes thousands of reads. ``argv`` is asked for at each try, so its URL is fresh, and
-    ``beat`` is called after each failed one."""
+    ``beat`` is called after each failed one. With ``empty``, a read of no bytes failed, and
+    ``empty`` says so."""
+
+    async def read() -> bytes:
+        out = await run_ffmpeg(argv(), what)
+        if empty is not None and not out:
+            raise ExportFailedError(empty)
+        return out
+
     for wait in READ_RETRY_S:
         try:
-            return await run_ffmpeg(argv(), what)
+            return await read()
         except ExportFailedError as failure:
             logger.warning("%s; trying again in %s s", failure, wait)
             beat()
             await asyncio.sleep(wait)
-    return await run_ffmpeg(argv(), what)
+    return await read()
 
 
 async def build_timelapse(
@@ -370,8 +448,10 @@ async def build_timelapse(
     fps: int,
     sink: Callable[[bytes], Awaitable[None]],
     beat: Callable[[], None],
+    progress: Progress | None = None,
 ) -> list[Pick]:
     """Encode the timelapse, handing each piece of the file to ``sink`` in order; its picks.
+    What ``progress`` keeps is not read from the segments again.
     `ExportFailedError` when no layer change has footage or ffmpeg fails. Nothing is written
     to the disk: each frame goes from its read's stdout to the encoder's stdin."""
 
@@ -384,7 +464,7 @@ async def build_timelapse(
         count = len(raw) // size
         return np.frombuffer(raw[: count * size], dtype=np.uint8).reshape(count, THUMB_H, THUMB_W)
 
-    picks = await choose(layers, segments, Thumbs(decode), beat)
+    picks = await choose(layers, segments, Thumbs(decode), beat, progress)
     if not picks:
         raise ExportFailedError("no layer change has footage after it")
     try:
@@ -401,16 +481,33 @@ async def build_timelapse(
 
     async def read_frame(pick: Pick) -> bytes:
         return await read_bucket(
-            lambda: frame_argv(ffmpeg, url_of(pick.segment), pick.frame), "a frame's read", beat
+            lambda: frame_argv(ffmpeg, url_of(pick.segment), pick.frame),
+            "a frame's read",
+            beat,
+            empty="ffmpeg read no frame",
         )
+
+    async def read_frames(first: int) -> bytes:
+        """The JPEGs of `CHUNK_LAYERS` picks from ``first``, one after the other."""
+        chunk = picks[first : first + CHUNK_LAYERS]
+        # Named by its picks: a window looked at again may give another frame.
+        which = hashlib.sha256(repr([(p.segment.name, p.frame) for p in chunk]).encode())
+        name = f"frames-{first // CHUNK_LAYERS}-{which.hexdigest()[:16]}.mjpeg"
+        kept = await progress.load(name) if progress else None
+        if kept:
+            return kept
+        jpegs = bytearray()
+        for pick in chunk:
+            jpegs += await read_frame(pick)
+            beat()
+        if progress:
+            await progress.save(name, bytes(jpegs))
+        return bytes(jpegs)
 
     async def feed() -> None:
         try:
-            for pick in picks:
-                jpeg = await read_frame(pick)
-                if not jpeg:
-                    raise ExportFailedError("ffmpeg read no frame")
-                stdin.write(jpeg)
+            for first in range(0, len(picks), CHUNK_LAYERS):
+                stdin.write(await read_frames(first))
                 await stdin.drain()
                 beat()
         except (BrokenPipeError, ConnectionResetError):

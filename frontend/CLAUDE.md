@@ -495,7 +495,8 @@ same way, `vite.config.ts`).
   the fleet and after each change, and the answer's `counts` are those of the Ended and Archived
   buttons. Until core answers for a search, a filter or a machine, the rows of the last answer that
   fit it stay (`matchingEnded`). `components/fleet/ArchiveControl.tsx` ("Archive", "Unarchive") sets
-  core's archive mark there and on the session page, for a host where the session ended.
+  core's archive mark there and on the session page, for a host where the session ended. Core also
+  sets it itself a day after the end (#11820), which a line under the Ended filter says.
   `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or ended)
   asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says whether
   the files of an archived or refreshed session are in ScadBuddy or may be only on its machine

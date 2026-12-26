@@ -9,7 +9,8 @@ package fleet
 // With both limits off a sweep deletes nothing at all. A session's last activity is its newest blob or upload state; a session that a
 // machine reports live is never deleted, but its bytes count. Each sweep first ends the live
 // rows no machine sent within LiveFor (EndStaleLive, stale.go), so a session that ended with
-// no ended row sent holds no bytes for good (#9634).
+// no ended row sent holds no bytes for good (#9634), and archives the sessions that ended
+// ArchiveAfter ago (ArchiveEnded, auto_archive.go).
 //
 // A session goes in this order, so a sweep cut short and run again finishes it:
 //  1. a row of fleet_swept_sessions, written only while no machine reports the session live. fleetd
@@ -157,6 +158,8 @@ type Swept struct {
 	More bool `json:"more"`
 	// EndedLive is how many live rows it ended for want of a send within LiveFor.
 	EndedLive int64 `json:"ended_live"`
+	// Archived is how many sessions it archived ArchiveAfter their end.
+	Archived int64 `json:"archived"`
 	// Shells is how many recorded shells it deleted; Bytes and Blobs count theirs too.
 	Shells int64 `json:"shells"`
 	// LostShells is how many running shells it ended for want of a send within shellLostAfter.
@@ -317,6 +320,15 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 	if ended > 0 {
 		slog.InfoContext(ctx, "ended the live fleet session rows that no machine sent within LiveFor",
 			"rows", ended, "live_for", LiveFor)
+	}
+	archived, asked, err := ArchiveEnded(ctx, r.Pool)
+	if err != nil {
+		return out, err
+	}
+	out.Archived = archived
+	if archived > 0 {
+		slog.InfoContext(ctx, "archived the fleet sessions that ended a while ago",
+			"sessions", archived, "asked_for_files", asked, "after", ArchiveAfter)
 	}
 	ready, err := SweptTableReady(ctx, r.Pool)
 	if err != nil || !ready {

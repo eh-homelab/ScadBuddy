@@ -114,8 +114,8 @@ The Go client's generator and checks: `tools/go/CLAUDE.md`.
 
 ### Workflow/Dockerfile lint
 
-Workflow/Dockerfile lint (the `lint` job): actionlint, hadolint with `.hadolint.yaml`,
-`shellcheck .github/scripts/*.sh .github/issue-intake/*.sh models/*/verify.sh`, `lint-verify-labels.sh`,
+Workflow/Dockerfile lint (the `lint` job): actionlint, hadolint with `.hadolint.yaml` and
+shellcheck over every tracked script outside `vendor/`, all through `WonderForgeLabs/ci-kit/lint`, `lint-verify-labels.sh`,
 `lint-dashboard.sh` (the Grafana dashboard, #988; it needs `KUSTOMIZE` pointing at
 kustomize v5.8.1, which the job downloads and checks by sha256 because ArgoCD's
 repo-server runs that version, measured 2026-11-18 after eh-homelab/clusters#3740), `lint-base64-images.sh` (#2479: no image is built as
@@ -246,7 +246,9 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   to read and fix that (#8064).
 - The `agent` jobs in `ci.yml` and `build-image.yml` use the buildx `type=gha` cache
   with `scope=agent`, so they do not overwrite the backend image's cache index.
-- Every `docker/setup-buildx-action` step sets `driver-opts:
+- `build-image.yml` builds every image in one matrix job, through `WonderForgeLabs/ci-kit/image`:
+  an image is one entry under `include`, and "the `slicer` job" is the job of that entry.
+- Every `docker/setup-buildx-action` step, and the `buildx` part of every `ci-kit/image` step, sets `driver-opts:
   image=mirror.gcr.io/moby/buildkit:buildx-stable-1` (#3370): Docker Hub refuses some
   anonymous pulls from hosted runners, which failed jobs before any test ran. A new
   buildx step needs it too. The tag floats with buildx's own default; nothing would
@@ -336,7 +338,7 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   in `read_by_tests` (the design spec, which `agent/test/evalScoring.test.ts` reads, and `docs/inventory-model/README.md`, which the Go proof tests read), `select-lanes.sh` prints
   `docs_only=true`, and the `lint`, `frontend*`, `agent`, `models`, `freshness`,
   `go-select` and `go` jobs skip too; `CI Summary` re-derives it. The `markdown` job
-  (markdownlint-cli2 0.20.0 over those files outside `vendor/`, config
+  (`WonderForgeLabs/ci-kit/lint` over those files outside `vendor/`, config
   `.markdownlint-cli2.jsonc`, style rules off) runs on every change. A docs-only push to `main` starts neither `ci.yml`
   nor `build-image.yml` (their push `paths` exclude those files), so it builds and deploys nothing.
 - `ci.yml`'s `workflow_dispatch` input `record_histories` (#6949 K1 Task 16) runs the

@@ -185,11 +185,11 @@ describe('the auto-refill switch (#9452)', () => {
     refillReread.ms = 4000
   })
 
-  async function shown() {
-    refillReread.ms = 0
-    card()
+  async function shown(rereadMs = 0) {
+    refillReread.ms = rereadMs
+    const page = card()
     const refill = await screen.findByRole('group', { name: 'Auto-refill' })
-    return { refill, toggle: within(refill).getByRole('switch', { name: 'Auto-refill' }) }
+    return { page, refill, toggle: within(refill).getByRole('switch', { name: 'Auto-refill' }) }
   }
 
   it('asks first, sends the switch, and shows the state the printer reports after it', async () => {
@@ -214,6 +214,44 @@ describe('the auto-refill switch (#9452)', () => {
     expect(within(refill).queryByRole('region')).toBeNull()
     expect(toggle).toHaveFocus()
     expect(refillSwitches()).toEqual([])
+  })
+
+  it('says whether the printer confirmed the command, while its report waits to be read again (#11412)', async () => {
+    for (const [confirmed, text] of [
+      [true, `${printer.name} confirmed it. Its report is read again.`],
+      [false, `Sent to ${printer.name}. It did not confirm this, so its report is read again.`],
+    ] as const) {
+      server.use(http.put('*/api/v1/printers/:id/refill', () => HttpResponse.json({ replies: [{ confirmed, reply: null, received_at: null }] })))
+      const { refill, toggle, page } = await shown(60_000)
+      fireEvent.click(toggle)
+      fireEvent.click(within(refill).getByRole('button', { name: 'Turn off' }))
+      expect(await within(refill).findByText(text)).not.toHaveClass('text-warn')
+      page.unmount()
+    }
+  })
+
+  it('gives the focus back to the switch after Confirm, and takes no press while the send runs (#11412)', async () => {
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    server.use(
+      http.put('*/api/v1/printers/:id/refill', async () => {
+        await held
+        return HttpResponse.json({ replies: [{ confirmed: false, reply: null, received_at: null }] })
+      }),
+    )
+    const { refill, toggle } = await shown()
+    fireEvent.click(toggle)
+    fireEvent.click(within(refill).getByRole('button', { name: 'Turn off' }))
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(toggle)
+    expect(within(refill).queryByRole('region')).toBeNull()
+    answer()
+    expect(await within(refill).findByText(/still reports auto-refill on/)).toBeInTheDocument()
+    await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled'))
+    expect(toggle).toHaveFocus()
   })
 
   it('says the refusal core gave', async () => {

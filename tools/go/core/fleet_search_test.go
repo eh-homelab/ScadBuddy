@@ -205,6 +205,28 @@ func TestOneBadChunkHoldsNoOtherBack(t *testing.T) {
 	expect(t, len(f.snippets("good line")), 1)
 }
 
+// While a standby's slot keeps too much WAL, a run stops after its first batch.
+func TestTheSearchIndexWaitsForAStandbyThatIsBehind(t *testing.T) {
+	f := newFilesAPI(t)
+	offset := int64(0)
+	for range 40 {
+		body := []byte(said("user", "2026-12-01T10:00:00Z", "a line"))
+		expect(t, f.upload("transcript.jsonl", 0, offset, body, "").status, 200)
+		offset += int64(len(body))
+	}
+	slot := "behind_" + strings.ReplaceAll(f.session, "-", "_")
+	f.sql(`SELECT pg_create_physical_replication_slot($1, true)`, slot)
+	t.Cleanup(func() { f.sql(`SELECT pg_drop_replication_slot($1)`, slot) })
+	f.sql(`SELECT pg_logical_emit_message(false, 'test', 'some WAL')`)
+
+	got, err := (&fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, KeptWAL: 1}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, fleet.Indexed{Chunks: 32, Texts: 32, More: true})
+	expect(t, f.index(), fleet.Indexed{Chunks: 8, Texts: 8})
+}
+
 // twoOld uploads two old transcripts of the session, which has ended.
 func (f *filesAPI) twoOld() {
 	f.t.Helper()

@@ -1533,6 +1533,19 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 				}
 			}
 		}
+		if !archived {
+			// Taken out of the archive by hand, it stays out until it runs again (auto_archive.go).
+			keeps, err := keepsUnarchived(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if keeps {
+				if _, err := tx.Exec(ctx, `UPDATE fleet_session_hosts SET unarchived_at = now()
+					WHERE session_id = $1 AND machine_id = $2 AND NOT live`, session, machineID); err != nil {
+					return err
+				}
+			}
+		}
 		if err := tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
 				archived_at = CASE WHEN $3 THEN COALESCE(h.archived_at, now()) END,
 				archived_by = CASE WHEN $3 THEN COALESCE(h.archived_by, $4) END,

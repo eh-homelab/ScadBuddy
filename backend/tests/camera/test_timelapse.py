@@ -6,6 +6,7 @@ the time except for 0.4 s at its park, 1.5 s after each layer change but the las
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import os
@@ -16,6 +17,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -25,6 +27,7 @@ from pydantic import SecretStr
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+from scadbuddy.camera import activities as camera_activities
 from scadbuddy.camera import timelapse
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.export import ExportFailedError
@@ -280,6 +283,154 @@ async def test_each_read_is_signed_when_it_is_made_and_tried_again(
         await activities.aclose()
     assert (got["frames"], got["parked"]) == (len(LAYERS_S), len(LAYERS_S) - 1)
     assert len(signed) == runs and all(len(names) == 1 for names in signed)
+
+
+async def _keys(settings: RecorderSettings, prefix: str) -> list[str]:
+    uploader = Uploader(settings)
+    try:
+        client = await uploader.client()
+        listed = await client.list_objects_v2(Bucket=settings.camera_s3_bucket, Prefix=prefix)
+    finally:
+        await uploader.aclose()
+    return [o["Key"] for o in listed.get("Contents", [])]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("stopped_in", ["a segment's decode", "a frame's read"])
+async def test_a_make_goes_on_from_where_the_last_recorder_stopped(
+    moto: RecorderSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped_in: str
+) -> None:
+    """A rollout of the recorders ends a make that has run for hours (#11870): the next run
+    does only the work that was left, and makes the same file."""
+    monkeypatch.setattr(timelapse, "CHUNK_LAYERS", 1)
+    segments = await _upload(moto, _make_segments(tmp_path))
+    run = timelapse.run_ffmpeg
+    reads: list[str] = []
+    stop_at: int | None = None
+
+    async def counted(argv: list[str], what: str) -> bytes:
+        if what == stopped_in and reads.count(what) == stop_at:
+            raise asyncio.CancelledError
+        reads.append(what)
+        return await run(argv, what)
+
+    monkeypatch.setattr(timelapse, "run_ffmpeg", counted)
+
+    async def make(timelapse_id: str) -> dict[str, Any]:
+        activities = CameraActivities(moto)
+        try:
+            ask = _ask(segments, timelapse_id=timelapse_id)
+            return _answer(ask, await ActivityEnvironment().run(activities.timelapse, ask))
+        finally:
+            await activities.aclose()
+
+    whole = await make("ab" * 32)
+    all_reads = reads.copy()
+    reads.clear()
+    stop_at = all_reads.count(stopped_in) - 1
+    with pytest.raises(asyncio.CancelledError):
+        await make(TIMELAPSE_ID)
+    assert await _keys(moto, f"rec/camera-timelapses/{RECORDING}/{TIMELAPSE_ID}.progress")
+    reads.clear()
+    stop_at = None
+    got = await make(TIMELAPSE_ID)
+    assert (got["sha256"], got["frames"], got["parked"]) == (
+        whole["sha256"],
+        whole["frames"],
+        whole["parked"],
+    )
+    # A window that was cut reads its segments again, at most the two it covers.
+    left = 1 if stopped_in == "a frame's read" else 2
+    assert 1 <= reads.count(stopped_in) <= left < all_reads.count(stopped_in)
+    if stopped_in == "a frame's read":
+        assert "a segment's decode" not in reads
+    # The finished make leaves only its file.
+    kept = await _keys(moto, f"rec/camera-timelapses/{RECORDING}/{TIMELAPSE_ID}")
+    assert kept == [f"rec/camera-timelapses/{RECORDING}/{TIMELAPSE_ID}.mp4"]
+
+
+@needs_ffmpeg
+async def test_progress_that_cannot_be_read_is_made_again(tmp_path: Path) -> None:
+    class Broken:
+        async def load(self, name: str) -> bytes | None:
+            return b"not an npz" if name.startswith("windows") else None
+
+        async def save(self, name: str, body: bytes) -> None: ...
+
+    where = [
+        timelapse.Segment(str(path), i * SEGMENT_S * 1000, SEGMENT_S * 1000)
+        for i, path in enumerate(_make_segments(tmp_path))
+    ]
+    out = bytearray()
+
+    async def sink(chunk: bytes) -> None:
+        out.extend(chunk)
+
+    assert FFMPEG is not None
+    picks = await timelapse.build_timelapse(
+        [round(at * 1000) for at in LAYERS_S],
+        where,
+        lambda segment: segment.name,
+        ffmpeg=FFMPEG,
+        fps=24,
+        sink=sink,
+        beat=lambda: None,
+        progress=Broken(),
+    )
+    assert sum(pick.parked for pick in picks) == len(LAYERS_S) - 1 and out
+
+
+async def test_a_frame_read_that_gives_nothing_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(timelapse, "READ_RETRY_S", (0,))
+    answers = [b"", b"jpeg"]
+
+    async def run(argv: list[str], what: str) -> bytes:
+        return answers.pop(0)
+
+    monkeypatch.setattr(timelapse, "run_ffmpeg", run)
+    got = await timelapse.read_bucket(lambda: [], "a frame's read", lambda: None, empty="nothing")
+    assert got == b"jpeg"
+
+
+async def test_a_make_heartbeats_until_it_shows_no_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bucket can stall before the first segment is read (#11870): the make heartbeats
+    then too, and stops when nothing goes on for `STALL_S`."""
+    now = 0.0
+    monkeypatch.setattr(camera_activities, "WAIT_BEAT_S", 0)
+    monkeypatch.setattr(camera_activities, "time", SimpleNamespace(monotonic=lambda: now))
+    beats = 0
+
+    def count(*_: Any) -> None:
+        nonlocal beats
+        beats += 1
+
+    env = ActivityEnvironment()
+    env.on_heartbeat = count
+
+    async def turns() -> int:
+        before = beats
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return beats - before
+
+    async def stalled() -> list[int]:
+        nonlocal now
+        async with camera_activities._beating() as beat:
+            seen = [await turns()]
+            now = camera_activities.STALL_S - 1
+            beat()
+            now += 2
+            seen.append(await turns())
+            now += camera_activities.STALL_S
+            await turns()
+            return [*seen, await turns()]
+
+    first, after_progress, stopped = await env.run(stalled)
+    assert first > 0 and after_progress > 0 and stopped == 0
 
 
 async def test_a_read_that_stalls_is_killed_and_tried_again(

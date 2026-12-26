@@ -524,6 +524,15 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 			update += `, archived_at = COALESCE(h.archived_at, CASE WHEN h.archive_asked_at IS NOT NULL THEN now() END),
 				archived_by = COALESCE(h.archived_by, h.archive_asked_by)`
 		}
+		if live {
+			keeps, err := keepsUnarchived(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if keeps {
+				update += `, unarchived_at = NULL`
+			}
+		}
 		var archivedNow bool
 		err = tx.QueryRow(ctx, `INSERT INTO fleet_session_hosts AS h (session_id, machine_id, pid, proc_start,
 				cwd, config_dir, transcript_path, git_remote, git_branch, worktree_root, git_head, cc_version,

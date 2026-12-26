@@ -24,9 +24,10 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * The card's On/Off switch (#9452): a press asks first, then sends core's `PUT …/refill` under one
- * key (`usePrinterCommand`), says what the printer was sent or why it was refused, and reads the
- * report again after `refillReread`, since the printer confirms nothing. Only the user may press it
- * or its Confirm (`USER_ONLY`).
+ * key (`usePrinterCommand`), says whether the printer confirmed it or why it was refused, and reads
+ * the report again after `refillReread`, which shows the new state. While the send runs the switch
+ * is `aria-disabled`, not `disabled`, so it can take the focus back from Confirm (#11412). Only the
+ * user may press it or its Confirm (`USER_ONLY`).
  */
 function RefillSwitch({
   printerId,
@@ -69,13 +70,18 @@ function RefillSwitch({
     const state = on ? 'on' : 'off'
     setBusy(true)
     try {
-      await commands.send('refill', 'set', { enabled: on }, (options) =>
+      const answer = await commands.send('refill', 'set', { enabled: on }, (options) =>
         setPrinterRefill(printerId, on, {
           ...options,
           onWaiting: () => setTold({ text: 'Sent to the printer. Waiting for it to answer.', warn: false }),
         }),
       )
-      setTold({ text: `Sent to ${printerName}. It does not confirm this, so its report is read again.`, warn: false })
+      setTold({
+        text: answer.replies[0]?.confirmed
+          ? `${printerName} confirmed it. Its report is read again.`
+          : `Sent to ${printerName}. It did not confirm this, so its report is read again.`,
+        warn: false,
+      })
       const fresh = await commands.track(async (signal) => {
         await pause(refillReread.ms, signal)
         return getPrinterRefill(printerId, signal)
@@ -103,11 +109,13 @@ function RefillSwitch({
         ref={toggle}
         size="sm"
         checked={enabled}
-        disabled={busy || asking}
+        disabled={asking}
+        aria-disabled={busy || undefined}
         aria-busy={busy}
         aria-labelledby={labelledBy}
-        className="self-center"
+        className="self-center aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         onCheckedChange={() => {
+          if (busy) return
           setTold(null)
           setAsking(true)
         }}

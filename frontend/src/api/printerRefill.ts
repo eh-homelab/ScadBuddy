@@ -52,8 +52,8 @@ export async function getPrinterRefill(printerId: string, signal?: AbortSignal):
 }
 
 /**
- * How long after the switch's answer the card reads the printer's report again. The printer sends
- * no reply to the command, and Bambu Studio keeps its own state for `HOLD_TIME_3SEC` after a send
+ * How long after the switch's answer the card reads the printer's report again. Bambu Studio waits
+ * for no reply to the command, and keeps its own state for `HOLD_TIME_3SEC` after a send
  * before it believes the report again (`src/slic3r/GUI/DeviceManager.cpp` at 9d78c04, cfg bit 18),
  * so a read at once can still show the old state. Tests set it to 0.
  */
