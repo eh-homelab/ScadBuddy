@@ -190,7 +190,8 @@ const SPOOL_LISTS = [
     return answer?.ok && Array.isArray(answer.body?.trays) ? answer.body.trays.map((tray) => tray.id) : undefined
   }],
   ['home-return:', async () => {
-    // An offered spool asks nothing else (src/lib/needsYou.ts `needsYouItems`).
+    // An offered spool asks nothing else (src/lib/needsYou.ts `needsYouItems`). Core lists an
+    // unknown tray's offer while that tray is unknown (tools/go/core/internal/spooloffers `holds`).
     const [answer, offers] = await Promise.all([call(`${FILAMENT}/spools?awaiting_home=true`), spoolOffers()])
     if (!answer?.ok || !Array.isArray(answer.body) || !offers) return undefined
     const offered = new Set(offers.map((offer) => offer.spool.id))

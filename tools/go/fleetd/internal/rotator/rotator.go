@@ -31,6 +31,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/remotecontrol"
 )
 
 const (
@@ -98,6 +99,9 @@ type Options struct {
 	// Commands runs a person's tmux commands (#9413): WatchRescans calls it after each read of
 	// the machine's rescan, with how many commands core says wait. nil runs none.
 	Commands func(ctx context.Context, waiting int64)
+	// RemoteFolders keeps a Remote Control server in each folder core lists (#11804): WatchRescans calls
+	// it after each read of the machine's rescan. nil keeps none.
+	RemoteFolders func(ctx context.Context, folders *[]remotecontrol.Folder)
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }

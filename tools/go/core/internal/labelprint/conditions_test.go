@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
 var pollNow = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
@@ -333,8 +336,83 @@ func TestAFailedPollDropsTheConditionsNoPollSawWithinStaleAfter(t *testing.T) {
 	if got := storedConditions(t, s.Pool, StoredServer); len(got) != 0 {
 		t.Fatalf("a failed poll past StaleAfter kept %v", got)
 	}
-	if got := storedConditions(t, s.Pool, "other"); len(got) != 1 {
-		t.Fatalf("a poll of one server dropped another's: %v", got)
+	if got := storedConditions(t, s.Pool, "other"); len(got) != 0 {
+		t.Fatalf("the stale conditions of a server that is not polled stay: %v", got)
+	}
+}
+
+// A server that is no longer polled: its rows go once they are stale, and a page that follows
+// the list hears it (#11374).
+func TestTheStaleConditionsOfAnUnpolledServerPublishTheirEnd(t *testing.T) {
+	pool := testdb.New(t)
+	now := time.Now()
+	for server, seen := range map[string]time.Time{"gone": now.Add(-StaleAfter - time.Second), "polled": now} {
+		if _, err := ReplaceConditions(t.Context(), pool, server, seen, []Condition{{Queue: "Zebra", Kind: KindPaused}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hub := bus.NewHub(pool, nil)
+	t.Cleanup(hub.Close)
+	sub, err := hub.Subscribe(bus.Options{Transport: "ws", Limit: 8, Keep: func(n *bus.Notice) bool {
+		return n.Event != nil && slices.Contains(n.Event.Topics(), "needs-you:"+NeedsYouSource)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go RunDropStale(ctx, pool, time.Minute)
+	if it, ok := sub.Next(t.Context(), 10*time.Second); !ok || it.Notice == nil {
+		t.Fatalf("no needs_you.changed: %+v", it)
+	}
+	if gone, polled := storedConditions(t, pool, "gone"), storedConditions(t, pool, "polled"); len(gone) != 0 || len(polled) != 1 {
+		t.Fatalf("stored: gone %v, polled %v", gone, polled)
+	}
+}
+
+// A stale row that is deleted while a poll sees its condition again is written again.
+func TestReplaceConditionsKeepsAConditionWhoseStaleRowGoesBesideIt(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := t.Context()
+	conds := []Condition{{Queue: "Zebra", Kind: KindPaused}}
+	if _, err := ReplaceConditions(ctx, pool, StoredServer, pollNow, conds); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM label_print_conditions`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReplaceConditions(ctx, pool, StoredServer, pollNow.Add(StaleAfter+time.Minute), conds)
+		done <- err
+	}()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var waits bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		if waits {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the write did not wait for the delete")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := storedConditions(t, pool, StoredServer); len(got) != 1 {
+		t.Fatalf("stored %v", got)
 	}
 }
 

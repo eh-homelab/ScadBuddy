@@ -35,7 +35,7 @@ type shells struct {
 
 func newShells(t *testing.T) *shells {
 	t.Helper()
-	f := newFilesAPIIn(t, "fleet,fleet-files,fleet-logins,credentials")
+	f := newFilesAPIIn(t, "fleet,fleet-files,fleet-logins,credentials,approvals")
 	l := &logins{api: f.api, token: f.fleetToken}
 	l.cookie = l.person(alice)
 	l.storePublicURL()

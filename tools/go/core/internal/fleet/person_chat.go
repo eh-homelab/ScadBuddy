@@ -124,7 +124,7 @@ func (f *Files) channelsOf(ctx context.Context, session string) ([]chatChannel, 
 		if err == nil && seq != nil {
 			m.Seq, m.SentAt, m.Text, m.From.Handle, m.Channel = *seq, *at, *text, *handle, &c.Name
 			if let {
-				m.Text = shownPreview(m.Text)
+				m.Text = shownPreview(ctx, m.Text)
 			}
 			c.Last = &m
 		}

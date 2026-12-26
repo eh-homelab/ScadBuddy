@@ -54,7 +54,7 @@ func (r *runner) shellPane(ctx context.Context, id string, s shellFrame, cols, r
 	if dir = tmuxcmd.InHome(r.o.Home, dir); dir == "" {
 		return pane, "outside-home"
 	}
-	args := append([]string{"new-session", "-d", "-s", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows), "-c", dir, "--"},
+	args := append([]string{"new-session", "-d", "-s", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows), "-c", tmux.StartDir(dir), "--"},
 		r.o.ShellCommand(id)...)
 	if _, err := r.o.Tmux.Run(ctx, nil, args...); err != nil {
 		slog.Warn("fleetd: starting a shell's tmux session failed", "shell", id, "err", err)

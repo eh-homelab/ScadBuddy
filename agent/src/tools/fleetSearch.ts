@@ -38,7 +38,8 @@ export const fleetSearchTools = [
         signal: ctx.signal,
       })
       await notGranted(answer, asker)
-      if ((await answer).response.status === 404 && ((await answer).error as { reason?: unknown } | undefined)?.reason === undefined) {
+      const { response, error } = await answer
+      if (response.status === 404 && (error as { reason?: unknown } | undefined)?.reason === undefined) {
         throw new ToolError('this server does not serve the search (core area fleet-files)', 404)
       }
       return json(await ok(answer, "search the fleet's transcripts"))

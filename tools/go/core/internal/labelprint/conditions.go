@@ -166,7 +166,8 @@ func clip(s string) string {
 // keeps its since, except a job_waiting whose job is another one; each row's updated_at is
 // now. A row is written only where it changes, and the table's triggers publish
 // needs_you.changed once per transaction for an insert, a delete, or a change of detail or
-// since: a poll that finds the set as it was publishes nothing.
+// since: a poll that finds the set as it was publishes nothing. The stored rows are read FOR
+// UPDATE, so a DropStale beside it either leaves them or is done before the read.
 func ReplaceConditions(ctx context.Context, pool *pgxpool.Pool, server string, now time.Time, conds []Condition) (bool, error) {
 	now = now.UTC().Truncate(time.Microsecond)
 	tx, err := pool.Begin(ctx)
@@ -183,7 +184,7 @@ func ReplaceConditions(ctx context.Context, pool *pgxpool.Pool, server string, n
 		detail string
 		since  time.Time
 	}
-	rows, err := tx.Query(ctx, `SELECT queue, kind, detail, since FROM label_print_conditions WHERE server = $1`, server)
+	rows, err := tx.Query(ctx, `SELECT queue, kind, detail, since FROM label_print_conditions WHERE server = $1 FOR UPDATE`, server)
 	if err != nil {
 		return false, err
 	}
@@ -290,11 +291,11 @@ func (s *Service) jobWait(ctx context.Context) (time.Duration, error) {
 // Poll reads the server's queues and unfinished jobs, and makes their conditions the stored
 // set of server (the row key of the server in the stored setting, StoredServer). It says how
 // many conditions there are and whether the set changed. A failed read keeps the stored set,
-// but deletes the conditions of server that no poll saw within StaleAfter (DropStale).
+// but deletes the conditions that no poll saw within StaleAfter (DropStale).
 func (s *Service) Poll(ctx context.Context, server string, now time.Time) (n int, changed bool, err error) {
 	defer func() {
 		if err != nil && !errors.Is(err, errReplace) {
-			if _, dropErr := DropStale(ctx, s.Pool, server, now); dropErr != nil {
+			if _, dropErr := DropStale(ctx, s.Pool, now); dropErr != nil {
 				err = errors.Join(err, dropErr)
 			}
 		}
@@ -327,12 +328,35 @@ func (s *Service) Poll(ctx context.Context, server string, now time.Time) (n int
 // errReplace marks a failed write of the set, after which Poll drops nothing.
 var errReplace = errors.New("the stored conditions")
 
-// DropStale deletes the conditions of server that no poll saw within StaleAfter of now, and
-// says whether it deleted any. The table's triggers publish needs_you.changed for them.
-func DropStale(ctx context.Context, pool *pgxpool.Pool, server string, now time.Time) (bool, error) {
-	tag, err := pool.Exec(ctx, `DELETE FROM label_print_conditions WHERE server = $1 AND updated_at < $2`,
-		server, now.UTC().Add(-StaleAfter))
+// DropStale deletes the conditions, of any server, that no poll saw within StaleAfter of now,
+// and says whether it deleted any. The table's triggers publish needs_you.changed for them. A
+// row that a poll or another replica holds is skipped.
+func DropStale(ctx context.Context, pool *pgxpool.Pool, now time.Time) (bool, error) {
+	tag, err := pool.Exec(ctx, `DELETE FROM label_print_conditions WHERE (server, queue, kind) IN (
+		SELECT server, queue, kind FROM label_print_conditions WHERE updated_at < $1 FOR UPDATE SKIP LOCKED)`,
+		now.UTC().Add(-StaleAfter))
 	return tag.RowsAffected() > 0, err
+}
+
+// RunDropStale calls DropStale at once and then each every, until ctx ends. Core runs it
+// whether or not a server is polled: the conditions of a server whose polls stopped (the area
+// off, Temporal down) go stale with no poll to delete them, and a page that is open reads the
+// list again on the needs_you.changed of their delete.
+func RunDropStale(ctx context.Context, pool *pgxpool.Pool, every time.Duration) {
+	for {
+		dropped, err := DropStale(ctx, pool, time.Now())
+		switch {
+		case err != nil && ctx.Err() == nil:
+			slog.WarnContext(ctx, "the stale label printer conditions could not be deleted; trying again", "error", err.Error())
+		case dropped:
+			slog.InfoContext(ctx, "label printer conditions that no poll saw lately were deleted", "after", StaleAfter.String())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
 }
 
 func (s *Service) serveConditions(w http.ResponseWriter, r *http.Request) {
