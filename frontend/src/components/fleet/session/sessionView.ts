@@ -131,11 +131,10 @@ const WORK_DIRS = new Set(['scratchpad', 'tasks'])
 
 /**
  * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cargo `target`, or, outside a git
- * checkout, an unpacked Zig release (a `lib/std/std.zig`, as its binary may be too large to be here) or a Go vendor dir (a
- * `modules.txt` with only dirs named for a host beside it). It hides none that fleetd uploads
- * (`tools/go/fleetd/internal/discover/checkout.go`, #11595), so a dir that only a file's content tells from a person's own
- * stays: a cache's `CACHEDIR.TAG` counts only with a signature in it. The vectors that both tests read:
- * `tools/go/fleetd/testdata/made-again-vectors.json`.
+ * checkout, an unpacked Zig release (a `lib/std/std.zig`, as its binary may be too large to be here). It hides none that
+ * fleetd uploads (`tools/go/fleetd/internal/discover/checkout.go`, #11595), so a dir that only a file's content tells from a
+ * person's own stays: a cache by the signature in its `CACHEDIR.TAG`, and a Go vendor dir by the modules in its `modules.txt`.
+ * The vectors that both tests read: `tools/go/fleetd/testdata/made-again-vectors.json`.
  */
 export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<string> {
   const caches = new Set<string>()
@@ -145,17 +144,11 @@ export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<stri
     if (git?.[1]) checkouts.add(git[1])
   }
   const inCheckout = (dir: string) => dir.split('/').some((_, i, names) => checkouts.has(names.slice(0, i + 1).join('/')))
-  // Beside its modules.txt a Go vendor dir holds only dirs named for a host.
-  const isGoVendor = (dir: string) => {
-    const inside = files.filter(({ path }) => path.startsWith(`${dir}/`)).map(({ path }) => path.slice(dir.length + 1))
-    return inside.length > 1 && inside.every((path) => path === 'modules.txt' || /^[^/]+\.[a-z]+\//.test(path))
-  }
   for (const { path } of files) {
     const dir = path.slice(0, path.lastIndexOf('/'))
     if (dir.includes('/') && path.endsWith('/target/.rustc_info.json')) caches.add(dir)
     const zig = path.endsWith('/lib/std/std.zig') ? path.slice(0, -'/lib/std/std.zig'.length) : ''
     if (zig.includes('/') && !inCheckout(zig)) caches.add(zig)
-    if (dir.includes('/') && path.endsWith('/modules.txt') && !inCheckout(dir) && isGoVendor(dir)) caches.add(dir)
   }
   const isMadeAgain = (path: string) => {
     const dirs = path.split('/').slice(0, -1)
