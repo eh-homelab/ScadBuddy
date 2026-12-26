@@ -185,6 +185,9 @@ async def test_a_range_is_read_without_the_rest(s3: S3Settings) -> None:
         key = await backend.upload("library", b"0123456789", name="a.3mf", scope=SCOPE)
         assert await backend.download_range(key, 2, 3) == b"234"
         assert await backend.download_range(key, 7, 3) == b"789"
+        # An object shorter than its row says (#11480): S3 answers 416 past its end.
+        assert await backend.download_range(key, 8, 5) == b"89"
+        assert await backend.download_range(key, 10, 3) == b""
         with pytest.raises(BlobMissingError):
             await backend.download_range(MISSING, 0, 1)
     finally:

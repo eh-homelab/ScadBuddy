@@ -480,7 +480,8 @@ async def test_a_put_waits_for_its_copy_while_many_still_run(
 async def test_a_copy_beside_a_put_that_fails_is_logged_and_the_put_stands(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Whatever the copy raises: no caller waits for it, so its log line is all there is."""
+    """Whatever the copy raises: no caller reads its exception, so its log line is all
+    there is."""
     worker, _ = _process(tmp_path / "remote", tmp_path / "shared", pool)
     assert worker.downloads is not None
 
@@ -492,6 +493,31 @@ async def test_a_copy_beside_a_put_that_fails_is_logged_and_the_put_stands(
     with (tmp_path / "staged").open("w+b") as staged:
         staged.write(data)
         ref = await worker.put("piece", staged, name="p", scope=SCOPE)
+    await _settled(worker)
+    assert "could not keep an uploaded blob" in caplog.text
+    assert await worker.read(ref) == data
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize("as_file", [False, True])
+async def test_a_copy_after_a_put_that_fails_is_logged_and_the_put_stands(
+    tmp_path: Path,
+    pool: Pool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    as_file: bool,
+) -> None:
+    """#11698: bytes, and a stream with no file under it, are copied after the upload."""
+    worker, _ = _process(tmp_path / "remote", tmp_path / "shared", pool)
+    assert worker.downloads is not None
+
+    def broken(_sha256: str, _source: object) -> None:
+        raise RuntimeError("not an OSError")
+
+    monkeypatch.setattr(worker.downloads, "keep_file" if as_file else "put", broken)
+    data = os.urandom(1 << 16)
+    ref = await worker.put("piece", io.BytesIO(data) if as_file else data, name="p", scope=SCOPE)
+    # A failure the task keeps to itself is raised here.
     await _settled(worker)
     assert "could not keep an uploaded blob" in caplog.text
     assert await worker.read(ref) == data
