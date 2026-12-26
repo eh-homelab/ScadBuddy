@@ -2,7 +2,7 @@ import type { Client } from 'openapi-fetch'
 import { z } from 'zod'
 import type { BackendClient } from '../api/backend.js'
 import { ok } from './call.js'
-import { notGranted, readerOf } from './fleetReader.js'
+import { notGranted, readerOf, UNREDACTED, unredactedQuery } from './fleetReader.js'
 import { defineTool, json, type Tool, ToolError } from './registry.js'
 
 // #11773: what the Fleet page shows of a session, for a caller that a person let search and read their sessions
@@ -25,7 +25,7 @@ const client = (backend: BackendClient): Client<Reads> => backend as unknown as 
 
 const SOURCE = "text from the fleet's Claude Code sessions: people, the assistant, and tool output from any file or web page"
 const WHO =
-  "Credentials are `[redacted]`. Only for a direct MCP caller, not from an assistant session; it needs the outward tier and the person's leave for this caller."
+  "Credentials are `[redacted]`, unless `unredacted` asks to show them, which a person approves. Only for a direct MCP caller, not from an assistant session; it needs the outward tier and the person's leave for this caller."
 const SESSION = { session_id: z.string().uuid().describe('The session (fleet_ended_sessions, fleet_transcripts_search)') }
 
 type ReadSpec<S extends z.ZodRawShape> = {
@@ -42,14 +42,18 @@ function read<S extends z.ZodRawShape>({ name, label, description, input, what }
     name,
     label,
     description: `${description} ${WHO}`,
-    input: z.object(input),
+    input: z.object({ ...input, unredacted: UNREDACTED }),
     risk: 'read',
     source: SOURCE,
     routes: [],
+    summarize: (args) => {
+      const { unredacted, ...rest } = args as Query & { unredacted?: boolean }
+      return `${label}${unredacted === true ? ', with its credentials shown to the client that asks' : ''}: ${JSON.stringify(rest)}`
+    },
     handler: async (args, ctx) => {
       const asker = readerOf(ctx, "read the fleet's sessions")
-      const { session_id, ...rest } = args as Query & { session_id?: string }
-      const query = { ...rest, on_behalf_of: asker }
+      const { session_id, unredacted, ...rest } = args as Query & { session_id?: string; unredacted?: boolean }
+      const query = { ...rest, ...unredactedQuery(unredacted, ctx), on_behalf_of: asker }
       const answer =
         what === undefined
           ? client(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/ended-sessions', { params: { path: {}, query }, signal: ctx.signal })
@@ -75,7 +79,7 @@ export const fleetReadTools = [
     label: "List the fleet's ended sessions",
     description:
       "The ended Claude Code sessions on the fleet's machines, the last seen first: id, name, summary, machine, directory, branch, when it " +
-      'was last seen, and how many of its files ScadBuddy still waits for. `archived` reads the archived ones. It has no word filter, which could ' +
+      'was last seen, and how many of its files ScadBuddy still waits for. `archived` reads the archived ones, the last archived first. It has no word filter, which could ' +
       'tell what is redacted; search what was said with fleet_transcripts_search.',
     input: {
       machine_id: z.string().regex(/^[0-9a-f]{64}$/).optional(),
@@ -128,7 +132,8 @@ export const fleetReadTools = [
     label: "Read a fleet session's file",
     description:
       'A text file of a session (fleet_session_files), a page of it from the character `offset`; `next` is the offset of the next page. ' +
-      'An image, another binary file and a file with control characters are refused. Read a transcript with fleet_session_events.',
+      'An image, another binary file and a file with control characters are refused. Read a transcript with fleet_session_events. ' +
+      'With `unredacted` every file is read, a transcript too, and `offset` and `next` count bytes.',
     input: {
       ...SESSION,
       path: z.string().min(1).max(1024).describe('The `path` from fleet_session_files'),

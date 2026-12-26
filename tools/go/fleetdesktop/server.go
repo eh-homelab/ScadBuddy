@@ -82,6 +82,11 @@ func (s *Server) person(route string, next func(http.ResponseWriter, *http.Reque
 		telemetry.SetRoute(r.Context(), route)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// The header is worth what its sender is: a client whose certificate the server's CA signed (ServerTLS).
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			problem(w, http.StatusUnauthorized, "no-caller", "")
+			return
+		}
 		owner := r.Header.Get(PrincipalHeader)
 		if owner == "" {
 			problem(w, http.StatusUnauthorized, "no-person", "")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,7 +40,7 @@ type desktopPod struct {
 	typed  chan string
 }
 
-func newDesktopPod(t *testing.T) *desktopPod {
+func newDesktopPod(t *testing.T, files *serviceFiles) *desktopPod {
 	t.Helper()
 	p := &desktopPod{open: map[string]string{}, typed: make(chan string, 16)}
 	mux := http.NewServeMux()
@@ -127,8 +128,7 @@ func newDesktopPod(t *testing.T) *desktopPod {
 			}
 		}
 	}))
-	p.Server = httptest.NewServer(mux)
-	t.Cleanup(p.Close)
+	p.Server = files.serve(mux)
 	return p
 }
 
@@ -139,8 +139,9 @@ type desktops struct {
 
 func newDesktops(t *testing.T) *desktops {
 	t.Helper()
-	pod := newDesktopPod(t)
-	d := &desktops{logins: newLogins(t, withDesktopURLs(pod.URL)), pod: pod}
+	files := newServiceFiles(t)
+	pod := newDesktopPod(t, files)
+	d := &desktops{logins: newLogins(t, withDesktopURLs(pod.URL, files.dir(x509.ExtKeyUsageClientAuth))), pod: pod}
 	d.storePublicURL()
 	d.settingOn(fleet.DesktopsSetting)
 	return d
@@ -221,7 +222,11 @@ func TestTheFleetsMachinesAreSavedDesktops(t *testing.T) {
 	expect(t, d.as(other, "POST", "/connections", theirs).body["reason"], "unknown-machine")
 	d.settingOn(fleet.TmuxAnyPersonSetting)
 	expect(t, len(d.connections(other)), 1)
-	expect(t, d.as(other, "POST", "/connections", theirs).status, 200)
+	made := d.as(other, "POST", "/connections", theirs)
+	expect(t, made.status, 200)
+	// Shared no more, what they kept of it saves nothing new.
+	d.sql(`DELETE FROM settings WHERE name = $1`, fleet.TmuxAnyPersonSetting)
+	expect(t, d.as(other, "POST", "", rdpTo("save", map[string]any{"id": made.body["id"]})).body["reason"], "unknown-machine")
 }
 
 func TestATypedHostIsKeptAsAConnection(t *testing.T) {
@@ -373,9 +378,11 @@ func TestADesktopTakesInputFromThePage(t *testing.T) {
 }
 
 func TestAnOpenTriesThePodsInTurn(t *testing.T) {
-	full, free := newDesktopPod(t), newDesktopPod(t)
+	files := newServiceFiles(t)
+	full, free := newDesktopPod(t, files), newDesktopPod(t, files)
 	full.refuse, full.status = "too-many-desktops", 503
-	l := newLogins(t, withDesktopURLs(strings.Join([]string{full.URL, "http://127.0.0.1:1", " ", "ftp://x", free.URL + "/"}, ",")))
+	l := newLogins(t, withDesktopURLs(strings.Join([]string{full.URL, "https://127.0.0.1:1", " ", "http://x", free.URL + "/"}, ","),
+		files.dir(x509.ExtKeyUsageClientAuth)))
 	d := &desktops{logins: l, pod: free}
 	d.settingOn(fleet.DesktopsSetting)
 	for range 6 {

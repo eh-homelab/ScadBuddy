@@ -84,14 +84,33 @@ Its status shows under the button, with fleetd's reason when it fails, and links
 machine reported the session.
 
 The assistant and a ScadBuddy MCP client do the same with tools
-([#11773](https://github.com/eh-homelab/ScadBuddy/issues/11773)). `fleet_machines` and
-`fleet_sessions_list` read. `fleet_session_start`, `fleet_session_send`, `fleet_session_adopt`, `fleet_session_restart`,
-`fleet_session_copy`, `fleet_continue`, `fleet_machine_rescan`, `fleet_session_refresh`, `fleet_session_archive`
-and `fleet_session_summary` act, and `fleet_action_get` reads
+([#11773](https://github.com/eh-homelab/ScadBuddy/issues/11773)). `fleet_machines`, `fleet_sessions_list` and
+`fleet_shells_list` read. `fleet_session_start`, `fleet_session_send`, `fleet_session_adopt`, `fleet_session_restart`,
+`fleet_session_copy`, `fleet_continue`, `fleet_machine_rescan`, `fleet_session_refresh`, `fleet_session_archive`,
+`fleet_session_summary`, `fleet_shell_open`, `fleet_command_run` and `fleet_shell_stop` act, and `fleet_action_get` reads
 how one ended. A person approves each action in the UI, where the pending action shows the machine and the whole
 input. The setting `person_routes_also_allow` must name `delegated`, the action's own setting must be on, and the person
-who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). No tool
-reads or changes a login, a grant or a setting. The tools for a remote desktop are in [`fleet-desktops.md`](fleet-desktops.md).
+who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). The shells
+and commands are for a direct MCP client only, not for an assistant session
+([fleet-shell.md](fleet-shell.md)). The tools for a remote desktop
+([fleet-desktops.md](fleet-desktops.md)) are for a direct MCP client only too. No tool
+reads or changes a login, a grant or a setting.
+
+### Remote Control in a machine's folders
+
+"Remote Control" on a machine's row ([#11754](https://github.com/eh-homelab/ScadBuddy/issues/11754),
+`components/fleet/RemoteFoldersControl.tsx`) lists the folders in which the machine's fleetd keeps a `claude
+remote-control` server running, so that sessions can be started there from claude.ai. A person adds one of the
+machine's known folders and picks where new sessions work: in the folder, or each in a git worktree of its own.
+It takes the rules of "New session" (`fleet_tmux_spawn`, and the machine's person); a removal needs no setting.
+
+- fleetd starts a server that stopped again. It leaves alone one that a person started in the same folder, and
+  starts its own once that one stops.
+- It answers no prompt. When Claude Code asks whether to trust the folder, or to turn on Remote Control, the page
+  says so with the `tmux attach` line to run on the machine.
+- When the machine's login changes, it waits until every session of a server is idle, restarts the server under
+  the new account, and opens those sessions again. Each keeps its history and gets a new claude.ai link.
+- A removed folder loses its server once the sessions are idle.
 
 ### The Fleet page's session list
 

@@ -21,6 +21,7 @@ const spoolSettle = time.Minute
 //     once spoolSettle has passed.
 //   - A spool offered for the dry box that emptied (#11554), at once, with the label of the
 //     button that accepts it. An offered spool's own dry box question is not listed.
+//     An offer for an unknown tray counts too: spooloffers lists it while that tray is unknown.
 func (s *Store) waitingSpools(ctx context.Context, newerThan time.Time) ([]waitingRequest, error) {
 	out := []waitingRequest{}
 	offered := []string{}

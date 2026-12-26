@@ -85,3 +85,26 @@ it('reads again after a failed read when a signal came while it was out (#9451)'
   expect(calls).toBe(2)
   expect(result.current.error).toBeUndefined()
 })
+
+it('reads the shown events again, older ones too, when `unredacted` changes (#11815)', async () => {
+  const asked: string[] = []
+  server.use(
+    http.get(EVENTS, ({ request }) => {
+      const query = new URL(request.url).searchParams
+      const from = query.get('before') ?? query.get('after')
+      asked.push(`${from}${query.has('unredacted') ? ' unredacted' : ''}`)
+      if (from === 'end') return answer([3], { prev: '0:2', earlier: true, next: '0:3' })
+      if (query.has('before')) return answer([2], { prev: '0:1', earlier: true, next: '0:2', more: true })
+      return from === '0:1' ? answer([2], { next: '0:2', more: true }) : answer([3], { next: '0:3' })
+    }),
+  )
+  const { result, rerender } = renderHook(({ unredacted }) => useTranscript('s', undefined, 0, unredacted), { initialProps: { unredacted: false } })
+  await waitFor(() => expect(cursors(result.current.events)).toEqual(['0:3']))
+  act(() => result.current.readOlder())
+  await waitFor(() => expect(cursors(result.current.events)).toEqual(['0:2', '0:3']))
+  act(() => rerender({ unredacted: true }))
+  await waitFor(() => expect(asked).toEqual(['end', '0:2', '0:1 unredacted', '0:2 unredacted']))
+  await waitFor(() => expect(result.current.busy).toBe(false))
+  expect(cursors(result.current.events)).toEqual(['0:2', '0:3'])
+  expect(result.current.earlier).toBe(true)
+})

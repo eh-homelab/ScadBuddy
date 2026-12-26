@@ -160,7 +160,7 @@ func TestRedactStripsCredentialShapes(t *testing.T) {
 
 // A text past its cap is cut on a rune boundary and marked.
 func TestCapTextCutsOnARune(t *testing.T) {
-	text, cut := capText(strings.Repeat("é", 10), 5)
+	text, cut := capText(Redact, strings.Repeat("é", 10), 5)
 	if !cut || text != "éé" {
 		t.Fatalf("%q %v", text, cut)
 	}

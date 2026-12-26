@@ -18,6 +18,7 @@ type shape struct {
 	keep int
 }
 
+// shapes start with the key block and end with the key and its value (atBreak).
 var shapes = []shape{
 	{pattern: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)},
 	{pattern: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{16,}`)},

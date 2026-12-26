@@ -36,6 +36,7 @@ type rig struct {
 	failed             string
 	lost               bool
 	overwriteOnObserve bool
+	overwriteOnReveal  bool
 
 	// runs is what GitHub lists as failed, and ran the runs it reads one by one.
 	runs               []ghsecrets.Run
@@ -112,6 +113,10 @@ func (c *fakeCore) Claim(context.Context) ([]sbfleet.Target, error) {
 
 func (c *fakeCore) Credential(_ context.Context, id string, at *time.Time) (sbfleet.Revealed, error) {
 	(*rig)(c).call("credential %s %s", id, shown(at))
+	if c.overwriteOnReveal {
+		c.target.GitHub.OverwrittenAt, c.target.GitHub.Wants = ptr(c.now), nil
+		return sbfleet.Revealed{}, sbfleet.ErrNotWanted
+	}
 	return c.next, c.coreErr
 }
 
@@ -251,6 +256,19 @@ func TestASecretSomeoneElseWroteIsNotReplaced(t *testing.T) {
 	r.want(r.step())
 }
 
+func TestAnOverwriteThatCoreFindsAtTheRevealIsLogged(t *testing.T) {
+	r := newRig(t)
+	r.held()
+	r.target.GitHub.Wants = ptr("credential-cooling-down")
+	r.overwriteOnReveal = true
+	r.want(r.step(), "read "+widgets, "observed t1 01:00:00", "credential t1 01:00:00", "observed t1 01:00:00")
+	if n := strings.Count(r.logs.String(), "someone else wrote the secret"); n != 1 {
+		t.Fatalf("warned %d times: %s", n, r.logs.String())
+	}
+	r.now = r.now.Add(time.Hour)
+	r.want(r.step())
+}
+
 func TestADeletedSecretIsObservedAsGone(t *testing.T) {
 	r := newRig(t)
 	r.held()
@@ -320,7 +338,10 @@ func TestAFailureIsToldToCoreAndWaits(t *testing.T) {
 func TestCoresRefusals(t *testing.T) {
 	r := newRig(t)
 	r.coreErr = sbfleet.ErrNotWanted
-	r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone")
+	r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone", "observed t1 gone")
+	if strings.Contains(r.logs.String(), "someone else") {
+		t.Fatalf("a target that wants nothing is logged as overwritten: %s", r.logs.String())
+	}
 	// A write that core did not record is written again: core keeps it pending.
 	r.coreErr, r.recordErr = nil, errors.New("core answered 503")
 	r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone", "set "+widgets, "read "+widgets,

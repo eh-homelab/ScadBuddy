@@ -19,6 +19,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/claudecreds"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/remotecontrol"
 )
 
 // RescanState is core's answer about the machine's rescan.
@@ -31,6 +32,9 @@ type RescanState struct {
 	Commands int64 `json:"commands"`
 	// Login is a person's say over the machine's login (choice.go); an older core leaves it out.
 	Login *LoginSay `json:"login"`
+	// RemoteFolders are the folders where fleetd keeps a Remote Control server (#11804); nil from an
+	// older core, which reads as "not known", not as none.
+	RemoteFolders *[]remotecontrol.Folder `json:"remote_folders"`
 }
 
 // RescanCore is core's rescan routes for one machine.
@@ -140,6 +144,9 @@ func (r *Rotator) WatchRescans(ctx context.Context, core RescanCore, capture fun
 		missing, failing = false, false
 		if r.o.Commands != nil {
 			r.o.Commands(ctx, st.Commands)
+		}
+		if r.o.RemoteFolders != nil {
+			r.o.RemoteFolders(ctx, st.RemoteFolders)
 		}
 		r.hear(ctx, core, st.Login)
 		if st.Seq <= st.DoneSeq {

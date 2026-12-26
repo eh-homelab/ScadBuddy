@@ -1042,12 +1042,14 @@ The folders of a machine in which its fleetd keeps a `claude remote-control` ser
 The agent service passes no `person` route, so the assistant's fleet tools (#9454, #11773) have routes of
 their own (`internal/fleet/assistant_actions.go`, class `crud.agent`, area `fleet-logins`). They answer only
 while `person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the
-setting); a read of an action already asked for needs no setting.
+setting); a read of an action already asked for needs no setting, but a read of a command's output does.
 
 - `GET /fleet/machines`: `{spawn, machines: [{machine_id, hostname, os, last_seen, live, dirs}]}`. `live` is a
   report within `machineOnlineFor`.
 - `GET /fleet/sessions?machine_id=&limit=`: the live sessions, with the uploads that still wait and no
-  transcript.
+  transcript. `GET /fleet/shells?asked_by_kind=&asked_by_id=&machine_id=&limit=`: the recorded shells that the asker's
+  own approved actions opened, or for a signed-in browser what the page shows that person, with no command and no
+  output.
 - `POST /fleet/actions {tool, asked_by, …}`: does nothing. `assistantTable` names each tool with the fields it
   takes (another field is a 422), the settings it needs, and the page's handler that runs it. The ask makes a
   pending action in `ai_approvals` that shows the machine's hostname and the whole input. A text or a directory
@@ -1059,10 +1061,9 @@ setting); a read of an action already asked for needs no setting.
   the audit's label names the assistant and its approver (`auth.Caller.Via`). Another tool or input is 409
   `approval-mismatch`. An approval by another agent is 403 `approval-not-a-person`. One from a browser that is
   not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
-  `approver-signed-out`; an action whose page route sets no `PersonAlso` (the summary) never takes it.
+  `approver-signed-out`; an action whose page route sets no `PersonAlso` (the shells, the summary) never takes it.
 - `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
   `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
-
 - `GET /fleet/actions/{id}/picture?desktop_id=&asked_by_kind=&asked_by_id=`: `{desktop, until, jpeg}`, a remote
   desktop as it is now, base64, for the asker of an approved `fleet_desktop_look` until its `until`
   (`desktopLookFor`), else 409 `look-over`.
@@ -1072,11 +1073,20 @@ a page's handler. `fleet_desktop_look` answers the approver's open desktops. `fl
 `fleet_desktop_press` and `fleet_desktop_click` take a `desktop_id` that a look of the same asker showed (404
 `unknown-desktop`), so that the approver reads the machine's address and not only an id. They audit
 `fleet.desktop-look` and `fleet.desktop-input`, with a text's length and SHA-256 only. None opens a desktop or
-takes a password.
+takes a password. Who may ask and who releases it are as for a shell (below).
 
 An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
 handler runs. A refusal by the handler changed nothing, so it gives the approval back. Any other failure, or a
 core that stopped, leaves it used and the action reads `unknown`. The rows go after `actionsKept`.
+
+`fleet_shell_open` and `fleet_command_run` (`assistant_shell.go`) open a recorded shell (#11495). Core opens its
+terminal with nobody at it, waits until the machine's recorder took the shell, and closes the terminal; the shell
+runs on in tmux. A shell that did not start within `startWait` is ended, so it never starts later. A command's result holds
+the end of its output, without the terminal's control sequences and with credentials redacted by their shape
+(`outputOf`, `credshape.RedactBroken`); each read is audited as `fleet.shell-output`. Whoever asks for a shell,
+a command or a stop must be signed in, a browser or an MCP client (403 `asker-signed-out`), and only a browser's own
+person releases what it asked for (403 `approver-not-asker`). The agent sends none of these for an assistant session, whose turn another browser caller may have
+written.
 
 The approval's summary holds the text only while the action can still be approved or confirmed: the confirm takes
 it out, and `clearActions` (the text expiry activity) takes it out of the others. The audit row of the decision
@@ -1388,7 +1398,9 @@ chunk of the transcripts' current generations once, the newest first, and keeps 
 `fleet_transcript_texts`: messages whole up to 32 KiB, and the start and the end of a tool call's input
 and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`) before they are kept.
 `fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
-after an hour. Both tables are derived: delete their rows and the index is built again. A deleted or
+after an hour. A row's `version` is how its texts were read (`searchTextVersion`): a run looks through the texts of an
+older version first (`renew`) and reads again those that can hold a part of a credential, whose snippet is
+`[redacted]` until then. Both tables are derived: delete their rows and the index is built again. A deleted or
 rewritten transcript is found no more at once, and the next run deletes its texts. So does
 the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
 is gone is neither indexed nor waited for. On 151 MB of
@@ -1526,7 +1538,11 @@ A person sees and uses a computer's desktop over RDP or VNC from the Fleet page
 `20261226T0301Z_fleet_desktops.sql`). The desktop service (`tools/go/fleetdesktop`) holds each
 connection and answers the picture as MJPEG; core checks the person, keeps the connections they
 saved and passes the picture and their input on. `SCADBUDDY_FLEET_DESKTOP_URL` names the service's
-pods, a comma list of base URLs in a fixed order: a desktop's id starts with its pod's place in it.
+pods, a comma list of `https` base URLs in a fixed order: a desktop's id starts with its pod's place in it.
+`SCADBUDDY_FLEET_DESKTOP_TLS_DIR` is a directory with core's client certificate (`tls.crt`, `tls.key`), by which
+the service knows core, and the CA of the service's (`ca.crt`), by which core knows the service before it
+sends a password (`desktop_tls.go`). Core reads them for each connection. Unset, the routes
+answer `desktops-unset`.
 The stored setting `fleet_desktops` gates it, off by default and changed only by a person. The routes
 are in area `fleet-logins` and take only a person signed in themselves: they set no `PersonAlso`.
 
@@ -1581,6 +1597,13 @@ without the hosts' logins. Each text is redacted, and one with a control or an i
 a credential can hide around it (`safe`); both before a text is cut (`parseFor`, `shownPreview`). `file?path=&offset=` is a session file's text, redacted whole and then cut in
 pages; a file with such a character, or that is no text, is 422 `not-text`.
 
+`unredacted=true` (#11815) shows the texts as they are: on `events` and `touches/edits` for the session's readers, on each
+of the agent's reads, and on `GET /fleet/actions/{id}` for a command's output. Nothing is withheld then, and `file` pages
+through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count bytes). Core takes it from the agent
+service as it takes `on_behalf_of`; the agent sends it only for a call that a person approved
+(`agent/src/tools/pinnedOutward.ts`). The search takes no `unredacted`:
+its index holds no credential of a shape `credshape` knows. Read around a match's `cursor` instead.
+
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
 the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,
 `name`, `summary`: the command's first line, the file, the pattern or the description; `edits`
@@ -1611,7 +1634,9 @@ The touches read also answers what the session's own transcript says of it (#118
 `fleet_session_facts`): `claude_session`, its id on claude.ai (`session_…`), from the last `bridge-session` entry, which
 Claude Code writes while Remote Control is on, and `cost_usd`, the `totalCostUSD` of the last `cost-state` entry, which it
 writes as its process ends. An entry that names another session is left out. Core reads each chunk of `transcript.jsonl` once, in order, at the
-same two moments, and `pending_chunks` counts the ones left here too. Both are null when the transcript has no such entry.
+same two moments, and `pending_chunks` counts the ones left here too. Both are null until a transcript of the
+session has such an entry; one written again as a new generation keeps the last values until its own entries replace them.
+The entries and their fields are as read in one machine's transcripts (Claude Code 2.1.358, 2026-12-25).
 
 Each commit (a transcript chunk or a file) publishes the bus event `fleet.session_files`
 `{session_id, path, generation, uploaded_bytes}` on the topic `fleet:session:<session_id>`,
@@ -1697,7 +1722,7 @@ routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, 
 `write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
 no credential). Every other `person` route, Python's among them, ignores the setting.
 No value lets a service, or a `read`, `fleet` or `transcripts` token through. `delegated` also opens
-"The assistant's start", which a person approves each time.
+"The assistant's actions", each of which a person approves.
 
 An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
 names (a JSON string). No client writes it: Python's settings route (`api/settings.py`
@@ -2286,10 +2311,10 @@ continues as new after `PollsPerRun` polls. A failed read is tried again with a 
 limit of attempts (`pollOptions`) and keeps the stored set, except the conditions no poll saw
 within `StaleAfter`, which it deletes (`DropStale`). The route lists only the conditions a poll
 saw within `StaleAfter`, so a server that stops answering, or is no longer polled, leaves none
-behind. A row that ages past `StaleAfter` publishes `needs_you.changed` when a poll deletes it
-(`DropStale`): with no poll running (Temporal down,
-or the area off, when the route answers 404), a page that is open keeps such a condition until
-it reads the list again. The conditions of a queue, by `Conditions`:
+behind. Each core also calls `DropStale` at its start and each `Every` (`RunDropStale`), without
+the area or Temporal too, so the rows of a server that no poll reads (Temporal down, or the area
+off, when the route answers 404) go as well. Their delete publishes `needs_you.changed`, on which an
+open page reads the list again. The conditions of a queue, by `Conditions`:
 
 | Kind | When | `detail` | `since` |
 |---|---|---|---|
@@ -2333,8 +2358,9 @@ that is there, and core's own record replaces a report. A record that cannot be 
 logged, and the print's answer stays the same.
 
 A print that CUPS accepts leaves no failed row, also when a proxy gave up on it first (#11435).
-Once CUPS has the whole document it prints it, so core then waits for the answer although the
-caller has gone; a caller that leaves before that still ends the send. An answer that comes after
+Once CUPS has the whole document it prints it, so from the document's last bytes on (`handover`)
+core waits for the answer although the caller has gone; a caller that leaves before that still
+ends the send. An answer that comes after
 the print's timeout counts for `lateWait` more, though the caller has had its 502. On acceptance
 core notes the attempt in `label_prints_accepted` and deletes its row (`settle`), beside the
 answer; a report that comes later, to any pod, finds the note and writes nothing. A note is kept

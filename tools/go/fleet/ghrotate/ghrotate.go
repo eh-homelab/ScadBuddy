@@ -211,16 +211,23 @@ func (w *Worker) check(ctx context.Context, t sbfleet.Target) (sbfleet.Target, *
 		w.failed(ctx, t, "read the secret", err)
 		return t, nil, false
 	}
+	out, ok := w.observed(ctx, t, seen)
+	return out, seen, ok
+}
+
+// observed tells core the secret's updated_at, seen, and logs when core finds that someone else
+// wrote the secret. It answers the target as core then sees it.
+func (w *Worker) observed(ctx context.Context, t sbfleet.Target, seen *time.Time) (sbfleet.Target, bool) {
 	out, err := w.core.Observed(ctx, t.ID, seen)
 	if err != nil {
 		w.refused(ctx, t, err)
-		return t, nil, false
+		return t, false
 	}
 	if out.GitHub.OverwrittenAt != nil {
 		w.log.WarnContext(ctx, "github targets: someone else wrote the secret, so the rotator leaves it alone",
 			"target", t.ID, "secret", secret(t).String())
 	}
-	return out, seen, true
+	return out, true
 }
 
 // set asks core for the target's credential, writes it to GitHub and records the write. seen is the
@@ -228,7 +235,9 @@ func (w *Worker) check(ctx context.Context, t sbfleet.Target) (sbfleet.Target, *
 func (w *Worker) set(ctx context.Context, t sbfleet.Target, seen *time.Time) sbfleet.Target {
 	got, err := w.core.Credential(ctx, t.ID, seen)
 	if errors.Is(err, sbfleet.ErrNotWanted) {
-		return t
+		// Core may have found someone else's write as it answered, and the refusal does not say so.
+		out, _ := w.observed(ctx, t, seen)
+		return out
 	}
 	if err != nil {
 		w.refused(ctx, t, err)

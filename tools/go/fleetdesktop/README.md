@@ -29,9 +29,10 @@ them. They are meant to run in a pod of their own, apart from the chat server (#
 
 ## Who may use it, and what it reaches
 
-- It has no login and checks no credential. It is built for core as its caller: core checks the
-  person and names them in `X-ScadBuddy-Principal`, and another person's desktop is a 404. **Its
-  network policy must admit core's pods only.**
+- Its caller is core, by mutual TLS (`tls.go`): only a client certificate of the CA in
+  `FLEETDESKTOP_TLS_DIR` reaches a desktop, and any other caller gets a 401, `/healthz` aside
+  (`tls_test.go`). Core checks the person and names them in `X-ScadBuddy-Principal`, and another person's
+  desktop is a 404. Its network policy should admit core's pods only, too.
 - A desktop may be at any unicast address but this machine, a link-local one (a cloud's metadata
   service) and the networks in `FLEETDESKTOP_DENY_NETWORKS` (`target.go` `Policy`). It dials the
   addresses it checked, so a name that changes its answer reaches nothing else, and `deskview` can
@@ -41,13 +42,15 @@ them. They are meant to run in a pod of their own, apart from the chat server (#
   the first 8 characters of its id.
 - An RDP machine's certificate is mostly self-signed. The first open accepts it and answers its
   SHA-256; an open that names a `certificate` fails with `certificate-changed` when the machine has
-  another. VNC's own password check has no certificate, and plain VNC is not encrypted.
+  another. A machine that offers only RDP's standard security, which shows no certificate, does not open
+  (`security-unsupported`). VNC's own password check has no certificate, and plain VNC is not encrypted.
 
 ## Settings
 
 | Variable | Default | |
 |---|---|---|
 | `FLEETDESKTOP_DENY_NETWORKS` | required | the cluster's pod and Service networks, a comma list |
+| `FLEETDESKTOP_TLS_DIR` | required | a directory with `tls.crt` and `tls.key`, its own, and `ca.crt`, the CA of core's client certificate, as cert-manager writes them. They are read again at each handshake |
 | `FLEETDESKTOP_LISTEN` | `:8085` | |
 | `FLEETDESKTOP_HELPER` | `/usr/local/bin/deskview` | |
 | `OTEL_*` | off | `tools/go/telemetry` |

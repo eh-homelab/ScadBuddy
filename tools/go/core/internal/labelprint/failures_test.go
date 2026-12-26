@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
@@ -180,7 +182,6 @@ func TestAPrintAcceptedAfterTheProxyGaveUpLeavesNoRow(t *testing.T) {
 			go func() { answered <- printWith(ctx, s, labelHeaders).Code }()
 			waitForPrintJob(t, f)
 			if closes {
-				time.Sleep(300 * time.Millisecond) // the client notes the request as written
 				cancel()
 			}
 			report(t, base)
@@ -293,6 +294,42 @@ func TestAnotherCallersAttemptIDDoesNotReachARow(t *testing.T) {
 	if len(got) != 2 || got[0].principal != "user:a" || got[0].detail.Error.Detail != "error of user:a" ||
 		got[1].principal != "user:b" {
 		t.Fatalf("rows %+v", got)
+	}
+}
+
+// routesAs serves the routes to principal, a signed-in person.
+func routesAs(t *testing.T, s *Service, principal string) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	for _, p := range s.Public() {
+		mux.Handle(p.Pattern, p.Handler)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), auth.Caller{Kind: auth.KindPerson, Principal: principal})))
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestAReportWithAnotherCallersAttemptIDLeavesThatCallersRow(t *testing.T) {
+	s := &Service{Pool: testdb.New(t)}
+	post := func(principal, failure string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"attempt":%q,"queue":"Q","labels":1,"error":%q,"steps":[{"step":"render","ms":1}]}`, testAttempt, failure)
+		if got := call(t, routesAs(t, s, principal), "POST", failuresPath, []byte(body)); got.status != http.StatusNoContent {
+			t.Fatalf("%d %s", got.status, got.raw)
+		}
+	}
+	post("user:a", "the error of a")
+	before := failures(t, s)
+	if len(before) != 1 || before[0].principal != "user:a" || before[0].detail.Error.Detail != "the error of a" {
+		t.Fatalf("a's row %+v", before)
+	}
+	post("user:b", "the error of b")
+	after := failures(t, s)
+	if len(after) != 2 || !reflect.DeepEqual(after[0], before[0]) ||
+		after[1].principal != "user:b" || after[1].detail.Error.Detail != "the error of b" {
+		t.Fatalf("rows %+v", after)
 	}
 }
 

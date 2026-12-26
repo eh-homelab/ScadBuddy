@@ -55,7 +55,7 @@ func onDesktop(a actionInput) map[string]string {
 
 var desktopActions = []assistantAction{
 	{
-		tool: desktopLook, takes: []string{"desktop_id"}, settings: []string{DesktopsSetting}, signedIn: true,
+		tool: desktopLook, takes: []string{"desktop_id"}, settings: []string{DesktopsSetting}, signedIn: true, own: true,
 		line: func(a actionInput) string {
 			what := "See your open remote desktops"
 			if a.Desktop != nil {
@@ -68,7 +68,7 @@ var desktopActions = []assistantAction{
 	},
 	{
 		tool: "fleet_desktop_type", needs: []string{"desktop_id", "text"}, textMax: sendTextMax,
-		settings: []string{DesktopsSetting}, signedIn: true, line: says("Type a text on your open remote desktop"),
+		settings: []string{DesktopsSetting}, signedIn: true, own: true, line: says("Type a text on your open remote desktop"),
 		request: func(a actionInput) (map[string]string, map[string]any) {
 			return onDesktop(a), map[string]any{"text": *a.Text}
 		},
@@ -76,7 +76,7 @@ var desktopActions = []assistantAction{
 	},
 	{
 		tool: "fleet_desktop_press", needs: []string{"desktop_id", "keys"},
-		settings: []string{DesktopsSetting}, signedIn: true,
+		settings: []string{DesktopsSetting}, signedIn: true, own: true,
 		line: func(a actionInput) string { return "Press " + *a.Keys + " on your open remote desktop" },
 		request: func(a actionInput) (map[string]string, map[string]any) {
 			return onDesktop(a), map[string]any{"keys": *a.Keys}
@@ -85,7 +85,7 @@ var desktopActions = []assistantAction{
 	},
 	{
 		tool: "fleet_desktop_click", needs: []string{"desktop_id", "x", "y"}, takes: []string{"button", "clicks"},
-		settings: []string{DesktopsSetting}, signedIn: true,
+		settings: []string{DesktopsSetting}, signedIn: true, own: true,
 		line: func(a actionInput) string {
 			button, clicks := clickOf(a)
 			how := "Click"

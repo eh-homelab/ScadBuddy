@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -136,7 +135,7 @@ func (c *Client) Queues(ctx context.Context) ([]Queue, error) {
 		StrAttr(TagOperation, "attributes-natural-language", TagLanguage, "en"),
 		StrAttr(TagOperation, "requested-attributes", TagKeyword, queueAttrs...),
 	}}
-	reply, err := c.do(ctx, c.listTimeout(), c.path("/"), req)
+	reply, err := c.do(ctx, c.listTimeout(), c.path("/"), req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -179,9 +178,9 @@ func (c *Client) Queues(ctx context.Context) ([]Queue, error) {
 
 // Print sends the document to the queue as one Print-Job. Once the server has the whole
 // document it prints it, whether core waits or not. So a ctx that is canceled ends the send
-// before that, and after it Print waits on for the answer. An answer that comes after
-// PrintTimeout, which Print has then reported as an error, goes to late when it is a job;
-// late may be nil.
+// until the document's last bytes go to the connection, and after that Print waits on for the
+// answer (handover). An answer that comes after PrintTimeout, which Print has then reported as
+// an error, goes to late when it is a job; late may be nil.
 func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options, late func(Job)) (Job, error) {
 	if !ValidQueue(queue) {
 		return Job{}, ErrQueueUnknown
@@ -204,10 +203,8 @@ func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options,
 			req.Attrs = append(req.Attrs, StrAttr(TagJob, opt.name, TagName, opt.value))
 		}
 	}
-	var sent atomic.Bool
-	work, cancel := context.WithCancel(httptrace.WithClientTrace(context.WithoutCancel(ctx), &httptrace.ClientTrace{
-		WroteRequest: func(info httptrace.WroteRequestInfo) { sent.Store(info.Err == nil) },
-	}))
+	var whole handover
+	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	type answer struct {
 		job Job
 		err error
@@ -215,7 +212,7 @@ func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options,
 	done := make(chan answer, 1)
 	go func() {
 		defer cancel()
-		job, err := c.printJob(work, queue, req)
+		job, err := c.printJob(work, queue, req, &whole)
 		done <- answer{job, err}
 	}()
 	timeout := time.NewTimer(c.printTimeout())
@@ -227,11 +224,11 @@ func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options,
 			return a.job, a.err
 		case <-gone:
 			gone = nil
-			if !sent.Load() {
+			if whole.stop() {
 				cancel()
 			}
 		case <-timeout.C:
-			if late == nil || !sent.Load() {
+			if whole.stop() || late == nil {
 				cancel()
 			} else {
 				go func() {
@@ -245,9 +242,57 @@ func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options,
 	}
 }
 
+// handover settles, once, whether the server can get a request's whole body: the read of the
+// body's last bytes (send) or a caller that no longer wants it (stop), whichever comes first.
+type handover struct{ state atomic.Int32 }
+
+const (
+	handoverSent int32 = iota + 1
+	handoverStopped
+)
+
+// send reports whether the last bytes may go out.
+func (h *handover) send() bool {
+	return h.state.CompareAndSwap(0, handoverSent) || h.state.Load() == handoverSent
+}
+
+// stop reports whether the last bytes are held back.
+func (h *handover) stop() bool {
+	return h.state.CompareAndSwap(0, handoverStopped) || h.state.Load() == handoverStopped
+}
+
+// handoverBody is a request body of left bytes whose last bytes go out by whole.send.
+type handoverBody struct {
+	io.ReadCloser
+	left  int64
+	whole *handover
+}
+
+func (b *handoverBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	if b.left <= 0 && !b.whole.send() {
+		return 0, context.Canceled
+	}
+	return n, err
+}
+
+// watch makes r's body, and each copy the transport takes of it to try again, a handoverBody.
+func (h *handover) watch(r *http.Request) {
+	size, again := r.ContentLength, r.GetBody
+	r.Body = &handoverBody{r.Body, size, h}
+	r.GetBody = func() (io.ReadCloser, error) {
+		body, err := again()
+		if err != nil {
+			return nil, err
+		}
+		return &handoverBody{body, size, h}, nil
+	}
+}
+
 // printJob sends req, a Print-Job for queue, and reads the job from the answer.
-func (c *Client) printJob(ctx context.Context, queue string, req Message) (Job, error) {
-	reply, err := c.do(ctx, c.printTimeout()+lateWait, c.path("/printers/"+queue), req)
+func (c *Client) printJob(ctx context.Context, queue string, req Message, whole *handover) (Job, error) {
+	reply, err := c.do(ctx, c.printTimeout()+lateWait, c.path("/printers/"+queue), req, whole)
 	if err != nil {
 		return Job{}, err
 	}
@@ -280,7 +325,8 @@ func (c *Client) path(escaped string) *url.URL {
 	return &u
 }
 
-func (c *Client) do(ctx context.Context, timeout time.Duration, u *url.URL, req Message) (Message, error) {
+// do posts req to u and reads the reply. whole, when not nil, settles the send of its body.
+func (c *Client) do(ctx context.Context, timeout time.Duration, u *url.URL, req Message, whole *handover) (Message, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var body bytes.Buffer
@@ -290,6 +336,9 @@ func (c *Client) do(ctx context.Context, timeout time.Duration, u *url.URL, req 
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), &body)
 	if err != nil {
 		return Message{}, err
+	}
+	if whole != nil {
+		whole.watch(hr)
 	}
 	hr.Header.Set("Content-Type", "application/ipp")
 	hc := *c.client()

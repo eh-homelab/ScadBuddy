@@ -447,7 +447,9 @@ opens every one and seals it again byte for byte).
     let that principal search and read their sessions (`PUT /api/v1/fleet/search-readers`; none by default). It refuses a call from an assistant
     session, whose turn another browser caller may have written. Tests: `test/fleetSearch.test.ts`.
     `src/tools/fleetReads.ts` (#11773) reads a session by the same rule (`src/tools/fleetReader.ts`): its events,
-    touches, edits, files and chat, and the ended sessions. Tests: `test/fleetReads.test.ts`.
+    touches, edits, files and chat, and the ended sessions. Their `unredacted`, and `fleet_action_get`'s, shows
+    credentials (#11815): it makes the call outward by its input (`src/tools/pinnedOutward.ts` `UNREDACTABLE`), and only
+    a person's own approval of that call runs it. Tests: `test/fleetReads.test.ts`.
   - Traces, logs and metrics (#10737): `trace_search`, `trace_get`, `log_search`, `metric_list`
     and `metric_query` (`read`, `src/tools/observability.ts`) call Go core's area `observability`
     (`src/api/observability.ts`, types by hand): ScadBuddy's own spans from Tempo, lines from Loki
@@ -471,7 +473,7 @@ opens every one and seals it again byte for byte).
     (`write`) closes one. Tests: `test/meshChecks.test.ts`.
   - The fleet (#9454, #11773): `src/tools/fleetSessions.ts`, over Go core's routes (`tools/go/core/README.md`,
     "The assistant's actions") through `src/api/fleetSessions.ts`, whose types are written by hand. The reads are
-    `fleet_machines`, `fleet_sessions_list` and `fleet_action_get`. Each action is a call of the
+    `fleet_machines`, `fleet_sessions_list`, `fleet_shells_list` and `fleet_action_get`. Each action is a call of the
     file's `action` (`outward`, `approval: 'none'`): core holds it as a pending action that shows the whole input, so
     the agent's gate asks for no second approval; the same call with `action_id` then runs it, for the person who
     approved. `AuditLog.summarise` keeps a text's length and SHA-256 only (`withoutFleetText`). `src/tools/fleetDesktops.ts` (#11901) has the same for a remote desktop that a person has

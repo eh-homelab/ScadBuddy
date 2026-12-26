@@ -135,9 +135,10 @@ func quick() Limits {
 
 type world struct {
 	*httptest.Server
-	hub  *Hub
-	port int
-	logs *safeBuffer
+	client *http.Client
+	hub    *Hub
+	port   int
+	logs   *safeBuffer
 }
 
 type safeBuffer struct {
@@ -166,7 +167,7 @@ func newWorld(t *testing.T, limits Limits) *world {
 	logs := &safeBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	hub := &Hub{Helper: exe, Policy: Policy{Loopback: true}, Resolver: names{"tower": {localhost}}, Limits: limits, Log: log}
-	srv := httptest.NewServer((&Server{Hub: hub, Log: log}).Handler())
+	srv, client := serve(t, &Server{Hub: hub, Log: log})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -175,7 +176,7 @@ func newWorld(t *testing.T, limits Limits) *world {
 		}
 		srv.Close()
 	})
-	return &world{srv, hub, machine(t), logs}
+	return &world{srv, client, hub, machine(t), logs}
 }
 
 func (w *world) call(t *testing.T, person, method, path string, body any) (int, map[string]any) {
@@ -185,7 +186,7 @@ func (w *world) call(t *testing.T, person, method, path string, body any) (int, 
 	if person != "" {
 		req.Header.Set(PrincipalHeader, person)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := w.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +314,7 @@ func (w *world) watch(t *testing.T, id string) *viewer {
 	ctx, cancel := context.WithCancel(context.Background())
 	req, _ := http.NewRequestWithContext(ctx, "GET", w.URL+"/desktops/"+id+"/picture", nil)
 	req.Header.Set(PrincipalHeader, "ann")
-	res, err := http.DefaultClient.Do(req)
+	res, err := w.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +373,7 @@ func (v *viewer) until(want string) {
 func (w *world) socket(t *testing.T, id string) *websocket.Conn {
 	t.Helper()
 	conn, _, err := websocket.Dial(context.Background(), w.URL+"/desktops/"+id+"/input",
-		&websocket.DialOptions{HTTPHeader: http.Header{PrincipalHeader: {"ann"}}})
+		&websocket.DialOptions{HTTPClient: w.client, HTTPHeader: http.Header{PrincipalHeader: {"ann"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +429,7 @@ func TestThePictureFollowsTheInputAndAStillOneStays(t *testing.T) {
 	}
 	req, _ := http.NewRequest("GET", w.URL+"/desktops/"+id+"/still", nil)
 	req.Header.Set(PrincipalHeader, "ann")
-	res, err := http.DefaultClient.Do(req)
+	res, err := w.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -230,6 +230,10 @@ we want to make sure those sessions are continued."
   (`waiting-for-idle`), stops it, and starts one under the new account. It then opens each of those
   conversations again as a restart does (§5c), with Remote Control on. The history stays, and each gets a
   new claude.ai link. A conversation that a process already has open is left alone.
+- **The same account.** Claude Code brings a stopped server's sessions back when the next one starts in the
+  folder, for about four hours ([Remote Control](https://code.claude.com/docs/en/remote-control)). So after a
+  crash or a change of the mode fleetd opens no conversation itself. A server started with
+  `--no-create-session-in-dir` archives them instead, so fleetd does not pass it.
 
 ## 6. Settings (all off by default; Settings → Administration)
 

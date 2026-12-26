@@ -27,7 +27,7 @@ func TestATranscriptSaysWhereItsSessionIsAndWhatItCost(t *testing.T) {
 	at := upload(0, 0, `{"type":"user","message":{"role":"user","content":"the cost-state and the bridge-session"}}`+"\n")
 	expect(t, f.facts(), []any{nil, nil})
 
-	at = upload(0, at, of("bridge-session", f.session, `"bridgeSessionId":"cse_01Abc"`)+of("cost-state", f.session, `"totalCostUSD":1.25`))
+	at = upload(0, at, of("bridge-session", f.session, `"bridgeSessionId":"cse_01Abc","other":"cse_03Other"`)+of("cost-state", f.session, `"totalCostUSD":1.25`))
 	expect(t, f.facts(), []any{"session_01Abc", 1.25})
 
 	// The last entry of each holds. One of another session, or with a value of another form, says nothing.

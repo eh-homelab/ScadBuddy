@@ -23,10 +23,10 @@ desktop, `xrdp` or a VNC server on Linux, Screen Sharing on a Mac.
   address it reports, else its name. Your own are beside them. "Connect" asks for the password. What you change of a machine
   (its name, address, protocol or user) is yours alone, and "Delete" gives it back its own.
 
-ScadBuddy never saves a password. An RDP computer's certificate is remembered at the first connect; if it
-changes, the page asks before it goes on, and the password is not sent until you agree. "More options"
-has a Windows domain and, for RDP, the screen size (this window's by default). A VNC server shows the size it
-has.
+ScadBuddy saves no password (`tools/go/core/fleet_desktops_test.go` `TestNoPasswordIsKept`).
+A saved RDP connection keeps the computer's certificate from the first connect; if it changes, the page asks
+before it goes on, and the password is not sent until you agree. "More options" has a Windows domain and, for
+RDP, the screen size (this window's by default). A VNC server shows the size it has.
 
 ## Use it
 
@@ -48,13 +48,14 @@ Leaving the page leaves the desktop open, and another device of yours finds it u
 "Disconnect" ends it. One that nobody watches for half an hour ends by itself, and so does any after twelve
 hours.
 
-## Let the assistant use it
+## Let an MCP client use it
 
-The assistant and an MCP client can look at a desktop you have open, and type, press keys and click in it
+An MCP client of ScadBuddy's can look at a desktop you have open, and type, press keys and click in it
 ([#11901](https://github.com/eh-homelab/ScadBuddy/issues/11901)). You approve each step in ScadBuddy, where the
 pending action shows the machine's address and the whole text, keys or point. An approved look lets that one asker
 read the picture for ten minutes. They cannot open a desktop, and no tool takes a password. The setting
-`person_routes_also_allow` must name `delegated`, as for every fleet action of the assistant.
+`person_routes_also_allow` must name `delegated`, as for every fleet action of the assistant. An assistant session in
+ScadBuddy gets none of this, as for a [shell](fleet-shell.md): another browser caller may have written its turn.
 
 The tools are `fleet_desktop_look`, `fleet_desktop_picture`, `fleet_desktop_type`, `fleet_desktop_press` and
 `fleet_desktop_click` (`agent/src/tools/fleetDesktops.ts`; `tools/go/core/README.md`, "The assistant's actions").

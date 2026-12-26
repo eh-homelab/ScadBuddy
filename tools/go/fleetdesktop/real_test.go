@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,7 +105,7 @@ func realWorld(t *testing.T) *world {
 	logs := &safeBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	hub := &Hub{Helper: helper, Policy: Policy{Loopback: true}, Resolver: names{"tower": {localhost}}, Limits: Defaults, Log: log}
-	srv := httptest.NewServer((&Server{Hub: hub, Log: log}).Handler())
+	srv, client := serve(t, &Server{Hub: hub, Log: log})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -118,14 +117,14 @@ func realWorld(t *testing.T) *world {
 			t.Logf("the server said:\n%s", logs)
 		}
 	})
-	return &world{srv, hub, 0, logs}
+	return &world{srv, client, hub, 0, logs}
 }
 
 func (w *world) stillOf(t *testing.T, id string) image.Image {
 	t.Helper()
 	req, _ := http.NewRequest("GET", w.URL+"/desktops/"+id+"/still", nil)
 	req.Header.Set(PrincipalHeader, "ann")
-	res, err := http.DefaultClient.Do(req)
+	res, err := w.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,5 +273,13 @@ func TestARealRDPServer(t *testing.T) {
 	w.use(t, got["id"].(string))
 	if status, got := w.open(t, "ann", login(map[string]any{"certificate": got["certificate"]})); status != 201 {
 		t.Errorf("the certificate it showed is refused: %d %v", status, got)
+	}
+
+	// Standard RDP security shows no certificate to compare, so the login must not go out over it.
+	w.port = freePort(t)
+	run(t, []string{"DISPLAY=" + display, "HOME=" + t.TempDir()}, shadow, "/port:"+strconv.Itoa(w.port), "/sam-file:"+sam, "/sec:rdp", "-auth")
+	answers(t, w.port)
+	if status, got := w.open(t, "ann", login(nil)); got["reason"] != string(ReasonSecurity) {
+		t.Errorf("with standard security it answered %d %v", status, got)
 	}
 }
