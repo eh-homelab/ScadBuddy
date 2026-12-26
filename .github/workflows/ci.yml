@@ -308,7 +308,7 @@ jobs:
       # job runs, and a word-splitting bug in one is a check that silently
       # asserts something other than what it says.
       - name: shellcheck the CI scripts, the template verify scripts and the hot-path stack
-        run: shellcheck .github/scripts/*.sh scripts/*.sh models/*/verify.sh e2e-stack/*.sh
+        run: shellcheck .github/scripts/*.sh .github/issue-intake/*.sh scripts/*.sh models/*/verify.sh e2e-stack/*.sh
 
       - name: Test the template selector
         run: .github/scripts/select-models.test.sh
@@ -359,12 +359,6 @@ jobs:
 
       - name: Test the runner package install
         run: .github/scripts/apt-install.test.sh
-
-      - name: Test the issue-intake failure check
-        run: .github/scripts/intake-verify.test.sh
-
-      - name: Test the issue-intake Priority step
-        run: .github/scripts/intake-priority.test.sh
 
       - name: Test the follow-up-issues delivery check
         run: .github/scripts/follow-up-verify.test.sh
