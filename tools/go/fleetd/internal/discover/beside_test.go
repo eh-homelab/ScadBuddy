@@ -2,6 +2,7 @@ package discover
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +71,7 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 	write(t, filepath.Join(tmp, "-work-y", sessionLive, "tasks", "b1.output"), "of the other dir")
 
 	scanned(t, s, "aaaaaaaa:memory/MEMORY.md", "aaaaaaaa:memory/topics/go.md", "aaaaaaaa:scratchpad/notes.txt",
-		"aaaaaaaa:tasks/b1.output", "aaaaaaaa:tool-results/toolu_02.txt",
+		"aaaaaaaa:tasks/-work-x/b1.output", "aaaaaaaa:tasks/-work-y/b1.output", "aaaaaaaa:tool-results/toolu_02.txt",
 		"cccccccc:images/1.png", "cccccccc:images/2.png", "cccccccc:mcp-tasks/t1.json",
 		"cccccccc:plans/calm-blue-fox-agent-a1.md", "cccccccc:plans/calm-blue-fox.md",
 		"cccccccc:remote-control/"+sessionEnded+".jsonl", "cccccccc:remote-control/bridge-transcript-cse_01Abc.jsonl",
@@ -78,6 +79,24 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 		"cccccccc:set-aside/"+sessionEnded+".orphaned-20261225T000000Z-ab.jsonl",
 		"cccccccc:task-lists/"+sessionEnded+"/1.json", "cccccccc:task-lists/session-cccccccc/1.json",
 		"cccccccc:tool-results/toolu_01.txt")
+
+	// Each of the two outputs of one name is sent, under a path of its own.
+	res := s.Scan(context.Background())
+	for path, slug := range map[string]string{"tasks/-work-x/b1.output": "-work-x", "tasks/-work-y/b1.output": "-work-y"} {
+		i := slices.IndexFunc(res.Files, func(f File) bool { return f.SessionID == sessionLive && f.Path == path })
+		if want := filepath.Join(tmp, slug, sessionLive, "tasks", "b1.output"); i < 0 || res.Files[i].Abs != want {
+			t.Fatalf("%s is not %s in %v", path, want, res.Files)
+		}
+	}
+	if len(res.Unsendable) != 0 {
+		t.Fatalf("unsendable %v", res.Unsendable)
+	}
+
+	// With the path by the project taken too, the file is counted as one that is not sent.
+	write(t, filepath.Join(tmp, "-work-x", sessionLive, "tasks", "-work-y", "b1.output"), "a dir of that name")
+	if got := s.Scan(context.Background()).Unsendable; got[sessionLive] != 1 || got[sessionEnded] != 0 {
+		t.Fatalf("unsendable %v", got)
+	}
 
 	// The project's memory goes with the session whose transcript changed last.
 	later := time.Now().Add(time.Hour)
@@ -89,6 +108,64 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 	if !slices.Contains(got, "cccccccc:memory/MEMORY.md") || slices.Contains(got, "aaaaaaaa:memory/MEMORY.md") {
 		t.Fatalf("files %v", got)
 	}
+}
+
+// A project whose dir is read first can come after the other one's file went up: core holds that file under
+// the plain path, and a file that took the path over could be older than it and never be sent.
+func TestAFileNeverTakesThePathOfAnotherProjects(t *testing.T) {
+	s, _, tmp, _ := besideScan(t)
+	output := func(slug string) string { return filepath.Join(tmp, slug, sessionLive, "tasks", "b1.output") }
+	sent := func(want map[string]string) {
+		t.Helper()
+		s.FullNext()
+		got := map[string]string{}
+		for _, f := range s.Scan(context.Background()).Files {
+			if strings.HasPrefix(f.Path, "tasks/") {
+				got[f.Path] = f.Abs
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("%v, want %v", got, want)
+		}
+	}
+	write(t, output("-work-y"), "y")
+	sent(map[string]string{"tasks/b1.output": output("-work-y")})
+	write(t, output("-work-x"), "x")
+	sent(map[string]string{"tasks/-work-x/b1.output": output("-work-x"), "tasks/-work-y/b1.output": output("-work-y")})
+}
+
+// Which session has the project's memory is read at a full scan: one that began since has none of it yet.
+func TestTheProjectsMemoryMovesAtAFullScan(t *testing.T) {
+	s, cfg, _, project := besideScan(t)
+	write(t, filepath.Join(project, "memory", "MEMORY.md"), "- notes")
+	with := func(want string) {
+		t.Helper()
+		var got []string
+		for _, f := range s.Scan(context.Background()).Files {
+			if f.Path == "memory/MEMORY.md" {
+				got = append(got, f.SessionID)
+			}
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Fatalf("the memory is with %v, want %s", got, want)
+		}
+	}
+	with(sessionLive)
+	write(t, filepath.Join(s.o.ProcRoot, "200", "stat"), fakeStat(200, "6000"))
+	write(t, filepath.Join(cfg, "sessions", "200.json"),
+		`{"pid":200,"sessionId":"`+sessionDead+`","cwd":"/work/x","procStart":"6000"}`)
+	path := filepath.Join(project, sessionDead+".jsonl")
+	write(t, path, `{"type":"user","cwd":"/work/x"}`+"\n")
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	with(sessionLive)
+	if _, ok := s.live[sessionDead]; !ok {
+		t.Fatal("the scan did not find the new session")
+	}
+	s.FullNext()
+	with(sessionDead)
 }
 
 // Nothing is read through a symlink, and a file past the limit counts as one that is not sent.

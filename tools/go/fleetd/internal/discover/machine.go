@@ -2,6 +2,7 @@ package discover
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"os"
 	"os/user"
@@ -32,9 +33,10 @@ type MachineOptions struct {
 }
 
 // OutboundAddress is the address this machine reaches server (host:port) from, or "" when it has none
-// that another machine could use. It sends nothing: a UDP socket only picks the route.
-func OutboundAddress(server string) string {
-	conn, err := net.Dial("udp", server)
+// that another machine could use. It sends server nothing: a UDP socket only picks the route. ctx ends
+// a slow lookup of its name.
+func OutboundAddress(ctx context.Context, server string) string {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "udp", server)
 	if err != nil {
 		return ""
 	}

@@ -80,7 +80,7 @@ type Reporter struct {
 	noTmuxPane bool
 	// Address gives the machine's address for each machine PUT, since a laptop's changes; nil sends
 	// none.
-	Address func() string
+	Address func(context.Context) string
 
 	logRouteMissing func()
 	logRefused      func(session string, reason error)
@@ -391,7 +391,7 @@ func unknownField(err error, field string) bool {
 func (r *Reporter) putMachine(ctx context.Context, now time.Time) error {
 	m := r.machine
 	if r.Address != nil {
-		m.Address = r.Address()
+		m.Address = r.Address(ctx)
 	}
 	err := r.reg.PutMachine(ctx, m)
 	if m.Address != "" && unknownField(err, "address") {
