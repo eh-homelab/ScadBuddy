@@ -155,6 +155,8 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
   const present = new Set(searched ? complete.map((row) => colourFamily(lookOf(row))) : [])
   const families = COLOUR_FAMILIES.filter(([one]) => present.has(one))
   const family = families.find(([one]) => one === params.get('family'))?.[0] ?? null
+  /** The address names a family that the rows read have no colour of, so no button shows it. */
+  const familyGone = searched && rows !== null && family === null && params.has('family')
   const inFamily = family === null ? complete : complete.filter((row) => colourFamily(lookOf(row)) === family)
   const visible = byColour ? sortByColour(inFamily, lookOf) : inFamily
   const setParam = (key: string, value: string | null) => {
@@ -163,6 +165,19 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
     else next.set(key, value)
     setParams(next, { replace: true })
   }
+
+  // #11669: it leaves the address, so a wider search does not bring back a filter that nobody sees.
+  useEffect(() => {
+    if (!familyGone) return
+    setParams(
+      (now) => {
+        const next = new URLSearchParams(now)
+        next.delete('family')
+        return next
+      },
+      { replace: true },
+    )
+  }, [familyGone, setParams])
 
   useEffect(() => {
     if (!searched) return

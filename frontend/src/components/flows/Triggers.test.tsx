@@ -83,6 +83,30 @@ describe('FlowTriggers', () => {
     expect(screen.queryByText(/No flow can start on/)).not.toBeInTheDocument()
   })
 
+  it('takes an empty ?on= as no link (#11745)', async () => {
+    renderPage(<FlowTriggers name="swap" definitionId="def-swap" schema={null} disabled={false} />, { route: '/?on=' })
+    await row(/Every hour/)
+    expect(screen.queryByText(/No flow can start on/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('opens the new trigger of a link when its archived flow is unarchived, until it is closed (#11745)', async () => {
+    const page = (disabled: boolean) => <FlowTriggers name="swap" definitionId="def-swap" schema={null} disabled={disabled} />
+    const { user, rerender } = renderPage(page(true), { route: '/?on=print.finished' })
+    expect(await screen.findByText('An archived or deleted flow takes no new trigger.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    rerender(page(false))
+    const dialog = await screen.findByRole('dialog', { name: 'New trigger' })
+    expect(within(dialog).getByRole('combobox', { name: 'Event' })).toHaveTextContent('A print finishes')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    rerender(page(true))
+    expect(screen.queryByText('An archived or deleted flow takes no new trigger.')).not.toBeInTheDocument()
+    rerender(page(false))
+    await row(/Every hour/)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   // #8221: a standing grant has no chain above it, so out of force means expired, and
   // one whose expiry has passed still says Expired (#8188 changed grantStatus, #8220 made
   // `expired` the server's).

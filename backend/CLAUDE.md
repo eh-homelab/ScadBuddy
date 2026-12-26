@@ -2028,7 +2028,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `crud/print.py` `RemoteLanImports`, the CRUD route `POST /internal/crud/print/lan-imports`
   (area `lan-imports`, service credential `crud.print`), which runs `StoreLanRecorder` on
   the API (the same confident match, `decide`: earlier imports of the same SHA-256 in
-  `print_imports` or a linked LAN record, else the job's name word for word); in-process
+  `print_imports` or a linked LAN record, else the job's name word for word; a link onto a
+  library file names no model); in-process
   the API calls `StoreLanRecorder` itself. The record and its `print_auto_import`
   activity row (`activity.py` `lan_row_of`, id `print_auto_import:lan:<id>`, repaired from
   the table) are one transaction; a record sent again answers the first. A read or a

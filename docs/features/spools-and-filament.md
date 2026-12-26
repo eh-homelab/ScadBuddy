@@ -1831,7 +1831,8 @@ limits are in OKLCH, in `solidFamily`, and its comment says what they were measu
 
 The Spools tab's Group menu also has "Colour" (one group a hex, with its swatch and the names its
 spools give it) and "Colour family". The Colours catalog shows at most 200 rows, so its "Colour
-family" buttons narrow it to one family (`family=` in the address).
+family" buttons narrow it to one family (`family=` in the address). A search that leaves no colour of
+that family drops it from the address.
 
 ### Label printer problems in Needs you (#9037)
 
