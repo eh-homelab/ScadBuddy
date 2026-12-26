@@ -505,7 +505,8 @@ function lineRefusal(line: unknown): Response | null {
     if (bad) return fieldProblem(bad)
   }
   if (owes) {
-    if (body.kind === 'expense' || body.kind === 'personal') return problem(422, 'bad_input', `an ${String(body.kind)} line owes no units`)
+    if (body.kind === 'expense') return problem(422, 'bad_input', 'an expense line owes no units')
+    if (body.kind === 'personal') return problem(422, 'bad_input', 'a personal line owes no units')
     if (typeof body.received_units !== 'string') return problem(422, 'bad_input', 'a line with owed_units gives its received_units')
     const billed = mulDecimal(typeof body.pack_size === 'string' ? body.pack_size : '1', body.quantity as number)
     if (cmpDecimals(addDecimals(body.received_units, owed), billed) > 0) return problem(422, 'bad_input', 'received_units and owed_units together are at most the billed units')

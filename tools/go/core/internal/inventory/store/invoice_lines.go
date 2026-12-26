@@ -229,8 +229,11 @@ func checkReceived(r *lineRow, l wire.InvoiceLineInput) error {
 	if r.owed == nil {
 		return nil
 	}
-	if r.kind == "expense" || r.kind == personalKind {
-		return badInput("an %s line owes no units", r.kind)
+	switch r.kind {
+	case "expense":
+		return badInput("an expense line owes no units")
+	case personalKind:
+		return badInput("a personal line owes no units")
 	}
 	if r.received == nil {
 		return badInput("a line with owed_units gives its received_units")
