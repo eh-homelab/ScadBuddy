@@ -65,6 +65,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "finder_definitions": ("finder_definition.changed",),
     "fleet_channels": ("fleet_channel.changed",),
     "fleet_credential_events": ("login_report.recorded",),
+    "fleet_desktop_connections": ("fleet.desktop",),
     "fleet_login_machines": ("ai_credential.changed",),
     "fleet_machine_commands": ("machine_command.changed",),
     "fleet_machine_logins": ("machine_login.changed",),
