@@ -652,6 +652,29 @@ message, a quote and so on. A line of a storefront cart that is not submitted fi
   began or stopped failing (`error`).
 - `model_part_rule.changed`: the stock parts a model needs. Its subject is a `template`.
 
+**Spools and filament (#11616).** A spool itself is `spool.changed`, one event for each line of its
+history. A spool's own presets and K values are lines of it too.
+
+- `spool_type.edited`: what `spool_type.changed` leaves out of a type, such as its note, its
+  temperatures, its presets and its K values. `spool_type.changed` stays for what the type's cost
+  depends on, because the price book imports at each.
+- `spool_location.changed`: a place that spools are kept in. Its subject is a `location`.
+- `location_sensor.alert_started` and `location_sensor.alert_ended`: a place's humidity or
+  temperature left the sensor's limits, or came back. They fire also for a sensor that sends no
+  notification. `match` may name `sensor_kind`. `location_sensor.changed` is the sensor's setup, or
+  that it stopped or began to answer. A reading raises none.
+- `filament_catalog.changed`: the lists that a type is described with. `match` may name `list`:
+  `brand`, `category`, `colour`, `effect`, `insert_material`, `insert_type`, `location_kind`,
+  `material` or `subtype`. A colour that a catalogue sync wrote raises none, because one sync can
+  write thousands; `filament_colour_sync.changed` (`match`: `state`) tells of the sync.
+- `filament_preset.changed`: `changed` names `mirror_error` when its copy in Bambuddy begins to
+  fail. `filament_profile_fetch.changed` (`match`: `status`).
+- `filament_tag.changed`, `filament_tag.read` (`match`: `source`) and `filament_tag_job.changed`
+  (`match`: `job_kind`, `state`). None carries a tag's UID or the place of a read.
+- `filament_sync.changed`: the Bambuddy spool sync began to fail or works again (`match`: `outcome`,
+  `failing` or `working`). The passes between raise none.
+- `rfid_override.changed` (`match`: `state`), `label_sheet.changed` and `filament_price.changed`.
+
 **The storefront, payments and sign-ins (#11619, #11620).** These hold ids and names only
 (`backend/tests/auth/test_access_events.py` lists every fact they may carry).
 

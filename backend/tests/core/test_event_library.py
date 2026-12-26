@@ -145,7 +145,9 @@ def test_a_row_event_fits_its_kind(pg_pool: PgPool) -> None:
         assert {*spec.subjects.values()} <= carried, where
         assert part or set(sent) == own, where
         assert f"{kind.split('.')[0]}_id" in sent, where
-        used = {*sent.values(), *filter(None, quiet.split(",")), *filter(None, [found.get("key")])}
+        # A value that starts with `=` is a constant.
+        read = {column for column in sent.values() if not column.startswith("=")}
+        used = {*read, *filter(None, quiet.split(",")), *filter(None, [found.get("key")])}
         assert used <= columns[trigger["table"]], where
         assert {*found["facts"].values()} <= columns[found["table"]], where
         assert trigger["deferred"], where
