@@ -95,7 +95,13 @@ from scadbuddy.bambuddy.filaments import (
     sb_plan,
     slicer_warnings,
 )
-from scadbuddy.bambuddy.filaments3mf import SlicedProfile, diameter, model_key, same_family
+from scadbuddy.bambuddy.filaments3mf import (
+    SLOT_NOZZLES_VERSION,
+    SlicedProfile,
+    diameter,
+    model_key,
+    same_family,
+)
 from scadbuddy.bambuddy.file_settings import FileSettings, fit
 from scadbuddy.bambuddy.hardware import (
     installed_nozzles,
@@ -243,7 +249,13 @@ from scadbuddy.printers.lan_models import (
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import is_fresh, status_from_report
 from scadbuddy.printers.virtual_dispatch import NO_TARGET_REFUSAL, unprintable
-from scadbuddy.rack.direct import SlicedFor, direct_unit, fitting_hotends, hotend_refusals
+from scadbuddy.rack.direct import (
+    SlicedFor,
+    direct_unit,
+    file_refusals,
+    fitting_hotends,
+    hotend_refusals,
+)
 from scadbuddy.rack.rank import (
     RackCandidate,
     RackGroup,
@@ -1376,7 +1388,8 @@ class PrintCheck(BaseModel):
 
     errors: list[str] = Field(default_factory=list)
     #: Why the run would refuse to start a print on this printer whatever the choices
-    #: (:func:`start_refusal`), else ``None``. Apart from ``errors``: the choices
+    #: (:func:`start_refusal`), or from the slots chosen (:func:`hotend_refusal`,
+    #: :func:`sliced_hotend_refusal`), else ``None``. Apart from ``errors``: the choices
     #: slice, so the background slice and a quote still work.
     start_refusal: str | None = None
     #: The ``errors`` that hold only the start of a print (#11630, :class:`StartOnly`): the
@@ -1772,6 +1785,35 @@ def hotend_refusal(
         ],
     )
     return " ".join(refused) or None
+
+
+def sliced_hotend_refusal(
+    source: PrintSource, prepared: PreparedRun, plan: FilamentPlan
+) -> str | None:
+    """:func:`hotend_refusal` for a file that is sliced already (#11791), by the nozzles the
+    file itself names on the plates it prints: what the start refuses it for
+    (`rack.direct.file_refusals`). ``None`` on a printer whose AMS slots pick no hotend, and
+    for a file whose nozzles are not known here (Bambuddy answered its slots, or an older
+    API read them): the start judges it."""
+    status = prepared.printer_status
+    if status is None or not (
+        direct_unit(status) is not None or has_one_extruder(prepared.printer_model)
+    ):
+        return None
+    local = source.local if isinstance(source, LibrarySource) else None
+    if local is None or local.profile is None or local.version < SLOT_NOZZLES_VERSION:
+        return None
+    trays = {slot.slot_id: slot.spool_id for slot in plan.slots}
+    refused: list[str] = []
+    for plate_id in prepared.plate_ids:
+        plate = local.profile.plate(plate_id)
+        refused += file_refusals(
+            status,
+            prepared.printer_name or "this printer",
+            trays,
+            None if plate is None else plate.slot_nozzles,
+        )
+    return " ".join(dict.fromkeys(refused)) or None
 
 
 def chosen_numbers(spools: Iterable[tuple[int, int | None]], plan: FilamentPlan) -> list[int]:
@@ -2878,12 +2920,6 @@ async def _native_check(
             )
     except RunRefusalError as error:
         return _refused_check(error)
-    if source.is_sliced:
-        return PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
-    with span("print_check.states_nozzles"):
-        laid_out = await source.states_nozzles(None)
-    # The trays are the choices (D1): no inventory to read, and none to plan from.
-    inventory: Inventory = []
     # Here, not at the top: see the `TYPE_CHECKING` import.
     from scadbuddy.filament.inventory import route_trays
 
@@ -2896,6 +2932,15 @@ async def _native_check(
     request = request.model_copy(
         update={"filament_plan": held_tray_plan(request.filament_plan, held)}
     )
+    if source.is_sliced:
+        return PrintCheck(
+            start_refusal=sliced_hotend_refusal(source, prepared, request.filament_plan),
+            warnings=prepared.warnings + not_resliced(request.prime_tower),
+        )
+    with span("print_check.states_nozzles"):
+        laid_out = await source.states_nozzles(None)
+    # The trays are the choices (D1): no inventory to read, and none to plan from.
+    inventory: Inventory = []
     not_loaded = native_not_loaded(request.filament_plan, prepared.printer_name)
     start_only.errors.extend(not_loaded)
     with span("print_check.plan_for"):

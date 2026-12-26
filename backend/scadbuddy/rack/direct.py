@@ -20,9 +20,10 @@ So the slice must fit the hotend each chosen slot feeds. Nothing swaps in anothe
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
+from scadbuddy.bambuddy.filaments3mf import SlicedNozzle
 from scadbuddy.bambuddy.models import AmsUnit, NozzleInfo, NozzleRackSlot, PrinterStatus
 from scadbuddy.bambuddy.trays import tray_label, tray_of_spool_id, unit_label
 from scadbuddy.printers.ams_types import AmsType
@@ -134,3 +135,35 @@ def hotend_refusals(status: PrinterStatus, wanted: Iterable[SlicedFor]) -> list[
                 f" for {f'{size:g}' if size else 'an unknown'} mm {item.volume_type}."
             )
     return refused
+
+
+def file_refusals(
+    status: PrinterStatus,
+    printer: str,
+    trays: Mapping[int, int],
+    sliced: Mapping[int, SlicedNozzle] | None,
+) -> list[str]:
+    """Why a sliced plate cannot start on ``printer``, a printer whose AMS slots pick its
+    hotends: every filament it prints must be in an AMS-3H slot whose hotend is the one it
+    was sliced for. ``sliced`` is what the file itself says of each slot
+    (`filaments3mf.SlicedPlate.slot_nozzles`): the slicer can give two filaments of one
+    print different flows. ``trays`` are the trays chosen, by slot. Nothing is guessed: a
+    file that does not say, one for another kind of printer, or a printer that reports no
+    AMS-3H is refused too (#10333)."""
+    if direct_unit(status) is None:
+        return [f"{printer} reports no AMS-3H, so its hotends' slots are not known."]
+    if sliced is None:
+        return [
+            f"The sliced file does not say which of {printer}'s nozzles each filament"
+            " is for. Slice it for this printer, then print again."
+        ]
+    return [
+        f"Filament {slot} has no AMS slot chosen." for slot in sliced if slot not in trays
+    ] + hotend_refusals(
+        status,
+        [
+            SlicedFor(slot, trays[slot], nozzle.diameter, nozzle.volume_type)
+            for slot, nozzle in sliced.items()
+            if slot in trays
+        ],
+    )

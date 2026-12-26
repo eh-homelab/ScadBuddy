@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from scadbuddy.bambuddy.filaments3mf import (
+    SlicedNozzle,
     UnreadableFilamentsError,
     model_key,
     read_filaments,
@@ -19,6 +20,7 @@ from scadbuddy.bambuddy.filaments3mf import (
 )
 from scadbuddy.render.bambu3mf import MODEL_SETTINGS_NAME
 from tests.bambuddy.test_part_settings import UNINFLATABLE, uninflatable
+from tests.support.h3c import h3c_3mf
 
 SETTINGS = {
     "filament_colour": ["#FF0000", "#0000FF", "#FFFFFF"],
@@ -346,6 +348,38 @@ def test_a_sliced_plate_whose_nozzle_table_disagrees_states_no_sides(info: str) 
     plate's sides unstated (`filaments3mf._plate_sides`)."""
     assert info != RACK_INFO
     assert _rack_sides({**SLICED_SETTINGS, "physical_extruder_map": ["1", "0"]}, info) == {}
+
+
+def test_a_plate_sliced_for_the_h3c_names_each_slots_nozzle() -> None:
+    """#11791: the AMS slot picks the hotend there, so the check judges each slot by the
+    nozzle its filament was sliced for; a table it cannot read states none."""
+
+    def slot_nozzles(payload: bytes) -> dict[int, SlicedNozzle] | None:
+        profile = read_filaments(io.BytesIO(payload), sliced=True).profile
+        assert profile is not None
+        [plate] = profile.plates
+        return plate.slot_nozzles
+
+    assert slot_nozzles(h3c_3mf()) == {
+        1: SlicedNozzle(diameter="0.40", volume_type="Standard"),
+        2: SlicedNozzle(diameter="0.40", volume_type="High Flow"),
+    }
+    assert slot_nozzles(h3c_3mf(slice_info="<config/>")) is None
+
+
+def test_a_plate_sliced_for_the_h2c_names_no_slots_nozzle() -> None:
+    settings = {
+        **SLICED_SETTINGS,
+        "physical_extruder_map": ["1", "0"],
+        "extruder_max_nozzle_count": ["1", "6"],
+    }
+    entries = {
+        "Metadata/project_settings.config": settings,
+        "Metadata/slice_info.config": RACK_INFO,
+        "Metadata/plate_1.gcode": "; sliced",
+    }
+    profile = read_filaments(archive(entries), sliced=True).profile
+    assert profile is not None and profile.plates[0].slot_nozzles is None
 
 
 def test_a_sliced_files_plate_with_no_slice_info_keeps_the_projects_nozzle() -> None:
