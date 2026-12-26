@@ -758,7 +758,7 @@ def test_a_mesh_that_cannot_be_read_is_refused_with_why(client: TestClient) -> N
 
 def test_the_apis_lifespan_watches_its_event_loop(client: TestClient) -> None:
     """#7245: `LoopWatch` runs in the API's lifespan; its first beat lands within a
-    second of the start, so the lag histogram on `/metrics` counts one."""
+    second of the start, so the pushed lag histogram counts one."""
     deadline = time.monotonic() + 5
     count = 0.0
     while time.monotonic() < deadline and count == 0.0:

@@ -70,7 +70,7 @@ while [ $# -gt 0 ]; do [ "$1" = -D ] && headers=$2; shift; done
 [ -n "${FAIL_AT:-}" ] && [[ "$url" == *"$FAIL_AT"* ]] && exit 22
 case "$url" in
   *'/token?'*) echo '{"token":"t"}' ;;
-  *last=page1*) : > "$headers"; echo "{\"tags\":[$PAGE2]}" ;;
+  *last=page1*) : > "$headers"; echo "${LAST_PAGE:-{\"tags\":[$PAGE2]\}}" ;;
   *'/tags/list'*)
     printf 'link: </v2/eh-homelab/scadbuddy-cups/tags/list?last=page1&n=1000>; rel="next"\r\n' > "$headers"
     echo "{\"tags\":[$PAGE1]}" ;;
@@ -112,6 +112,17 @@ expect 1.0.2 "changed inputs" ahead "$other" '"1.0.1","main"' '"sha-1234567"'
 # 1.0.10 is newer than 1.0.9, and it is on the second page.
 expect 1.0.11 "numeric order over pages" ahead "$other" '"1.0.9","1.0.2"' '"1.0.10"'
 [ "$(cat "$ASKED")" = 1.0.10 ] || fail "compared with $(cat "$ASKED"), want 1.0.10"
+# The registry's last page has no tags when their count is a multiple of the page size.
+expect 1.0.2 "an empty last page" ahead "$other" '"1.0.1","main"' ''
+for last in '{"tags":null}' '{"name":"eh-homelab/scadbuddy-cups","tags":[]}'; do
+  export LAST_PAGE="$last"
+  expect 1.0.2 "the last page is $last" ahead "$other" '"1.0.1","main"' ''
+done
+for last in '{"errors":[]}' '[]' 'null' 'no JSON' ' '; do
+  export LAST_PAGE="$last"
+  refuse "the last page is $last" ahead "$other" '"1.0.1","main"' ''
+done
+unset LAST_PAGE
 # Tags of another shape are no version.
 expect 1.0.3 "other tag shapes" ahead "$other" '"1.0.2","1.1.0","1.0","1.0.9-rc1","2.0.0"' '"x1.0.8"'
 # A rerun of an older build must not publish old content as the newest version.

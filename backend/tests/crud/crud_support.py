@@ -405,15 +405,11 @@ async def served_render_jobs(
     projection: JobProjection, *, accept_bound: float | None = None, **options: Any
 ) -> AsyncIterator[RemoteJobProjection]:
     """The render worker's `RemoteJobProjection` over the job routes on ``projection``,
-    as `served_render_crud` serves them. ``accept_bound``: an accept's try and budget in
-    place of its own, which the client's bounds do not move."""
-    accept = (
-        {}
-        if accept_bound is None
-        else {"accept_timeout": accept_bound, "accept_budget": accept_bound}
-    )
+    as `served_render_crud` serves them. ``accept_bound``: an accept's try in place of
+    its own, which the client's bounds do not move. Its budget stays `ACCEPT_BUDGET`: a
+    longer one would let a second try start late and wait as long again."""
     async with served_render_crud(projection.pool, projection=projection, **options) as crud:
-        jobs = RemoteJobProjection(crud.blocking(), **accept)
+        jobs = RemoteJobProjection(crud.blocking(), accept_timeout=accept_bound)
         try:
             yield jobs
         finally:

@@ -11,6 +11,7 @@ import pytest
 from scadbuddy.core.event_kinds import RowFacts, event_kinds
 from scadbuddy.core.events import decode_event
 from scadbuddy.flow_triggers.events import trigger_event
+from scadbuddy.library.settings_store import REMEMBERED_ROWS, StoredSettings
 from tests.conftest import PgPool
 
 pg = pytest.mark.requires_postgres
@@ -105,6 +106,90 @@ def test_a_setting_is_named_without_its_value(pg_pool: PgPool) -> None:
     (event,) = _run(pg_pool, "INSERT INTO settings (name, value) VALUES ('x_key', '\"hidden\"')")
     assert (event["setting_id"], event["action"]) == ("x_key", "created")
     assert _run(pg_pool, "UPDATE settings SET updated_at = now() WHERE name = 'x_key'") == []
+
+
+@pg
+def test_a_remembered_choice_is_no_setting_that_changed(pg_pool: PgPool) -> None:
+    """The print dialog writes them with a print (#11751), so a flow on settings would run at
+    each one."""
+    names = {*StoredSettings.model_fields, *REMEMBERED_ROWS}
+    writes = (
+        [f"INSERT INTO settings (name, value) VALUES ('{name}', 'null')" for name in names],
+        ["UPDATE settings SET value = '{}'"],
+        ["DELETE FROM settings"],
+    )
+    for write in writes:
+        told = [e["setting_id"] for e in _run(pg_pool, *write) if e["kind"] == "setting.changed"]
+        assert sorted(told) == sorted(names - set(REMEMBERED_ROWS))
+
+
+@pg
+def test_a_login_setup_is_told_when_made_and_when_it_changes(pg_pool: PgPool) -> None:
+    (made,) = _run(pg_pool, 'INSERT INTO auth_login_config (config) VALUES (\'{"a": "hidden"}\')')
+    assert _facts(made) == {"kind": "auth.login_changed", "step": "made"}
+    assert _run(pg_pool, "UPDATE auth_login_config SET updated_at = now()") == []
+    # A key change seals the same secret again under another key.
+    seal = "UPDATE auth_login_config SET secret_sealed = '{}', dek_sealed = '{}', kek_id = '{}'"
+    (secret,) = _run(pg_pool, seal.format("hidden", "d1", "k1"))
+    assert _run(pg_pool, seal.format("hidden", "d2", "k2")) == []
+    (config,) = _run(pg_pool, 'UPDATE auth_login_config SET config = \'{"b": "hidden"}\'')
+    assert [secret["step"], config["step"]] == ["changed", "changed"]
+
+
+@pg
+def test_a_service_is_told_when_shut_out_and_when_let_in(pg_pool: PgPool) -> None:
+    (out,) = _run(
+        pg_pool,
+        "INSERT INTO service_caller_suspensions (caller, suspended_by) VALUES ('print', 'hidden')",
+    )
+    (let_in,) = _run(pg_pool, "DELETE FROM service_caller_suspensions")
+    assert [(e["service_caller_id"], e["action"]) for e in (out, let_in)] == [
+        ("print", "created"),
+        ("print", "deleted"),
+    ]
+
+
+@pg
+def test_a_bank_link_tells_a_failed_sync_and_a_lost_login_but_no_sync(pg_pool: PgPool) -> None:
+    (made,) = _run(
+        pg_pool,
+        "INSERT INTO bank_links (id, environment, secret_sealed, dek_sealed, kek_id)"
+        " VALUES ('b1', 'sandbox', 'hidden', 'x', 'k')",
+    )
+    assert (made["bank_link_id"], made["action"]) == ("b1", "created")
+    assert (
+        _run(
+            pg_pool,
+            "UPDATE bank_links SET sync_cursor = 'hidden', sync_loop_cursor = 'hidden',"
+            " synced_at = now(), saved_at = now(), dek_sealed = 'y', kek_id = 'k2'",
+        )
+        == []
+    )
+    (failed,) = _run(pg_pool, "UPDATE bank_links SET sync_error = 'hidden'")
+    (login,) = _run(pg_pool, "UPDATE bank_links SET login_required_at = now()")
+    assert [failed["changed"], login["changed"]] == [["sync_error"], ["login_required_at"]]
+
+
+@pg
+def test_an_order_link_is_told_when_revoked_but_not_when_opened(pg_pool: PgPool) -> None:
+    _run(
+        pg_pool,
+        "INSERT INTO orders (id, currency, created_by, source)"
+        " VALUES ('o1', 'USD', '{}', 'storefront')",
+    )
+    (made,) = _run(
+        pg_pool,
+        "INSERT INTO storefront_order_links (id, order_id, token_sha256, token_sealed, dek_sealed,"
+        " kek_id, sent_to) VALUES ('l1', 'o1', 'hidden', 'hidden', 'x', 'k', 'a@example.com')",
+    )
+    assert (made["order_link_id"], made["order_id"]) == ("l1", "o1")
+    assert _run(pg_pool, "UPDATE storefront_order_links SET opened_at = now()") == []
+    (revoked,) = _run(
+        pg_pool,
+        "UPDATE storefront_order_links SET revoked_at = now(), token_sealed = NULL,"
+        " dek_sealed = NULL, kek_id = NULL",
+    )
+    assert revoked["changed"] == ["revoked_at"]
 
 
 @pg

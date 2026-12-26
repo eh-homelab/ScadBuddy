@@ -6,10 +6,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import os
-import subprocess
 import sys
+import sysconfig
 import time
+import types
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
@@ -27,7 +29,7 @@ from scadbuddy.bambuddy.library_view import (
     library_preview,
 )
 from scadbuddy.bambuddy.print_source import ReadOutOfMemoryError
-from scadbuddy.render import view_child
+from scadbuddy.render import view_child, view_start
 from scadbuddy.render.bambu3mf import write_bambu_3mf
 from scadbuddy.render.geometry import NoSuchPlateError
 from scadbuddy.render.glb import read_glb
@@ -36,6 +38,7 @@ from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.split import ColourPart
 from scadbuddy.render.view_child import ViewChildren, use_view_children
 from scadbuddy.store.download_cache import DownloadCache
+from tests.bambuddy import view_child_probe
 from tests.bambuddy.conftest import BASE_URL
 
 API = f"{BASE_URL}/api/v1"
@@ -423,21 +426,30 @@ async def test_a_child_past_its_memory_refuses_the_file_and_the_process_lives(
         small.close()
 
 
-def test_a_child_loads_numpy_with_one_thread() -> None:
+def test_a_child_loads_numpy_with_one_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """OpenBLAS reserves some 41 MB for a thread of every core, all of it counted against
-    the child's memory limit (#11650). It reads the setting when numpy loads, so the
-    child's first module must not load it, nor may its arguments' modules."""
-    code = """
-import sys
-from scadbuddy.render import read_budget, view_start
-assert "numpy" not in sys.modules, "numpy is loaded before its threads are set"
-view_start.one_thread()
-import scadbuddy.render.view_child
-from pathlib import Path
-print(len(list(Path("/proc/self/task").iterdir())))
-"""
-    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert ran.stdout.split() == ["1"]
+    the child's memory limit (#11650). It reads the setting when numpy loads, so nothing may
+    load it in the child before `view_start.run`: not the modules of its arguments, nor the
+    parent's main script, which a spawned child runs first. That is uvicorn's in the image."""
+    uvicorn = types.ModuleType("__main__")
+    uvicorn.__file__ = str(Path(sysconfig.get_path("scripts")) / "uvicorn")
+    assert Path(uvicorn.__file__).is_file()
+    monkeypatch.setitem(sys.modules, "__main__", uvicorn)
+    monkeypatch.setattr(view_start, "run", view_child_probe.run)
+    children = ViewChildren()
+    try:
+        told = children.submit("analysis", two_colour_3mf(tmp_path), 1, None).result()
+    finally:
+        children.close()
+    assert isinstance(told, bytes)
+    assert json.loads(told) == {
+        "numpy_before": False,
+        "numpy_after": True,
+        "threads": 1,
+        "made": ["str"],
+    }
 
 
 def test_a_childs_memory_is_a_share_of_the_containers(tmp_path: Path) -> None:
