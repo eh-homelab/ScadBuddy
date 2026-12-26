@@ -1,5 +1,6 @@
 import { act, screen } from '@testing-library/react'
 import type * as GooeyReact from '@wonderforgelabs/gooey-react'
+import { useEffect } from 'react'
 import { Route, Routes, useLocation } from 'react-router'
 import { expect, it, vi } from 'vitest'
 import { OPEN_PRINTER, PRINTERS_NEWS } from '../gooey/events'
@@ -10,12 +11,15 @@ import { PrintNotices } from '../gooey/PrintNotices'
 import { PrinterStatusPage } from './PrinterStatusPage'
 
 /** What the page listens to, held here: the socket has tests of its own (`realtime.test.ts`). */
-const realtime = vi.hoisted(() => ({ topic: undefined as string | undefined, signal: undefined as ((signal: unknown) => void) | undefined }))
+const realtime = vi.hoisted(() => ({ topic: undefined as string | undefined, listeners: new Set<(signal: unknown) => void>() }))
 vi.mock('../lib/realtime', async (importOriginal) => ({
   ...(await importOriginal<typeof Realtime>()),
   useSubscription: (topic: string, onSignal: (signal: unknown) => void) => {
-    realtime.topic = topic
-    realtime.signal = onSignal
+    useEffect(() => {
+      realtime.topic = topic
+      realtime.listeners.add(onSignal)
+      return () => void realtime.listeners.delete(onSignal)
+    })
   },
 }))
 // The program is a build of its own, which `e2e/printer-status.spec.ts` runs in a browser.
@@ -25,6 +29,12 @@ vi.mock('@wonderforgelabs/gooey-react', async (importOriginal) => ({
   wasmTransport: ({ surface }: { surface: string }) => ({ surface, control: {} }),
   Gooey: ({ transport }: { transport: { surface: string } }) => <div data-testid="gooey">{transport.surface}</div>,
 }))
+
+/** One signal, which each listener gets as the same object, as `RealtimeClient.emit` gives it. */
+const signal = (one: Pick<Exclude<RealtimeSignal, 'resync'>, 'kind'> | 'resync') =>
+  act(() => {
+    for (const listener of [...realtime.listeners]) listener(one)
+  })
 
 function Where() {
   return <output data-testid="where">{useLocation().pathname}</output>
@@ -53,13 +63,30 @@ it('tells the program of a printer’s news, and of nothing else', () => {
   show()
   const news = vi.fn()
   window.addEventListener(PRINTERS_NEWS, news)
-  const signal = (one: Pick<Exclude<RealtimeSignal, 'resync'>, 'kind'> | 'resync') => act(() => realtime.signal?.(one))
   expect(realtime.topic).toBe('printers')
   signal('resync')
   signal({ kind: 'printer.command' })
   expect(news).not.toHaveBeenCalled()
   signal({ kind: 'printer.report' })
   signal({ kind: 'printer.changed' })
+  expect(news).toHaveBeenCalledTimes(2)
+  window.removeEventListener(PRINTERS_NEWS, news)
+})
+
+it('tells the program of a signal once with the bell’s notices beside it', () => {
+  renderPage(
+    <>
+      <PrinterStatusPage />
+      <PrintNotices onLeave={vi.fn()} />
+    </>,
+    { route: '/printers/status' },
+  )
+  expect(realtime.listeners.size).toBe(2)
+  const news = vi.fn()
+  window.addEventListener(PRINTERS_NEWS, news)
+  signal({ kind: 'printer.report' })
+  expect(news).toHaveBeenCalledTimes(1)
+  signal({ kind: 'printer.report' })
   expect(news).toHaveBeenCalledTimes(2)
   window.removeEventListener(PRINTERS_NEWS, news)
 })
