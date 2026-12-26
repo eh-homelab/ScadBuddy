@@ -241,8 +241,20 @@ def problem(error: ApiError) -> PrintRunError:
     )
 
 
-def raised_as(error: ApiError, kind: str, *, non_retryable: bool = True) -> ApplicationError:
-    return ApplicationError(error.detail, problem(error), type=kind, non_retryable=non_retryable)
+def raised_as(
+    error: ApiError,
+    kind: str,
+    *,
+    non_retryable: bool = True,
+    next_retry_delay: timedelta | None = None,
+) -> ApplicationError:
+    return ApplicationError(
+        error.detail,
+        problem(error),
+        type=kind,
+        non_retryable=non_retryable,
+        next_retry_delay=next_retry_delay,
+    )
 
 
 def plan_failed(error: ApiError) -> ApplicationError:
