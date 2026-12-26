@@ -23,8 +23,10 @@ from scadbuddy.auth.check import FORBIDDEN, SIGNED_OUT
 from scadbuddy.auth.component import AUTH
 from scadbuddy.auth.device_assertion import (
     DEVICE_ASSERTION_HEADER,
+    PRINTERS,
     ROUTE_ANSWER,
     ROUTE_PHOTO,
+    ROUTE_PRINTERS,
     device_assertion_key,
     mint_device_assertion,
 )
@@ -386,6 +388,22 @@ def test_enforce_admits_a_paired_phones_answer_and_photo(enforced: TestClient) -
     assert _photo(enforced, f"task:{task}", {}).status_code == 401
     photo = _photo(enforced, f"task:{task}", _assertion(key, task, route=ROUTE_PHOTO))
     assert photo.status_code == 404, photo.text
+
+
+def test_enforce_admits_a_paired_phones_printers_read(enforced: TestClient) -> None:
+    # #11911: core reads the printers as the device's owner. An assertion for a task reads none.
+    path = "/api/v1/print/printers/now"
+    key = _device_key(enforced)
+    asserted = _assertion(key, PRINTERS, route=ROUTE_PRINTERS)
+    assert enforced.get(path).status_code == 401
+    assert enforced.get(path, headers=asserted).status_code == 200
+    for refused in (
+        _assertion(key, PRINTERS),
+        _assertion(key, str(uuid.uuid4()), route=ROUTE_PRINTERS),
+    ):
+        assert enforced.get(path, headers=refused).status_code == 401
+    # It opens this route and no other of the printers'.
+    assert enforced.get("/api/v1/printers", headers=asserted).status_code == 401
 
 
 def test_enforce_admits_a_photo_of_another_ref_for_the_task_it_names(

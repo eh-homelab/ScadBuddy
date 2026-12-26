@@ -91,6 +91,35 @@ func TestTheNoticesOfThePhone(t *testing.T) {
 	}
 }
 
+func TestWhatIsNews(t *testing.T) {
+	news := func(printer string) string {
+		t.Helper()
+		notices, err := Notices(200, []byte(`{"printers": [{"id": "p1", "name": "Left", `+printer+`}]}`), clock)
+		if err != nil || len(notices) != 1 {
+			t.Fatalf("%s: %v, %v", printer, notices, err)
+		}
+		return notices[0].News
+	}
+	seen := map[string]string{}
+	for _, c := range []string{
+		`"activity": "printing", "job_name": "Bracket", "progress": 10`,
+		`"activity": "printing", "job_name": "Nova", "progress": 10`,
+		`"activity": "printing", "job_name": "Bracket", "progress": 10, "hms": [{"code": "0C008042"}]`,
+		`"activity": "paused", "job_name": "Bracket", "progress": 10`,
+		`"activity": "finished", "job_name": "Bracket"`,
+		`"activity": "finished", "job_name": "Bracket", "awaiting_plate_clear": true`,
+	} {
+		if was, there := seen[news(c)]; there {
+			t.Errorf("%s is no news after %s", c, was)
+		}
+		seen[news(c)] = c
+	}
+	if news(`"activity": "printing", "job_name": "Bracket", "progress": 10, "layer": 1, "total_layers": 9`) !=
+		news(`"activity": "printing", "job_name": "Bracket", "progress": 55, "layer": 5, "total_layers": 9, "remaining_minutes": 3`) {
+		t.Error("how far a print is counts as news")
+	}
+}
+
 func TestTheListOfNotices(t *testing.T) {
 	h := &host{status: 200, body: busy}
 	h.page()

@@ -1,8 +1,11 @@
 package printers
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -33,7 +36,11 @@ type Notice struct {
 	Printer string
 	// Attention says that somebody has to look: the notice may make a sound.
 	Attention bool
-	Surface   serve.Surface
+	// News is the same for as long as the notice says the same thing. How far
+	// a print is does not count, so a client that alerts for new News, and
+	// leaves a dismissed notice alone until then, nags nobody.
+	News    string
+	Surface serve.Surface
 }
 
 // Snapshot is the notice as a client draws it: a gooey.serve.v1.Snapshot in
@@ -61,7 +68,7 @@ func Notices(status int, body []byte, clock func(time.Time) string) ([]Notice, e
 	out := []Notice{}
 	for _, c := range noticed(merge(nil, read, time.Now())) {
 		out = append(out, Notice{
-			Printer: c.ID, Attention: c.attention(),
+			Printer: c.ID, Attention: c.attention(), News: c.news(clock),
 			Surface: serve.Surface{
 				ID: "print-notice:" + c.ID, Kind: serve.KindNotification, Version: 1,
 				Markup: noticeMarkup, Values: c.notice(clock),
@@ -75,6 +82,14 @@ func Notices(status int, body []byte, clock func(time.Time) string) ([]Notice, e
 // start, before somebody looks.
 func (c card) attention() bool {
 	return c.Activity == "paused" || c.Activity == "failed" || len(c.HMS) > 0 || c.ClearPlate.is
+}
+
+func (c card) news(clock func(time.Time) string) string {
+	row, h := c.row(clock), sha256.New()
+	for _, name := range []string{"Name", "Activity", "Job", "Doing", "Errors", "Plate"} {
+		fmt.Fprintf(h, "%q", row[name])
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // noticed is the cards that have something to say, those that need a person

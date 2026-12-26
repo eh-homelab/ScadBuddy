@@ -1,0 +1,200 @@
+{
+  "notices": [
+    {
+      "attention": true,
+      "id": "print-notice:p2",
+      "news": "ca495c42e3e2ab29",
+      "path": "/printers/p2",
+      "snapshot": {
+        "node": {
+          "children": [
+            {
+              "id": "r/n:Title",
+              "name": "Right: Paused",
+              "role": "text",
+              "states": {},
+              "style": "warn"
+            },
+            {
+              "id": "r/n:Body",
+              "name": "Spaghetti detected. HMS 0C008042 (serious)\nLayer 3/6",
+              "role": "text",
+              "states": {}
+            },
+            {
+              "hints": {
+                "determinate": {
+                  "boolValue": true
+                },
+                "max": {
+                  "intValue": "100"
+                },
+                "min": {
+                  "intValue": "0"
+                }
+              },
+              "id": "r/n:Progress",
+              "name": "Nova",
+              "role": "progress",
+              "states": {},
+              "value": {
+                "intValue": "50"
+              }
+            },
+            {
+              "actions": [
+                {
+                  "kind": "invoke",
+                  "name": "Click"
+                }
+              ],
+              "id": "r/n:Open",
+              "name": "Open Right",
+              "role": "button",
+              "states": {}
+            }
+          ],
+          "hints": {
+            "axis": {
+              "stringValue": "vertical"
+            },
+            "gap": {
+              "intValue": "0"
+            }
+          },
+          "id": "r",
+          "role": "stack",
+          "states": {}
+        },
+        "revision": "0",
+        "surface": {
+          "id": "print-notice:p2",
+          "kind": "notification",
+          "version": "1"
+        }
+      }
+    },
+    {
+      "attention": false,
+      "id": "print-notice:p1",
+      "news": "c1c79b09a0e5c8d2",
+      "path": "/printers/p1",
+      "snapshot": {
+        "node": {
+          "children": [
+            {
+              "id": "r/n:Title",
+              "name": "Left: Printing",
+              "role": "text",
+              "states": {},
+              "style": "accent"
+            },
+            {
+              "id": "r/n:Body",
+              "name": "Layer 9/90 · 1h 21m left",
+              "role": "text",
+              "states": {}
+            },
+            {
+              "hints": {
+                "determinate": {
+                  "boolValue": true
+                },
+                "max": {
+                  "intValue": "100"
+                },
+                "min": {
+                  "intValue": "0"
+                }
+              },
+              "id": "r/n:Progress",
+              "name": "Bracket",
+              "role": "progress",
+              "states": {},
+              "value": {
+                "intValue": "32"
+              }
+            },
+            {
+              "actions": [
+                {
+                  "kind": "invoke",
+                  "name": "Click"
+                }
+              ],
+              "id": "r/n:Open",
+              "name": "Open Left",
+              "role": "button",
+              "states": {}
+            }
+          ],
+          "hints": {
+            "axis": {
+              "stringValue": "vertical"
+            },
+            "gap": {
+              "intValue": "0"
+            }
+          },
+          "id": "r",
+          "role": "stack",
+          "states": {}
+        },
+        "revision": "0",
+        "surface": {
+          "id": "print-notice:p1",
+          "kind": "notification",
+          "version": "1"
+        }
+      }
+    },
+    {
+      "attention": false,
+      "id": "print-notice:p3",
+      "news": "26a79d66915449d9",
+      "path": "/printers/p3",
+      "snapshot": {
+        "node": {
+          "children": [
+            {
+              "id": "r/n:Title",
+              "name": "Back: Finished",
+              "role": "text",
+              "states": {},
+              "style": "success"
+            },
+            {
+              "actions": [
+                {
+                  "kind": "invoke",
+                  "name": "Click"
+                }
+              ],
+              "id": "r/n:Open",
+              "name": "Open Back",
+              "role": "button",
+              "states": {}
+            }
+          ],
+          "hints": {
+            "axis": {
+              "stringValue": "vertical"
+            },
+            "gap": {
+              "intValue": "0"
+            }
+          },
+          "id": "r",
+          "role": "stack",
+          "states": {}
+        },
+        "revision": "0",
+        "surface": {
+          "id": "print-notice:p3",
+          "kind": "notification",
+          "version": "1"
+        }
+      }
+    }
+  ]
+}

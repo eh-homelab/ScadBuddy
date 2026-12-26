@@ -341,6 +341,18 @@ That stays until a release key signs every build (the #8376 follow-up).
     picked photo raises `Matched` as an upload does. A refused upload says why by the problem's
     code (`TaskForm.ProblemCode`: core's `reason`, else the last part of Python's `type`;
     `TaskForm.PhotoRefusal`).
+- The printers' notices (#11911): `Platforms/Android/PrintNotifications.cs` reads
+  `GET /api/v1/devices/notices` after each accepted heartbeat (30 s) and posts one notification
+  for each printer that has something to say, on channel `prints` (low: a print's progress, a
+  finished one) or `printers` (high: paused, failed, an error, a plate to clear). Each is a Gooey
+  `notification` surface from the package that the web's bell runs, so which printers and which
+  words are decided in `tools/go/gooeypages/printers/notice.go`, never here. `PrintNotice.cs`
+  (pure, tested) reads the answer and decides when to alert: once for each new `news`, silently for
+  a print's progress, and never again for one that was swiped away (`NoticesSaid`, kept in
+  Preferences). Its fixture is core's own answer (`TestTheAppsFixtureIsWhatCoreAnswers`, run with
+  `UPDATE_FIXTURES=1` after a change). A tap opens the printer's page in the web view
+  (`DeepLink.RaisePage`). A core without the route (404) has none. Away from home, the SSO host
+  has to let the path through (clusters `clusters/prod/pomerium/routes/cluster-apps.yaml`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view. An `nfc.write` backs the
   tag up (once per tag and records: a later tap of the same tag with the same records uses that

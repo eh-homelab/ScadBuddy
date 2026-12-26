@@ -31,8 +31,10 @@ from scadbuddy.auth.component import AUTH, AuthComponent
 from scadbuddy.auth.device_assertion import (
     DEVICE_ASSERTION_HEADER,
     DEVICE_SCOPE_KEY,
+    PRINTERS,
     ROUTE_ANSWER,
     ROUTE_PHOTO,
+    ROUTE_PRINTERS,
     check_with_keys,
 )
 from scadbuddy.auth.gate import caller_of
@@ -74,12 +76,16 @@ _DETAILS: dict[Reason, str] = {
 DEVICE_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/tasks/{task_id}/answer"): ROUTE_ANSWER,
     ("POST", "/entities/{ref}/attachments"): ROUTE_PHOTO,
+    ("GET", "/print/printers/now"): ROUTE_PRINTERS,
 }
 
 
 def _asserted_task(connection: HTTPConnection, label: str) -> str | None:
     """The task a device route's request asserts for, as the route reads it: the answer's
-    ``task_id``; a photo's ``task:<id>`` ref, else its ``task`` query."""
+    ``task_id``; a photo's ``task:<id>`` ref, else its ``task`` query; for the printers' read,
+    which is of no task, `PRINTERS`."""
+    if label == ROUTE_PRINTERS:
+        return PRINTERS
     params = connection.scope.get("path_params") or {}
     if label == ROUTE_ANSWER:
         task = params.get("task_id")

@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.17
+	github.com/eh-homelab/ScadBuddy/tools/go/gooeypages v0.0.0-00010101000000-000000000000
 	github.com/eh-homelab/ScadBuddy/tools/go/pgkit v0.0.0-00010101000000-000000000000
 	github.com/eh-homelab/ScadBuddy/tools/go/telemetry v0.0.0-00010101000000-000000000000
 	github.com/jackc/pgx/v5 v5.13.0
@@ -25,6 +26,7 @@ require (
 )
 
 require (
+	github.com/WonderForgeLabs/gooey v0.0.0-20261226031238-795296cf7e4a // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a // indirect
@@ -40,6 +42,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/nexus-rpc/nexus-proto-annotations v0.1.0 // indirect
 	github.com/nexus-rpc/sdk-go v0.8.0 // indirect
+	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/robfig/cron v1.2.0 // indirect
 	github.com/stretchr/objx v0.5.3 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
@@ -56,6 +59,7 @@ require (
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/time v0.3.0 // indirect
 	golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 // indirect
@@ -66,3 +70,5 @@ require (
 replace github.com/eh-homelab/ScadBuddy/tools/go/telemetry => ../telemetry
 
 replace github.com/eh-homelab/ScadBuddy/tools/go/pgkit => ../pgkit
+
+replace github.com/eh-homelab/ScadBuddy/tools/go/gooeypages => ../gooeypages

@@ -487,8 +487,9 @@ notifications, on the web and then in the app with the same logic. The first one
 printers': a print that runs, with its progress; one that paused, failed or finished; an error; a
 plate to clear. `tools/go/gooeypages/printers/notice.go` decides which printer has one and words it.
 The bell's list is a page of that package (`notices.gooey`), run by the same program as the status
-page, which loads as the bell first opens. The phone's are `notification` surfaces of the package
-(`notice.gooey`), which core can run, as nothing in the package knows a browser. This is a part of
+page, which loads as the bell first opens. The phone's (#11911) are `notification` surfaces of the package
+(`notice.gooey`), which core runs for `GET /api/v1/devices/notices`, as nothing in the package knows
+a browser. The app reads them with its heartbeat and draws each as an Android notification. This is a part of
 step 6's print notifications without steps 3 and 4: nothing is stored, and nobody sets rules for it
 yet. (The choice of prints, and of the bell, is the builder's.)
 
