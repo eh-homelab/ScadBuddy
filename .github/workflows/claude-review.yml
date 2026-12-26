@@ -1,5 +1,7 @@
 ---
 name: Claude review
+# cancel-pr-workflows.yml finds the runs of a closed pull request by this name.
+run-name: 'Claude review of #${{ inputs.pr_number }}'
 
 # The review and the merge gate come from WonderForgeLabs/ci-kit, which pins the model,
 # the prompt and the rules for what blocks. This file holds what is this repo's own:
@@ -25,8 +27,11 @@ on:
         type: boolean
         default: false
 
+# A hold label only grades again, so it must not cancel the review that is running. The
+# gate reads the labels again right before it publishes a pass, so a hold wins whichever
+# run ends last.
 concurrency:
-  group: claude-review-${{ inputs.pr_number }}
+  group: claude-review-${{ inputs.pr_number }}${{ inputs.gate_only && '-gate' || '' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -58,7 +63,7 @@ jobs:
       - id: head
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: review
-        uses: WonderForgeLabs/ci-kit/claude-review@cf70f6ea1d0b34be0eacd4909cf1b2fc432f68e7 # v2.4.0
+        uses: WonderForgeLabs/ci-kit/claude-review@eca552726f0ac984c2afdb64b1bd3a8ea40b1600 # v2.7.1
         env:
           CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1"
         with:
@@ -223,7 +228,7 @@ jobs:
           sha="$KNOWN"
           [ -n "$sha" ] || sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: WonderForgeLabs/ci-kit/claude-review-gate@cf70f6ea1d0b34be0eacd4909cf1b2fc432f68e7 # v2.4.0
+      - uses: WonderForgeLabs/ci-kit/claude-review-gate@eca552726f0ac984c2afdb64b1bd3a8ea40b1600 # v2.7.1
         with:
           result: ${{ needs.review.outputs.result }}
           pr-number: ${{ env.PR }}
@@ -233,3 +238,5 @@ jobs:
           fix-workflow: review-remediate.yml
           decision-label: needs-human
           follow-up-label: claude-make-follow-up-issues
+          # review-hold.yml starts the gate again when the label comes or goes.
+          hold-labels: must-read-comments-do-not-merge-yet

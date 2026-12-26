@@ -7,8 +7,8 @@
 # The golang tag is go.work's `toolchain`; tools/go/CLAUDE.md lists the pins that move together.
 #
 # The image also holds the remote desktops' program, scadbuddy-fleet-desktop, and its client deskview
-# (tools/go/fleetdesktop, #11897), so that the deploy's one fleet pin moves both. A pod runs one of
-# the two programs and never both: the chat server needs none of deskview's libraries.
+# (tools/go/fleetdesktop, #11897), so that the deploy's one fleet pin moves both. A pod is meant to run
+# one of the two programs, not both: the chat server needs none of deskview's libraries.
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 ARG TARGETOS
 ARG TARGETARCH

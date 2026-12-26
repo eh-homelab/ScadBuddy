@@ -210,10 +210,12 @@ func (h *Hub) reserve(owner string) error {
 		return refuse(ReasonBusy)
 	}
 	h.opening[owner]++
+	h.all.Add(1) // until unreserve, so that Close, which has not begun, waits for what start runs
 	return nil
 }
 
 func (h *Hub) unreserve(owner string) {
+	h.all.Done()
 	if h.opening[owner]--; h.opening[owner] <= 0 {
 		delete(h.opening, owner)
 	}

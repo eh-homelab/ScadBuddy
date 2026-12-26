@@ -440,10 +440,15 @@ class Places:
     def __init__(self, place: int = 1) -> None:
         self.place = place
         self.asked: list[tuple[str, str]] = []
+        #: Whether a person put another waiting run before it (#11779).
+        self.ahead = False
 
     async def queue_place(self, printer: str, run_id: str) -> int:
         self.asked.append((printer, run_id))
         return self.place
+
+    async def moved_ahead(self, printer: str, run_id: str) -> bool:
+        return self.ahead
 
 
 class Unsure(LanActivities):
@@ -2189,6 +2194,80 @@ async def test_a_run_without_the_setting_never_waits_for_a_clear(
     )
     assert run.status == "succeeded" and len(fake_lan.project_files()) == 2
     assert not any(update.lan_awaiting_clear for update in fake.updates)
+
+
+async def test_a_later_copy_gives_way_to_a_run_put_before_it(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#11779: with ``lan_require_plate_clear`` off the next copy starts with no one asked,
+    so it waits for a run a person put before it, then for that run's print to end, and
+    then for a clear plate, which holds the other run's print."""
+    places = Places()
+    places.ahead = True
+    sent: list[int] = []
+
+    async def other_run_prints(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        async with asyncio.timeout(60):
+            while not fake_lan.project_files():
+                await asyncio.sleep(0.1)
+        await asyncio.sleep(3)
+        sent.append(len(fake_lan.project_files()))
+        busy(fake_lan)
+        places.ahead = False
+        await asyncio.sleep(2)
+        sent.append(sum(update.lan_awaiting_clear for update in fake.updates))
+        fake_lan.printer.state.update(gcode_state="FINISH")
+        await _awaiting_clear(fake)
+        sent.append(len(fake_lan.project_files()))
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(PLATE_CLEARED_SIGNAL, 1)
+
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        copies=2,
+        reports=FakeReports(fake_lan),
+        places=places,
+        during=other_run_prints,
+    )
+    assert sent == [1, 0, 1]
+    assert len(fake_lan.project_files()) == 2
+    result = run.result
+    assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
+    assert not result.lan_awaiting_clear
+
+
+async def test_giving_way_past_its_bound_stops_the_rest_and_says_why(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11779: the time it gives way counts against `GIVE_WAY_BOUND`, never its own print's
+    `LAN_WAIT_BOUND`, and the stop names the prints put before it."""
+    monkeypatch.setattr("scadbuddy.workflows.printing.GIVE_WAY_BOUND", SHORT_WAIT)
+    places = Places()
+    places.ahead = True
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        fake, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            copies=2,
+            reports=FakeReports(fake_lan),
+            places=places,
+            unsandboxed=True,
+        )
+    assert len(fake_lan.project_files()) == 1
+    result = run.result
+    assert result is not None and result.lan_stopped is not None
+    assert result.lan_stopped.stage == "failed"
+    assert result.lan_stopped.message.startswith("The prints put before plate 1 on the printer")
+    # Its own print is recorded as ended before it gives way.
+    assert fake.updates[0].lan[-1].ended == "done"
 
 
 async def test_a_stop_while_it_waits_for_a_clear_stops_the_rest(

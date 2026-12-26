@@ -2213,9 +2213,9 @@ the backend on `http://127.0.0.1:8080` (§4.3).
   `frontend/vite.config.ts` routes `/api/v1/ai/*` and `/mcp` the same way for
   `pnpm dev` and `pnpm preview` (not the OIDC metadata path). The clusters
   manifest that deploys the sidecar is in eh-homelab/clusters. The image's
-  publish job is `continue-on-error`, so it cannot hold back a backend
-  deploy, and the new
-  GHCR package needs the same one-time **public** visibility step as
+  publish job is `continue-on-error`, so its failure does not fail
+  `build-image.yml`, but `deploy.reusable.yml` stops the deploy when the build
+  published no agent image, and the new GHCR package needs the same one-time **public** visibility step as
   `scadbuddy` (see the header of `build-image.yml`).
 
 ### The agent-durable image (#1056, retired turn)
@@ -2797,7 +2797,8 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   by sha256). Each holds its MediaMTX config at `/etc/mediamtx/mediamtx.yml`, from
   `deploy/camera/`. The recorder image sets `TZ=UTC`. MediaMTX names segment files in local
   time, and the recorder refuses any other `TZ` (`RecorderSettings.check_environment`).
-  `build-image.yml` job `camera` publishes all three (amd64); `ci.yml` job `camera-image` builds and
+  `build-image.yml`'s `camera-relay`, `camera-recorder` and `camera-edge` entries publish the
+  three (amd64); `ci.yml` job `camera-image` builds and
   checks all three. `deploy.reusable.yml` pins the recorder and the edge in eh-homelab/clusters
   `applications/scadbuddy-camera/` to each build's `sha-<7>@sha256:<digest>` (#7997), both
   containers of each. It never moves the relay. The relay's pin moves by hand, in a reviewed

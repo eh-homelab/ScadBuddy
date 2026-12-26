@@ -363,7 +363,7 @@ jobs:
       # WonderForgeLabs/ci-kit. toJSON makes one YAML string of a value with more lines.
       - name: Build and push
         id: image
-        uses: WonderForgeLabs/ci-kit/image@6e24f91d7f575ec1c0d5631b68bc82a377cd58fe # v2.7.0
+        uses: WonderForgeLabs/ci-kit/image@eca552726f0ac984c2afdb64b1bd3a8ea40b1600 # v2.7.1
         with:
           image: ghcr.io/eh-homelab/${{ matrix.image }}
           config: |

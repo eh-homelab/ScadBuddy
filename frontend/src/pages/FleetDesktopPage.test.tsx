@@ -66,6 +66,12 @@ it('sends the mouse, the wheel and the keyboard', async () => {
   expect(stage()).toHaveFocus()
   await user.keyboard('{Control>}c{/Control}')
   await waitFor(() => expect(keys()).toBe('+Control +c -c -Control'))
+  // Shift let go before the letter: the letter goes up as it went down.
+  await user.keyboard('{Shift>}')
+  fireEvent.keyDown(stage(), { key: 'A', code: 'KeyA' })
+  await user.keyboard('{/Shift}')
+  fireEvent.keyUp(stage(), { key: 'a', code: 'KeyA' })
+  await waitFor(() => expect(keys()).toBe('+Control +c -c -Control +Shift +A -Shift -A'))
   await user.tab()
   expect(stage()).toHaveFocus()
   fireEvent.blur(stage())

@@ -1371,3 +1371,26 @@ def test_supports_confirmed_to_a_gone_sequence_records_the_rest_stopped(
     run = client.get(f"/api/v1/print/runs/{run_id}").json()
     assert run["result"]["lan_stopped"] is not None
     assert run["result"]["lan_awaiting_supports"] is False
+
+
+def test_a_printers_waiting_prints_can_be_put_in_another_order(
+    client: TestClient, workflow_reaper: WorkflowReaper
+) -> None:
+    """#11779: the first one is the one the printer's card offers to start."""
+    printer = _printer(client)
+    printers: Printers = _state(client).components.get(PRINTERS)
+    printers.reports.put(printer, {"gcode_state": "FINISH"}, datetime.now(UTC))
+    queued = WAITING.model_copy(
+        update={"lan": [], "lan_awaiting_clear": True, "lan_queued": LanQueued(state="FINISH")}
+    )
+    old, new = (_run(client, workflow_reaper, queued, printer=printer) for _ in range(2))
+    body = {"printer": printer, "run_ids": [new, old]}
+    answer = client.put(f"{RUNS_WAITING}/order", json=body)
+    assert answer.status_code == 200, answer.text
+    places = [(w["control"]["run_id"], w["control"]["queue_place"]) for w in answer.json()]
+    assert places == [(new, 1), (old, 2)]
+    assert client.get(RUNS_WAITING).json() == answer.json()
+    (card,) = client.get("/api/v1/print/printers/now").json()["printers"]
+    assert card["lan_run"]["run_id"] == new
+    for bad in ({"printer": "x", "run_ids": [new]}, {"printer": printer, "run_ids": []}):
+        assert client.put(f"{RUNS_WAITING}/order", json=bad).status_code == 422

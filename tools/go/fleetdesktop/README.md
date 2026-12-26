@@ -25,7 +25,7 @@ flowchart LR
   login. The messages between the two are described in `helper.go`.
 
 `tools/go/fleet/Dockerfile` builds both into the fleet image, so the deploy's one fleet pin moves
-them. They run in a pod of their own, never beside the chat server.
+them. They are meant to run in a pod of their own, apart from the chat server (#11896).
 
 ## Who may use it, and what it reaches
 

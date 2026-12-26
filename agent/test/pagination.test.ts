@@ -172,6 +172,7 @@ describe('the paged list tools', () => {
     'list_print_projects',
     'list_pending_actions',
     'list_print_queue',
+    'list_waiting_prints',
     'list_print_archives',
   ]
 

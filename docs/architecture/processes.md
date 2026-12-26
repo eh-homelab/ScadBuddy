@@ -416,8 +416,8 @@ is in [`tools/go/core/README.md`](../../tools/go/core/README.md), "The event rul
 `scadbuddy-fleet-desktop` ([`tools/go/fleetdesktop/README.md`](../../tools/go/fleetdesktop/README.md),
 #11897) opens a remote desktop over RDP or VNC for a person, serves its picture as MJPEG and takes
 their input over a WebSocket. It is built for core as its caller, and checks no credential of its
-own. It is the fleet image with another command, in a pod of its own, because its client `deskview`
-parses what remote machines send.
+own. It is the fleet image with another command, meant for a pod of its own, because its client
+`deskview` parses what remote machines send.
 
 ## bambuddy-fs
 
