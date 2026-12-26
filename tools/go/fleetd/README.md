@@ -293,7 +293,7 @@ the files under `--tmp-root` that wait (`internal/upload/copy.go`, #11769):
 - When the file is gone, the copy is sent in its place, in the same order and within the same limits. fleetd drops
   the copy once core holds the file or refuses it for good, or its session is swept.
 - While core's setting is off fleetd makes no copy, and drops the ones it has: their bytes are overwritten, and
-  the database's WAL is emptied. Until fleetd has read once that the setting is on, it makes none.
+  the database's WAL is emptied. A copy dropped while the setting is on can stay in the WAL until SQLite writes over it. Until fleetd has read once that the setting is on, it makes none.
 - A file that became a symlink after it was copied goes from its copy. What the link names is never read.
 
 A file that is made and deleted between two scans, or while core still answers, has no copy.
