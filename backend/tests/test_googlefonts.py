@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -291,6 +292,8 @@ async def test_a_directory_that_refuses_is_not_read_as_a_missing_family(
         (429, {"Retry-After": "-5"}, True, RATE_LIMIT_WAIT),
         # GitHub's rate limit as a 403, and any other 403: a rejected key.
         (403, {"X-RateLimit-Remaining": "0"}, True, RATE_LIMIT_WAIT),
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "soon"}, True, RATE_LIMIT_WAIT),
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "9" * 40}, True, RATE_LIMIT_WAIT),
         (403, {"Retry-After": "20"}, True, 20.0),
         (403, {"X-RateLimit-Remaining": "41"}, False, None),
         (403, {}, False, None),
@@ -306,6 +309,25 @@ def test_only_an_answer_that_may_change_is_passing(
     limit outlasts the few seconds between a run's attempts."""
     error = GoogleFontsRequestError("refused", status=status, headers=headers)
     assert (error.passing, error.wait) == (passing, wait)
+
+
+@pytest.mark.parametrize(
+    ("left", "passing", "wait", "said"),
+    [
+        (90, True, 91.0, "refused"),
+        (-30, True, 1.0, "refused"),
+        (3600, False, None, "refused; its rate limit lifts at 2026-12-26 13:00 UTC"),
+    ],
+)
+def test_a_spent_limit_is_waited_out_only_when_it_lifts_soon(
+    monkeypatch: pytest.MonkeyPatch, left: int, passing: bool, wait: float | None, said: str
+) -> None:
+    """#11986: a limit counted by the hour refuses each attempt of a run that waits less."""
+    now = datetime(2026, 12, 26, 12, tzinfo=UTC).timestamp()
+    monkeypatch.setattr("scadbuddy.library.googlefonts.time.time", lambda: now)
+    headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(now) + left)}
+    error = GoogleFontsRequestError("refused", status=403, headers=headers)
+    assert (error.passing, error.wait, str(error)) == (passing, wait, said)
 
 
 @respx.mock
