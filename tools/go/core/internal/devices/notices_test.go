@@ -55,7 +55,8 @@ func TestTheAppsFixtureIsWhatCoreAnswers(t *testing.T) {
 		{"id": "p1", "name": "Left", "activity": "printing", "job_name": "Bracket", "progress": 32.4, "layer": 9, "total_layers": 90, "remaining_minutes": 81},
 		{"id": "p2", "name": "Right", "activity": "paused", "job_name": "Nova", "progress": 50, "layer": 3, "total_layers": 6,
 		 "hms": [{"code": "0C008042", "description": "Spaghetti detected.", "severity_label": "serious"}]},
-		{"id": "p3", "name": "Back", "activity": "finished"}]}`)
+		{"id": "p3", "name": "Back", "activity": "finished"},
+		{"id": "p4", "name": "Attic", "activity": "unknown", "error": "Bambuddy did not answer."}]}`)
 	got := h.do("GET", "/api/v1/devices/notices", d.token, "")
 	expectStatus(t, got, 200)
 	b, err := json.MarshalIndent(got.body, "", "  ")

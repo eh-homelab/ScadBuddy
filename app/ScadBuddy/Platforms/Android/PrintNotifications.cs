@@ -35,8 +35,8 @@ static class PrintNotifications
 			using var answer = await DeviceLink.Client.SendAsync(request, stop);
 			// A 404 is a core without the route: it has no notices.
 			if (!answer.IsSuccessStatusCode) return;
-			if (PrintNotice.ListOf(await answer.Content.ReadAsStringAsync(stop)) is not { } notices) return;
-			Show(Android.App.Application.Context, notices);
+			if (PrintNotice.ReadOf(await answer.Content.ReadAsStringAsync(stop)) is not { } read) return;
+			Show(Android.App.Application.Context, read);
 		}
 		catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
 		// The type only: the text could name a job.
@@ -48,21 +48,21 @@ static class PrintNotifications
 	public static async Task Clear()
 	{
 		await turn.WaitAsync();
-		try { Show(Android.App.Application.Context, []); }
+		try { Show(Android.App.Application.Context, NoticesRead.None); }
 		finally { turn.Release(); }
 	}
 
-	static void Show(Context context, List<PrintNotice> notices)
+	static void Show(Context context, NoticesRead read)
 	{
 		var manager = (NotificationManager)context.GetSystemService(Context.NotificationService)!;
 		var said = NoticesSaid.Of(Preferences.Default.Get(SaidKey, "{}"));
-		foreach (var id in said.Over(notices)) manager.Cancel(id, NoticeId);
+		foreach (var id in said.Over(read)) manager.Cancel(id, NoticeId);
 		// A notice that may not be posted yet is not said: it is posted once the person allows it.
-		if (notices.Count > 0 && TaskNotifications.MayPost(context))
+		if (read.Notices.Count > 0 && TaskNotifications.MayPost(context))
 		{
 			Channels(manager);
 			var shown = (manager.GetActiveNotifications() ?? []).Where(n => n.Id == NoticeId).Select(n => n.Tag).ToHashSet();
-			foreach (var notice in notices)
+			foreach (var notice in read.Notices)
 			{
 				var step = said.StepFor(notice, shown.Contains(notice.Id));
 				if (step == NoticeStep.Leave) continue;
@@ -77,12 +77,21 @@ static class PrintNotifications
 
 	static Notification Draw(Context context, PrintNotice notice)
 	{
-		var builder = new Notification.Builder(context, notice.Attention ? PrintersChannel : PrintsChannel)
+		var channel = notice.Attention ? PrintersChannel : PrintsChannel;
+		// A locked phone that hides private notifications names no printer and no job.
+		var publicVersion = new Notification.Builder(context, channel)
+			.SetSmallIcon(Resource.Drawable.ic_stat_scadbuddy)
+			.SetColor(TaskNotifications.LogoOrange)
+			.SetContentTitle(notice.Attention ? "ScadBuddy: A printer needs you" : "ScadBuddy: Prints")
+			.Build();
+		var builder = new Notification.Builder(context, channel)
 			.SetSmallIcon(Resource.Drawable.ic_stat_scadbuddy)
 			.SetColor(TaskNotifications.LogoOrange)
 			.SetContentTitle(notice.Title)
 			.SetContentIntent(Open(context, notice))
 			.SetOnlyAlertOnce(true)
+			.SetVisibility(NotificationVisibility.Private)
+			.SetPublicVersion(publicVersion)
 			.SetShowWhen(false);
 		if (notice.Progress is { } progress)
 		{

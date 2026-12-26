@@ -2,8 +2,10 @@ package devices
 
 // The phone's print notices (#11911): what each printer has to say, as Gooey `notification`
 // surfaces. Which printers, the words and the markup are the web bell's (tools/go/gooeypages
-// printers/notice.go), so both say the same. Core reads the printers from Python as the
-// device's owner, and keeps nothing: a phone reads its notices again with each heartbeat.
+// printers/notice.go). Core reads the printers from Python as the device's owner, and keeps
+// nothing: a phone reads its notices again with each heartbeat. So a printer whose read failed
+// has no notice here, where the bell keeps its last card. Core names it as unread, and the
+// phone leaves what it shows of it.
 
 import (
 	"encoding/json"
@@ -37,7 +39,7 @@ func (s *Store) notices(r *http.Request, d Device) (any, error) {
 		return nil, err
 	}
 	utc := func(t time.Time) string { return t.UTC().Format("15:04") }
-	read, err := printers.Notices(reply.Status, reply.Body, utc)
+	read, unread, err := printers.Notices(reply.Status, reply.Body, utc)
 	if err != nil {
 		return nil, httpx.WithReason(http.StatusServiceUnavailable, "The printers could not be read.", "printers_unread")
 	}
@@ -50,5 +52,5 @@ func (s *Store) notices(r *http.Request, d Device) (any, error) {
 		out[i] = DeviceNotice{ID: n.Surface.ID, Attention: n.Attention, News: n.News,
 			Path: "/printers/" + url.PathEscape(n.Printer), Snapshot: snapshot}
 	}
-	return map[string]any{"notices": out}, nil
+	return map[string]any{"notices": out, "unread": unread}, nil
 }

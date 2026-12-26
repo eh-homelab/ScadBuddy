@@ -21,9 +21,13 @@ const busy = `{"printers": [
 func clock(time.Time) string { return "10:00" }
 
 func TestTheNoticesOfThePhone(t *testing.T) {
-	notices, err := Notices(200, []byte(busy), clock)
+	notices, unread, err := Notices(200, []byte(busy), clock)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// What a phone shows of a printer that could not be read stays.
+	if len(unread) != 1 || unread[0] != "print-notice:p6" {
+		t.Errorf("unread is %q", unread)
 	}
 	type said struct {
 		printer, title, body string
@@ -83,10 +87,10 @@ func TestTheNoticesOfThePhone(t *testing.T) {
 			t.Errorf("notice %d is %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	if _, err := Notices(503, []byte(`{"detail": "The API is starting."}`), clock); err == nil || err.Error() != "The API is starting." {
+	if _, _, err := Notices(503, []byte(`{"detail": "The API is starting."}`), clock); err == nil || err.Error() != "The API is starting." {
 		t.Errorf("a failed read gave %v", err)
 	}
-	if none, err := Notices(200, []byte(`{"printers": []}`), clock); err != nil || none == nil || len(none) > 0 {
+	if none, _, err := Notices(200, []byte(`{"printers": []}`), clock); err != nil || none == nil || len(none) > 0 {
 		t.Errorf("no printers gave %v, %v", none, err)
 	}
 }
@@ -94,7 +98,7 @@ func TestTheNoticesOfThePhone(t *testing.T) {
 func TestWhatIsNews(t *testing.T) {
 	news := func(printer string) string {
 		t.Helper()
-		notices, err := Notices(200, []byte(`{"printers": [{"id": "p1", "name": "Left", `+printer+`}]}`), clock)
+		notices, _, err := Notices(200, []byte(`{"printers": [{"id": "p1", "name": "Left", `+printer+`}]}`), clock)
 		if err != nil || len(notices) != 1 {
 			t.Fatalf("%s: %v, %v", printer, notices, err)
 		}

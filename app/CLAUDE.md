@@ -346,10 +346,11 @@ That stays until a release key signs every build (the #8376 follow-up).
   for each printer that has something to say, on channel `prints` (low: a print's progress, a
   finished one) or `printers` (high: paused, failed, an error, a plate to clear). Each is a Gooey
   `notification` surface from the package that the web's bell runs, so which printers and which
-  words are decided in `tools/go/gooeypages/printers/notice.go`, never here. `PrintNotice.cs`
+  words are decided in `tools/go/gooeypages/printers/notice.go`, not in the app. `PrintNotice.cs`
   (pure, tested) reads the answer and decides when to alert: once for each new `news`, silently for
-  a print's progress, and never again for one that was swiped away (`NoticesSaid`, kept in
-  Preferences). Its fixture is core's own answer (`TestTheAppsFixtureIsWhatCoreAnswers`, run with
+  a print's progress, and not again for one that was swiped away (`NoticesSaid`, kept in
+  Preferences). A printer that core names in `unread` keeps what it has, so one failed read alerts
+  nobody again. Its fixture is core's own answer (`TestTheAppsFixtureIsWhatCoreAnswers`, run with
   `UPDATE_FIXTURES=1` after a change). A tap opens the printer's page in the web view
   (`DeepLink.RaisePage`). A core without the route (404) has none. Away from home, the SSO host
   has to let the path through (clusters `clusters/prod/pomerium/routes/cluster-apps.yaml`).

@@ -19,12 +19,14 @@ public sealed record NoticeProgress(string Label, int Value, int Max);
 public sealed record PrintNotice(string Id, bool Attention, string News, string Path, string Title, string Body, NoticeProgress? Progress)
 {
 	/// <summary>The notices of an answer, or null when it is not one. A surface that is no notification is left out.</summary>
-	public static List<PrintNotice>? ListOf(string body)
+	public static NoticesRead? ReadOf(string body)
 	{
 		try
 		{
-			if (JsonNode.Parse(body)?["notices"] is not JsonArray list) return null;
-			return list.Select(One).OfType<PrintNotice>().ToList();
+			var answer = JsonNode.Parse(body);
+			if (answer?["notices"] is not JsonArray list) return null;
+			var unread = answer["unread"] is JsonArray ids ? ids.Select(id => id?.GetValue<string>()).OfType<string>().ToList() : [];
+			return new(list.Select(One).OfType<PrintNotice>().ToList(), unread);
 		}
 		catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException) { return null; }
 	}
@@ -73,6 +75,13 @@ public sealed record PrintNotice(string Id, bool Attention, string News, string 
 		path is ['/', not ('/' or '\\'), ..] or "/" && Uri.TryCreate(path, UriKind.Relative, out var page) ? page : null;
 }
 
+/// <summary>One read of the notices.</summary>
+/// <param name="Unread">The ids of the printers whose state could not be read. What the phone shows of them stays.</param>
+public sealed record NoticesRead(List<PrintNotice> Notices, List<string> Unread)
+{
+	public static readonly NoticesRead None = new([], []);
+}
+
 /// <summary>What to do with a notice's notification.</summary>
 public enum NoticeStep
 {
@@ -109,10 +118,13 @@ public sealed class NoticesSaid
 
 	public void Posted(PrintNotice notice) => said[notice.Id] = notice.News;
 
-	/// <summary>Forgets the notices that a read no longer has, and answers their ids.</summary>
-	public List<string> Over(IEnumerable<PrintNotice> read)
+	/// <summary>
+	/// Forgets the notices that a read no longer has, and answers their ids. A printer that could
+	/// not be read keeps its own: forgotten, one that was swiped away would come back with a sound.
+	/// </summary>
+	public List<string> Over(NoticesRead read)
 	{
-		var gone = said.Keys.Except(read.Select(n => n.Id)).ToList();
+		var gone = said.Keys.Except(read.Notices.Select(n => n.Id)).Except(read.Unread).ToList();
 		foreach (var id in gone) said.Remove(id);
 		return gone;
 	}

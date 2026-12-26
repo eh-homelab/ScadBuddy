@@ -5,13 +5,13 @@ namespace ScadBuddy.Tests;
 public class PrintNoticeTests
 {
 	// Core's own answer: its TestTheAppsFixtureIsWhatCoreAnswers holds the file to it.
-	static List<PrintNotice> Read() =>
-		PrintNotice.ListOf(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "notices.json")))!;
+	static NoticesRead Read() =>
+		PrintNotice.ReadOf(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "notices.json")))!;
 
 	[Fact]
 	public void CoresAnswerIsRead()
 	{
-		var read = Read();
+		var (read, unread) = Read();
 		Assert.Equal(["print-notice:p2", "print-notice:p1", "print-notice:p3"], read.Select(n => n.Id));
 		Assert.Equal([true, false, false], read.Select(n => n.Attention));
 		Assert.All(read, n => Assert.NotEqual("", n.News));
@@ -26,6 +26,7 @@ public class PrintNoticeTests
 		var finished = read[2];
 		Assert.Equal(("Back: Finished", ""), (finished.Title, finished.Body));
 		Assert.Null(finished.Progress);
+		Assert.Equal(["print-notice:p4"], unread);
 	}
 
 	[Theory]
@@ -33,16 +34,16 @@ public class PrintNoticeTests
 	[InlineData("{}")]
 	[InlineData("[]")]
 	[InlineData("""{"notices": [{"id": 3}]}""")]
-	public void WhatIsNoAnswerIsNone(string body) => Assert.Null(PrintNotice.ListOf(body));
+	public void WhatIsNoAnswerIsNone(string body) => Assert.Null(PrintNotice.ReadOf(body));
 
 	[Fact]
 	public void ASurfaceThatIsNoNotificationIsLeftOut() =>
-		Assert.Empty(PrintNotice.ListOf("""
+		Assert.Empty(PrintNotice.ReadOf("""
 			{"notices": [
 				{"id": "a", "snapshot": {"surface": {"kind": "page"}, "node": {"role": "text", "name": "Hello"}}},
 				{"id": "b", "snapshot": {"surface": {"kind": "notification"}, "node": {"role": "stack"}}},
 				{"id": "c"}, null]}
-			""")!);
+			""")!.Notices);
 
 	[Theory]
 	[InlineData("/printers/p2", true)]
@@ -88,10 +89,22 @@ public class PrintNoticeTests
 	{
 		var said = NoticesSaid.Of("""{"a": "1", "b": "2"}""");
 		var b = new PrintNotice("b", false, "2", "", "B", "", null);
-		Assert.Equal(["a"], said.Over([b]));
-		Assert.Empty(said.Over([b]));
-		Assert.Equal(["b"], said.Over([]));
+		Assert.Equal(["a"], said.Over(new([b], [])));
+		Assert.Empty(said.Over(new([b], [])));
+		Assert.Equal(["b"], said.Over(NoticesRead.None));
 		Assert.Equal(NoticeStep.Post, said.StepFor(b, shown: false));
+	}
+
+	[Fact]
+	public void AFailedReadOfAPrinterBringsNothingBack()
+	{
+		var said = NoticesSaid.Of(null);
+		var paused = new PrintNotice("n", true, "one", "/printers/p", "Left: Paused", "", null);
+		said.Posted(paused);
+		// Swiped away. Then one read of the printer fails, and the next one says the same again.
+		Assert.Empty(said.Over(new([], ["n"])));
+		Assert.Empty(said.Over(new([paused], [])));
+		Assert.Equal(NoticeStep.Leave, said.StepFor(paused, shown: false));
 	}
 
 	[Theory]

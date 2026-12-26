@@ -629,8 +629,9 @@ export const browserTools: Tool[] = [
     risk: 'read',
     bambuddyScope: ['Read Status'],
   }),
-  // Gooey's control plane for a page that runs in the tab (#11905). The page's own commands
-  // only open and read, so new markup reaches nothing that `browser_click` does not.
+  // Gooey's control plane for a page that runs in the tab (#11905). The printer
+  // status page's commands (`open` and `read`, tools/go/gooeypages/printers) open a printer and
+  // read again, so new markup there reaches nothing that `browser_click` does not.
   forwarded({
     tool: 'get_gooey_page',
     label: 'Read the Gooey page in your tab',

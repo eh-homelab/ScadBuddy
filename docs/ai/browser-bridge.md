@@ -112,8 +112,8 @@ browser_reset_gooey_page {}
   page for everybody, change its markup in `tools/go/gooeypages`.
 - New markup can say anything to the person, and can put any command of the page on any button.
   So the page says "An agent changed this page in this tab", outside of what the agent can
-  change, beside a button that puts it back. The printer status page's commands only open a
-  printer and read again. **A Gooey page with a command that sends, prints or deletes needs a
+  change, beside a button that puts it back. The printer status page's commands,
+  `open` and `read` (`tools/go/gooeypages/printers`), open a printer and read again. **A Gooey page with a command that sends, prints or deletes needs a
   confirmation outside the Gooey page** (`{...USER_ONLY}`) before it is drawn by `GooeyPage`.
 
 **Stable tool list** (spec §5.2): the catalogue is the same on every route. A tool whose

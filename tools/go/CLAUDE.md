@@ -157,7 +157,7 @@ within `--update-interval`.
   (in the image, by the root `Dockerfile`'s `gooey-pages` stage), not an image of its own.
   Each page is a package that knows no browser (`printers/`: the status page in `printers.gooey`, the printers' notices for the web's bell and the phone in `notice.go`,
   the values from the API's JSON, and when it reads), so its tests run on Linux with
-  `serve.Open`; only `cmd/gooeypages` touches `syscall/js`. A page has the signed-in person's
+  `serve.Open`; only `cmd/gooeypages` touches `syscall/js` (`notice.go` has the JSON of a snapshot from `serve/browser`, which builds everywhere). A page has the signed-in person's
   own rights: it calls the API as the web page does and holds no credential. Its gooey and
   the frontend's `@wonderforgelabs/gooey-react` speak one contract, so move both in one
   change. Why these pages are not served from core, and why the phone's notices are: the served UI spec, §11.
