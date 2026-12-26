@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 )
 
 const sessionB = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -705,39 +706,47 @@ func TestALiveFileInCoreUsesNoTurn(t *testing.T) {
 	}
 }
 
-// After a restart the live files that core holds are known as sent in the first pass: none waits for
-// another session's upload.
-func TestTheLiveFilesInCoreGoBeforeTheUploads(t *testing.T) {
-	core := newCore()
-	dir := t.TempDir()
-	var held []discover.File
-	for i := range 20 {
-		n := fmt.Sprintf("scratchpad/held%02d.txt", i)
-		held = append(held, of(file(t, dir, n, n, true, 0), sessionB))
-	}
-	if err := newUploader(core).Pass(context.Background(), held); err != nil {
-		t.Fatal(err)
-	}
-	core.begun = nil
-	u := newUploader(core)
-	clocked(u, core)
-	core.slow = time.Second
-	u.o.LiveFilesTurn = 4 * time.Second // two uploads
-	var files []discover.File
-	for i := range 5 {
-		n := fmt.Sprintf("scratchpad/new%d.txt", i)
-		files = append(files, file(t, dir, n, n, true, 0))
-	}
-	files = append(files, held...)
-	if err := u.Pass(context.Background(), files); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range held {
-		if !u.inCore(f) {
-			t.Fatalf("%s is not known as sent; begins %v", f.Path, core.begun)
-		}
-	}
-	if len(core.begun) != 2 {
-		t.Fatalf("begins %v, want two new files in the turn", core.begun)
+// After a restart the files that core holds of the live sessions, and those of the asked ones, are known
+// as sent in the first pass: none waits for another session's upload.
+func TestTheFilesInCoreGoBeforeTheUploads(t *testing.T) {
+	for name, live := range map[string]bool{"live": true, "asked": false} {
+		t.Run(name, func(t *testing.T) {
+			core, _, _, _ := newPushCore(t)
+			dir := t.TempDir()
+			var held []discover.File
+			for i := range 20 {
+				n := fmt.Sprintf("scratchpad/held%02d.txt", i)
+				held = append(held, of(file(t, dir, n, n, live, time.Hour), sessionB))
+			}
+			if err := newUploader(core.fakeCore).Pass(context.Background(), held); err != nil {
+				t.Fatal(err)
+			}
+			core.begun = nil
+			u := newUploader(core.fakeCore)
+			u.api = core
+			clocked(u, core.fakeCore)
+			core.slow = time.Second
+			u.o.LiveFilesTurn = 4 * time.Second // two uploads
+			if !live {
+				core.pushes = []registry.Push{{ID: 1, SessionID: session}, {ID: 2, SessionID: sessionB}}
+			}
+			var files []discover.File
+			for i := range 5 {
+				n := fmt.Sprintf("scratchpad/new%d.txt", i)
+				files = append(files, file(t, dir, n, n, live, time.Hour))
+			}
+			files = append(files, held...)
+			if err := u.Pass(context.Background(), files); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range held {
+				if !u.inCore(f) {
+					t.Fatalf("%s is not known as sent; begins %v", f.Path, core.begun)
+				}
+			}
+			if len(core.begun) != 2 {
+				t.Fatalf("begins %v, want two new files in the turn", core.begun)
+			}
+		})
 	}
 }
