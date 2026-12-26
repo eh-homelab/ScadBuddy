@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # cloud-setup.sh: gives a fresh Claude Code cloud session what the commands in the
 # areas' CLAUDE.md files need. .claude/settings.json runs it when a session starts or
-# resumes; a thread of a Claude project runs no hooks from a repo, so there CLAUDE.md
-# says to run it by hand.
+# resumes. A thread of a Claude project runs no hooks from a repo, so there CLAUDE.md
+# says to run it by hand:
+# https://code.claude.com/docs/en/claude-projects#what-threads-pick-up-from-your-repositories
 #
 # It does nothing unless CLAUDE_CODE_REMOTE is `true`, which only a cloud session sets.
 # Your own machine is never touched.
@@ -141,9 +142,7 @@ while read -r name version sha; do
     kustomize) step "$name" release "$name" "$version" "$sha" \
       "$gh/kubernetes-sigs/kustomize/releases/download/kustomize%2F$version/kustomize_${version}_linux_amd64.tar.gz" & ;;
     temporal) step "$name" release "$name" "$version" "$sha" \
-      "$gh/temporalio/cli/releases/download/v$version/temporal_cli_${version}_linux_amd64.tar.gz" &
-      # The tests that start a dev server skip without it.
-      exports+=("export SCADBUDDY_TEST_TEMPORAL_DEV_SERVER=\"$bin/temporal\"") ;;
+      "$gh/temporalio/cli/releases/download/v$version/temporal_cli_${version}_linux_amd64.tar.gz" & ;;
   esac
 done <"$tmp/pins"
 step ubuntu-packages ubuntu_packages &
@@ -153,6 +152,10 @@ for area in backend agent-durable; do step "$area-packages" python_packages "$ar
 # One after the other: the first makes pnpm fetch the version package.json names.
 { for area in frontend agent; do step "$area-packages" node_packages "$area"; done; } &
 wait
+
+# Only when it is there: the tests that start a dev server skip without the variable, and
+# fail when it names a file that is missing.
+if [ -x "$bin/temporal" ]; then exports+=("export SCADBUDDY_TEST_TEMPORAL_DEV_SERVER=\"$bin/temporal\""); fi
 
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   for line in ${exports[@]+"${exports[@]}"}; do

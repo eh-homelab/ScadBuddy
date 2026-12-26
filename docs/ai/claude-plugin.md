@@ -135,7 +135,7 @@ claude plugin validate .
 
 `version` in `plugin.json` changes with every change to the plugin (plugin README,
 "Versioning"): Claude Code keeps an install at the version it has until the version
-changes. The repository's Claude Code hook (`.github/scripts/plugin-edited.sh`, wired in
+changes. The repository's `PostToolUse` Claude Code hook (`.github/scripts/plugin-edited.sh`, wired in
 `.claude/settings.json`) patch-bumps it on a branch's first plugin edit, mirrors it into
 `agent/plugins/scadbuddy`, and runs the plugin checks. `lint-plugin.sh` fails when the two
 manifests' versions differ.

@@ -30,8 +30,9 @@ CLAUDE.md of its own, which Claude Code reads when it works on files there:
 A Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`) starts from a fresh clone, on a
 machine without the packages and tools the areas' commands need. `.claude/cloud-setup.sh`
 installs them, and `.claude/settings.json` runs it when a session starts or resumes. **A
-thread of a Claude project does not run a repo's hooks**, so there, run it yourself before
-the first command:
+thread of a Claude project does not run a repo's hooks**
+([docs](https://code.claude.com/docs/en/claude-projects#what-threads-pick-up-from-your-repositories)),
+so there, run it yourself before the first command:
 
 ```bash
 .claude/cloud-setup.sh
@@ -46,8 +47,8 @@ pin there. It leaves these out:
 - OpenSCAD, which is only in the image, Playwright's browsers, and the .NET SDK with the
   Android workload (`app/CLAUDE.md`).
 - The Temporal test server that `agent/test/sessionGate.temporal.test.ts` downloads from
-  temporal.download. An environment's default network access does not reach that host, so
-  there the file fails.
+  temporal.download. An environment's default network access did not reach that host
+  (measured in a cloud session, 2026-12, #11974), so there the file fails.
 
 ## Database access (#5295)
 

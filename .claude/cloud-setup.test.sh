@@ -105,6 +105,7 @@ rm "$tmp/hang"
 mv "$serve/temporal.tgz" "$tmp/good.tgz"; echo "not the pinned file" >"$serve/temporal.tgz"
 says "a download with a wrong checksum is named" 'NOT complete\. Failed: temporal\.$'
 if [ -e "$home/.local/bin/temporal" ]; then bad "a download with a wrong checksum was installed"; fi
+if grep -q SCADBUDDY_TEST_TEMPORAL_DEV_SERVER "$tmp/env"; then bad "the environment file names a Temporal CLI that is not there"; fi
 mv "$tmp/good.tgz" "$serve/temporal.tgz"
 
 touch "$tmp/no-uv"
