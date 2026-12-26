@@ -38,7 +38,7 @@ RUN apt-get update \
 COPY --from=build /out/scadbuddy-fleet /out/scadbuddy-fleet-desktop /usr/local/bin/
 COPY --from=deskview /out/deskview /usr/local/bin/deskview
 # deskview starts, so every library it needs is here: with no socket, it says so and ends.
-RUN deskview 3<&- 2>&1 | grep -q 'fd 3 is no connected socket'
+RUN ! deskview 3<&- 2>/tmp/said && grep -q 'fd 3 is no connected socket' /tmp/said && rm /tmp/said
 # Not the Python API's uid (10001) nor core's (10002).
 USER 10003
 EXPOSE 8080 8085
