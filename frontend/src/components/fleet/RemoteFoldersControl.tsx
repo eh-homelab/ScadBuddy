@@ -116,7 +116,7 @@ export function RemoteFoldersControl({
             <DialogDescription>
               fleetd keeps a Remote Control server running in each of these folders, so you can start and continue sessions there from claude.ai. When the
               machine&apos;s login changes, it waits until a server&apos;s sessions are idle, restarts the server, and opens the sessions again. Each then has a new
-              claude.ai link.
+              claude.ai link. A change of where new sessions start also waits for that, and restarts the server.
             </DialogDescription>
           </DialogHeader>
           {!allowed && (

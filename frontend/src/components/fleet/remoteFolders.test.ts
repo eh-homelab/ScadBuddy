@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { RemoteFolder } from '../../api/fleetRemoteFolders'
-import { folderText, foldersSummary } from './remoteFolders'
+import { folderText, foldersSummary, isMoving } from './remoteFolders'
 
 const folder = (over: Partial<RemoteFolder> = {}): RemoteFolder => ({
   id: '0a1b2c3d-1111-4222-8333-444455556666',
@@ -25,7 +25,12 @@ it('says how each state stands, and where a prompt waits', () => {
   expect(text('failed', 'no-tmux')).toBe('tmux is not installed on this machine')
   // A reason or a state this page does not know yet.
   expect(text('failed', 'ended')).toMatch(/^Stopped/)
-  expect(folderText(folder({ state: 'later' })).tone).toBe('warn')
+  expect(folderText(folder({ state: 'later' }))).toEqual({ text: 'fleetd reports "later", which this page does not know', tone: 'quiet' })
+})
+
+it('reads again soon while fleetd restarts a server, and not while it waits for the sessions', () => {
+  expect(isMoving(folder({ state: 'waiting-for-idle', reason: 'restarting' }))).toBe(true)
+  expect(isMoving(folder({ state: 'waiting-for-idle', reason: 'sessions-busy' }))).toBe(false)
 })
 
 it('sums up a machine', () => {
@@ -35,4 +40,6 @@ it('sums up a machine', () => {
     text: 'Remote Control in 1 of 2 folders',
     problem: 'Remote Control needs you: gooey',
   })
+  // Nothing on the machine turns a paused folder on.
+  expect(foldersSummary([folder({ state: 'failed', reason: 'paused' })])).toEqual({ text: 'Remote Control in 0 of 1 folder', problem: null })
 })

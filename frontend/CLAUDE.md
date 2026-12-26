@@ -487,6 +487,12 @@ same way, `vite.config.ts`).
   `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
   Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
   `refuseMachineLogins`, `setMachineLoginsAbsent`).
+  A machine's Remote Control folders (#11805): `components/fleet/RemoteFoldersControl.tsx` adds a folder,
+  sets where its new sessions start and removes it, and says how each server stands (`remoteFolders.ts`).
+  `useRemoteFolders.ts` reads core's `GET /api/v1/fleet/remote-folders` (`api/fleetRemoteFolders.ts`) with the
+  page's reads, and every `FOLDERS_POLL_MS` for a while when fleetd is about to report. Mocks
+  `src/mocks/features/fleetRemoteFolders.ts` (`listFolder`, `reportFolder`, `refuseRemoteFolders`,
+  `setRemoteFoldersAbsent`).
   Ended sessions (#11414, #11662, `components/fleet/EndedRow.tsx`): the fleet server lists running
   sessions only, so the page reads core's `GET /api/v1/fleet/ended-sessions` (`api/fleetArchive.ts`)
   and lists the ended ones after the running ones, in the one list. The `state` filter takes
