@@ -76,3 +76,13 @@ it.each([
   expect(screen.queryByRole('status')).toBeNull()
   expect(await call('get_gooey_page')).toMatchObject({ result: { changed: false } })
 })
+
+it('says nothing of a change that ends after the page was put back', async () => {
+  let end = () => {}
+  gooey.control.swapMarkup.mockImplementationOnce(() => new Promise<void>((resolve) => { end = resolve }))
+  const late = call('change_gooey_page', { markup: '<b/>' })
+  await call('reset_gooey_page')
+  await act(async () => end())
+  expect(await late).toMatchObject({ result: { changed: false } })
+  expect(screen.queryByRole('status')).toBeNull()
+})

@@ -2,8 +2,9 @@
 // status page (printers.gooey) and the printers' notices (notice.go), both
 // read from GET /api/v1/print/printers/now.
 //
-// It knows no browser. cmd/gooeypages runs it in one, as WebAssembly; a
-// server could run the same page (docs/superpowers/specs/2026-12-19-gooey-served-ui-design.md, §11).
+// It knows no browser. cmd/gooeypages runs it in one, as WebAssembly, and core
+// runs its Notices for the phone (internal/devices notices.go); a server could
+// run the same page (docs/superpowers/specs/2026-12-19-gooey-served-ui-design.md, §11).
 package printers
 
 import (

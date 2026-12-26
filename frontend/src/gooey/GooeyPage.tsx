@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Gooey, wasmTransport } from '@wonderforgelabs/gooey-react'
 import { useAgentHandlers } from '../agent/useAgentHandlers'
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert'
@@ -18,12 +18,22 @@ export function GooeyPage({ surface }: { surface: string }) {
   const transport = useMemo(() => wasmTransport({ surface, program }), [surface])
   const [opened, setOpened] = useState(0)
   const [changed, setChanged] = useState(false)
+  const resets = useRef(0)
   const { control } = transport
 
   /** Opens the page again, which is the program's own then. */
   const reset = () => {
+    resets.current += 1
     setOpened((n) => n + 1)
     setChanged(false)
+  }
+
+  /** Makes a change and says so, unless the page was put back while it was made. */
+  const change = async (made: () => Promise<unknown>) => {
+    const before = resets.current
+    await made()
+    if (resets.current === before) setChanged(true)
+    return { changed: resets.current === before }
   }
 
   useAgentHandlers(
@@ -35,16 +45,9 @@ export function GooeyPage({ surface }: { surface: string }) {
         markup: await control.getMarkup(),
         values: await control.listValues(),
       }),
-      set_gooey_value: async ({ name, value }) => {
-        await control.setProperty(name, value)
-        setChanged(true)
-        return { changed: true }
-      },
-      change_gooey_page: async ({ markup, element }) => {
-        await (element === undefined ? control.swapMarkup(markup) : control.patchMarkup(element, markup))
-        setChanged(true)
-        return { changed: true }
-      },
+      set_gooey_value: ({ name, value }) => change(() => control.setProperty(name, value)),
+      change_gooey_page: ({ markup, element }) =>
+        change(() => (element === undefined ? control.swapMarkup(markup) : control.patchMarkup(element, markup))),
       reset_gooey_page: () => {
         reset()
         return { changed: false }

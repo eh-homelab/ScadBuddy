@@ -299,7 +299,7 @@ That stays until a release key signs every build (the #8376 follow-up).
     (`OpenTasks.WhileOpen` in `TaskForm.cs`, tested), so a post never puts back a question a
     list change just cancelled (#9816). The activity wires the cancels as well as `TaskService`; channel
     `listening` (min) for the service's own. Android 13+ asks `POST_NOTIFICATIONS` when the
-    first task arrives, from the activity. A tap carries the extra `task_id` to `MainActivity`
+    first task or printer's notice arrives, from the activity. A tap carries the extra `task_id` to `MainActivity`
     (`DeepLink.RaiseTask`).
   - `TaskListPage.cs`, `TaskPage.cs`, `TaskControls.cs` (one view per `ControlKind`),
     `ContextViews.cs`, `TaskTheme.cs` (the web's tokens) and `Platforms/Android/TaskReads.cs`
