@@ -2645,7 +2645,7 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
 
-      # build-image.yml's `camera` job shares the scope; mode=min (the Actions cache is
+      # build-image.yml's `camera-*` entries share the scope; mode=min (the Actions cache is
       # at its ceiling, #743).
       - name: Build the camera relay image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
