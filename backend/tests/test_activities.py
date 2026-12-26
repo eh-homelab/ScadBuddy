@@ -15,7 +15,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import psycopg
 import pytest
@@ -60,6 +61,7 @@ from scadbuddy.store.assets import RemoteAssets
 from scadbuddy.worker import make_current_until_polled
 from scadbuddy.workflows import activities
 from scadbuddy.workflows import activities as activities_module
+from scadbuddy.workflows import client as client_module
 from scadbuddy.workflows.activities import (
     PIECE_NAME,
     IncompleteRenderError,
@@ -84,6 +86,7 @@ from scadbuddy.workflows.models import (
     piece_key,
 )
 from scadbuddy.workflows.pipeline_activities import PipelineActivities
+from scadbuddy.workflows.pipelines import HEARTBEAT
 from tests.conftest import PgPool, write_openscad_3mf
 from tests.support.activities import REVISION, demo_paths, piece_request, worker_deps
 from tests.support.metrics import sample_value
@@ -1312,6 +1315,23 @@ async def test_a_stage_fails_its_span_only_when_its_attempt_is_not_retried(
     assert stage.status.status_code is status
     assert (stage.attributes or {})["scadbuddy.attempt"] == attempt
     assert (stage.attributes or {})["scadbuddy.failure_class"] == type(error).__name__
+
+
+def test_several_heartbeats_of_a_render_land_in_each_timeout_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6920: the SDK's default sent one heartbeat per 30 s window, 6 s before its end,
+    and a stage whose worker was alive timed out on one that Temporal recorded late."""
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(client_module, "Worker", lambda _client, **options: asked.append(options))
+    none = cast(Any, SimpleNamespace(all=lambda: []))
+    render_worker(
+        cast(Client, None), "t", none, pipeline=none, build_id="b", max_concurrent_activities=1
+    )
+    throttle = asked[0]["max_heartbeat_throttle_interval"]
+    assert throttle * 3 <= HEARTBEAT
+    (every,) = _heartbeating.__defaults__ or ()
+    assert timedelta(seconds=every) < throttle
 
 
 class _Quiet:
