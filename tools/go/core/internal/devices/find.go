@@ -39,21 +39,21 @@ func scanDefinition(schema map[string]any, field string) string {
 	return find.TaskScan
 }
 
-// scannable is the definition id when it scans, else find.TaskScan, else its seed: a field that
-// names no definition, a picker, one with a step that refuses or a stored one that no longer
-// runs still scans.
-func scannable(ctx context.Context, defs find.Definitions, id string) (find.Definition, error) {
+// scannable is the definition id when it takes the scan's request, else find.TaskScan, else its
+// seed: a field that names no definition, a picker, one with a step that refuses or a stored one
+// that no longer runs still scans.
+func scannable(ctx context.Context, defs find.Definitions, id string, req find.Request) (find.Definition, error) {
 	d, ok, err := defs.Load(ctx, id)
 	if err != nil && !errors.Is(err, find.ErrCannotRun) {
 		return find.Definition{}, err
 	}
-	if ok && d.Scans() {
+	if ok && d.Takes(req) {
 		return d, nil
 	}
 	slog.WarnContext(ctx, "a task's field names a finder definition that does not scan; "+find.TaskScan+" runs", "definition", id)
 	d, _, err = defs.Load(ctx, find.TaskScan)
-	if err == nil && !d.Scans() {
-		slog.WarnContext(ctx, "the edited "+find.TaskScan+" does not scan; its seed runs")
+	if err == nil && !d.Takes(req) {
+		slog.WarnContext(ctx, "the edited "+find.TaskScan+" does not scan; its seed runs", "definition", id)
 		d = find.Seeds()[find.TaskScan]
 	}
 	return d, err
@@ -74,11 +74,7 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 		return out
 	}
 	finder := s.finder()
-	d, err := scannable(ctx, finder.Defs, definition)
-	if err != nil {
-		return ScanResult{}, err
-	}
-	req := find.Request{Definition: d.ID,
+	req := find.Request{
 		Overrides: map[string]map[string]any{"filter": {"kinds": texts(want.kinds), "codes": texts(want.codes)}}}
 	for _, c := range read {
 		req.Codes = append(req.Codes, find.Code{Format: c.Format, Text: c.Text})
@@ -87,6 +83,11 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 	if uid != "" {
 		req.TagUIDs = []string{uid}
 	}
+	d, err := scannable(ctx, finder.Defs, definition, req)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	req.Definition = d.ID
 	reply, err := finder.With(ctx, d, req)
 	if err != nil {
 		return ScanResult{}, err

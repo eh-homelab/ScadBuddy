@@ -212,7 +212,7 @@ func (h *harness) define(id string, d find.Definition) {
 // still scans.
 func TestTaskScanOfADefinitionThatRefusesAStepStillScans(t *testing.T) {
 	for _, id := range []string{find.LoadSpool, find.TaskScan} {
-		for _, step := range []find.Step{find.Decode, find.Resolve, find.Filter, find.Rank, find.GroupBy, find.Present} {
+		for _, step := range []find.Step{find.Resolve, find.Filter, find.Rank, find.GroupBy, find.Present} {
 			t.Run(id+" "+string(step), func(t *testing.T) {
 				h := newHarness(t, auth.Observe)
 				d := h.pair(h.person(owner))
@@ -227,18 +227,25 @@ func TestTaskScanOfADefinitionThatRefusesAStepStillScans(t *testing.T) {
 	}
 }
 
-// One resolve step that refuses leaves the others to scan: the field's own definition runs, as
-// it does from POST /api/v1/find.
-func TestTaskScanRunsADefinitionWithOneRefusedResolve(t *testing.T) {
+// A scan goes through one resolve step that works, and not through decode (core has read the
+// photo's codes by then): the field's own definition runs, as it does from POST /api/v1/find.
+func TestTaskScanRunsADefinitionThatRefusesNoStepOfTheScan(t *testing.T) {
 	h := newHarness(t, auth.Observe)
 	d := h.pair(h.person(owner))
 	h.scanTask(`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]},"x-find":{"definition":"task.load_spool"}}`)
 	mixed := find.Seeds()[find.LoadSpool]
 	mixed.Steps.Resolve = append([]find.StepConfig{{Handler: find.Refuse}}, mixed.Steps.Resolve...)
-	h.define(find.LoadSpool, mixed)
 	h.typedSpools(2)
-	sec := firstSection(t, h.do("POST", scanPath, d.token, tagOf(boxEAN)))
-	expect(t, sec["sort"].(map[string]any)["current"], any("oldest_purchase"))
+	for name, def := range map[string]find.Definition{
+		"one resolve step refuses": mixed,
+		"decode refuses":           refuseStep(t, find.LoadSpool, find.Decode),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.define(find.LoadSpool, def)
+			sec := firstSection(t, h.do("POST", scanPath, d.token, tagOf(boxEAN)))
+			expect(t, sec["sort"].(map[string]any)["current"], any("oldest_purchase"))
+		})
+	}
 }
 
 // A box's EAN in a field that takes places names the spool type and says that it does not fit.

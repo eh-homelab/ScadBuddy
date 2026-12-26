@@ -2142,7 +2142,7 @@ id, or a definition of its own (`store.go` `Store`).
 | `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed. 404 `definition_not_found` for an id with no seed and no row |
 
 A stored definition that the catalog no longer takes is logged as an error, and its seed runs. A task's scan runs `task.scan` for one with no seed
-and for one that refuses a step a scan goes through (`internal/find/run.go` `Scans`), and the seed of
+and for one that refuses a step a scan goes through (`internal/find/run.go` `Takes`), and the seed of
 `task.scan` when the edited one refuses such a step. Each
 change is a `finder_definition.changed` event (a trigger), and the history subscriber writes it to
 `finder_definition_history`.

@@ -35,7 +35,8 @@ const (
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
 
 // nulEscape is a NUL in marshalled JSON: \u0000 after no backslash or after pairs of them, each
-// pair an escaped backslash. After an odd one, the six characters are a text's own.
+// pair an escaped backslash. After an odd one, the six characters are a text's own. It needs a
+// character before the escape, which an object's opening brace is.
 var nulEscape = regexp.MustCompile(`[^\\](?:\\\\)*\\u0000`)
 
 // Store is the definitions as people edited them: a row of finder_definitions in place of
