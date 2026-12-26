@@ -2,6 +2,7 @@ package discover
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +71,7 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 	write(t, filepath.Join(tmp, "-work-y", sessionLive, "tasks", "b1.output"), "of the other dir")
 
 	scanned(t, s, "aaaaaaaa:memory/MEMORY.md", "aaaaaaaa:memory/topics/go.md", "aaaaaaaa:scratchpad/notes.txt",
-		"aaaaaaaa:tasks/-work-y/b1.output", "aaaaaaaa:tasks/b1.output", "aaaaaaaa:tool-results/toolu_02.txt",
+		"aaaaaaaa:tasks/-work-x/b1.output", "aaaaaaaa:tasks/-work-y/b1.output", "aaaaaaaa:tool-results/toolu_02.txt",
 		"cccccccc:images/1.png", "cccccccc:images/2.png", "cccccccc:mcp-tasks/t1.json",
 		"cccccccc:plans/calm-blue-fox-agent-a1.md", "cccccccc:plans/calm-blue-fox.md",
 		"cccccccc:remote-control/"+sessionEnded+".jsonl", "cccccccc:remote-control/bridge-transcript-cse_01Abc.jsonl",
@@ -81,7 +82,7 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 
 	// Each of the two outputs of one name is sent, under a path of its own.
 	res := s.Scan(context.Background())
-	for path, slug := range map[string]string{"tasks/b1.output": "-work-x", "tasks/-work-y/b1.output": "-work-y"} {
+	for path, slug := range map[string]string{"tasks/-work-x/b1.output": "-work-x", "tasks/-work-y/b1.output": "-work-y"} {
 		i := slices.IndexFunc(res.Files, func(f File) bool { return f.SessionID == sessionLive && f.Path == path })
 		if want := filepath.Join(tmp, slug, sessionLive, "tasks", "b1.output"); i < 0 || res.Files[i].Abs != want {
 			t.Fatalf("%s is not %s in %v", path, want, res.Files)
@@ -107,6 +108,30 @@ func TestScanFindsTheFilesKeptBesideASession(t *testing.T) {
 	if !slices.Contains(got, "cccccccc:memory/MEMORY.md") || slices.Contains(got, "aaaaaaaa:memory/MEMORY.md") {
 		t.Fatalf("files %v", got)
 	}
+}
+
+// A project whose dir is read first can come after the other one's file went up: core holds that file under
+// the plain path, and a file that took the path over could be older than it and never be sent.
+func TestAFileNeverTakesThePathOfAnotherProjects(t *testing.T) {
+	s, _, tmp, _ := besideScan(t)
+	output := func(slug string) string { return filepath.Join(tmp, slug, sessionLive, "tasks", "b1.output") }
+	sent := func(want map[string]string) {
+		t.Helper()
+		s.FullNext()
+		got := map[string]string{}
+		for _, f := range s.Scan(context.Background()).Files {
+			if strings.HasPrefix(f.Path, "tasks/") {
+				got[f.Path] = f.Abs
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("%v, want %v", got, want)
+		}
+	}
+	write(t, output("-work-y"), "y")
+	sent(map[string]string{"tasks/b1.output": output("-work-y")})
+	write(t, output("-work-x"), "x")
+	sent(map[string]string{"tasks/-work-x/b1.output": output("-work-x"), "tasks/-work-y/b1.output": output("-work-y")})
 }
 
 // Which session has the project's memory is read at a full scan: one that began since has none of it yet.

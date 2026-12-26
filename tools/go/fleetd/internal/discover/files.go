@@ -507,14 +507,22 @@ func (s *Scanner) files(ctx context.Context, id string, live bool, p place) []Fi
 			out = append(out, s.walk(ctx, id, live, s.o.TmpRoot, filepath.Join(tmp, name), name)...)
 		}
 	}
-	// Core has one file for a path, and two of the dirs may hold one of the same name.
+	// Core has one file for a path, and two of the dirs may hold one of the same name. Each of them then
+	// goes by its project, so that which dir came first, or is read first, changes no path: a file never
+	// takes the path that core holds another one under.
+	named := make(map[string]int, len(out))
+	for _, f := range out {
+		named[f.Path]++
+	}
 	had := make(map[string]bool, len(out))
 	kept := out[:0]
 	for _, f := range out {
-		if had[f.Path] {
-			f.Path = s.pathByProject(f)
+		if named[f.Path] > 1 {
+			if path := s.pathByProject(f); path != "" {
+				f.Path = path
+			}
 		}
-		if f.Path == "" || had[f.Path] {
+		if had[f.Path] {
 			s.skip(f.Abs, "another file of the session has its path")
 			s.unsendable[id]++
 			continue

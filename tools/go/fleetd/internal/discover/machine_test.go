@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestOutboundAddress(t *testing.T) {
@@ -42,7 +43,12 @@ func TestOutboundAddressEndsItsLookupWithTheContext(t *testing.T) {
 	if got := OutboundAddress(ctx, "core.example:443"); got != "" {
 		t.Errorf("an address with no answer: %q", got)
 	}
-	if err := <-ended; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the lookup ended with %v", err)
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the lookup ended with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no lookup was made")
 	}
 }
