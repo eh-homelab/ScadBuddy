@@ -436,6 +436,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// The print conditions pass (#9261): every replica runs it, and a row one holds the
 	// others skip.
 	go printrecordings.RunConditions(ctx, pool, printrecordings.ConditionsOptions{})
+	// The delete of the label printers' stale conditions (#11374): without the area
+	// label-printing or Temporal too, when no poll deletes them.
+	go labelprint.RunDropStale(ctx, pool, labelprint.Every)
 	if libraryStarter != nil {
 		// The price book subscriber (#9301): it runs the import through the library run's
 		// workflow, so it needs Temporal and that worker. Every replica that runs the
