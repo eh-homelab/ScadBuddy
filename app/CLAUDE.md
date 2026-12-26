@@ -342,7 +342,7 @@ That stays until a release key signs every build (the #8376 follow-up).
     code (`TaskForm.ProblemCode`: core's `reason`, else the last part of Python's `type`;
     `TaskForm.PhotoRefusal`).
 - The printers' notices (#11911): `Platforms/Android/PrintNotifications.cs` reads
-  `GET /api/v1/devices/notices` after each accepted heartbeat (30 s) and posts one notification
+  `GET /api/v1/devices/notices` after each accepted heartbeat (`DeviceLink.HeartbeatEvery`) and posts one notification
   for each printer that has something to say, on channel `prints` (low: a print's progress, a
   finished one) or `printers` (high: paused, failed, an error, a plate to clear). Each is a Gooey
   `notification` surface from the package that the web's bell runs, so which printers and which

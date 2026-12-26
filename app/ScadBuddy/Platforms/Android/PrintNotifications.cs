@@ -7,7 +7,7 @@ namespace ScadBuddy;
 /// The Android notifications of the printers' notices (#11911): a print that runs, one that paused,
 /// failed or finished, an error, a plate to clear. <see cref="DeviceLink"/> reads them after each
 /// heartbeat it sends, so they come with the app behind for as long as <see cref="TaskService"/>
-/// holds the link. Two channels, which a person can turn off in Android's settings:
+/// holds the link. Its channels, which a person can turn off in Android's settings:
 /// <c>prints</c> (low, no sound) and <c>printers</c> (high) for what needs somebody. A tap opens
 /// the printer's page in the web view. A notice alerts once for each new thing it says
 /// (<see cref="NoticesSaid"/>).

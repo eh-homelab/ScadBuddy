@@ -122,6 +122,9 @@ func TestWhatIsNews(t *testing.T) {
 		news(`"activity": "printing", "job_name": "Bracket", "progress": 55, "layer": 5, "total_layers": 9, "remaining_minutes": 3`) {
 		t.Error("how far a print is counts as news")
 	}
+	if news(`"activity": "printing", "job_name": "Bracket", "progress": 10`) != news(`"activity": "printing", "job_name": "Bracket"`) {
+		t.Error("a print whose progress is not known for a moment counts as news")
+	}
 }
 
 func TestTheListOfNotices(t *testing.T) {

@@ -99,7 +99,9 @@ func (c card) attention() bool {
 
 func (c card) news(clock func(time.Time) string) string {
 	row, h := c.row(clock), sha256.New()
-	for _, name := range []string{"Name", "Activity", "Job", "Doing", "Errors", "Plate"} {
+	// The card's own job: row has it in one of two places, by whether a bar shows.
+	fmt.Fprintf(h, "%q", c.Job)
+	for _, name := range []string{"Name", "Activity", "Errors", "Plate"} {
 		fmt.Fprintf(h, "%q", row[name])
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
