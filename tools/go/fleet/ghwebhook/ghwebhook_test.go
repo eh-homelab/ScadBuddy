@@ -165,6 +165,14 @@ func TestInstallationEvents(t *testing.T) {
 	}
 }
 
+// unsuspended has the keys of GitHub's published example of an unsuspend, which lists no
+// repositories, for an installation on selected ones.
+// https://github.com/octokit/webhooks/blob/main/payload-examples/api.github.com/installation/unsuspend.payload.json
+const unsuspended = `{"action":"unsuspend","installation":{"id":16598467,"account":{"login":"acme","id":21031067,"type":"Organization"},
+	"repository_selection":"selected","repositories_url":"https://api.github.com/installation/repositories","app_id":29310,
+	"target_id":21031067,"target_type":"Organization","permissions":{"secrets":"write"},"events":["installation"],
+	"suspended_by":null,"suspended_at":null},"sender":{"login":"octocat","id":1,"type":"User"}}`
+
 func TestTheHostIsToldWhatTheAppLostOrGained(t *testing.T) {
 	account := `"installation":{"id":9,"account":{"id":5,"login":"acme"}}`
 	selected := `"installation":{"id":9,"account":{"id":5,"login":"acme"},"repository_selection":"selected"}`
@@ -178,8 +186,15 @@ func TestTheHostIsToldWhatTheAppLostOrGained(t *testing.T) {
 		"created":     {"installation", `{"action":"created",` + account + `,"repositories":[{"id":1,"name":"a"}]}`, []Installation{{"acme", nil, false}}},
 		"created on selected repositories": {"installation", `{"action":"created",` + selected + `,"repositories":[{"id":1,"name":"a"}]}`,
 			[]Installation{{"acme", []string{"a"}, false}}},
-		"unsuspended with none selected": {"installation", `{"action":"unsuspend",` + selected + `}`,
+		"unsuspended with none selected": {"installation", `{"action":"unsuspend",` + selected + `,"repositories":[]}`,
 			[]Installation{{"acme", []string{}, false}}},
+		"unsuspended on selected repositories with no list": {"installation", unsuspended,
+			[]Installation{{"acme", nil, false}}},
+		"new permissions on selected repositories with no list": {"installation",
+			`{"action":"new_permissions_accepted",` + selected + `}`, []Installation{{"acme", nil, false}}},
+		"new permissions on selected repositories": {"installation",
+			`{"action":"new_permissions_accepted",` + selected + `,"repositories":[{"id":1,"name":"a"}]}`,
+			[]Installation{{"acme", []string{"a"}, false}}},
 		"suspended on selected repositories": {"installation", `{"action":"suspend",` + selected + `,"repositories":[{"id":1,"name":"a"}]}`,
 			[]Installation{{"acme", nil, true}}},
 		"another":    {"installation", `{"action":"new_thing",` + account + `}`, nil},

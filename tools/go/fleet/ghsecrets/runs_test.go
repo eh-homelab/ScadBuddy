@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -149,6 +150,74 @@ func TestTheListKeepsItsTokenWhileItWorks(t *testing.T) {
 	status = 401
 	list(2)
 	list(3)
+}
+
+func TestASlowMintHoldsBackOnlyItsOwnRepository(t *testing.T) {
+	asked, answer := make(chan struct{}, 2), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		var ask struct {
+			Repositories []string `json:"repositories"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&ask)
+		if slices.Equal(ask.Repositories, []string{"slow"}) {
+			asked <- struct{}{}
+			<-answer
+		}
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": ghToken, "permissions": map[string]string{"actions": "read"},
+			"repositories": []map[string]any{{"name": ask.Repositories[0]}}})
+	}))
+	t.Cleanup(srv.Close)
+	release := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(release)
+	w, err := New(Config{AppID: appID, InstallationID: installationID, PrivateKey: testKey(t), BaseURL: srv.URL,
+		Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(repo string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := w.FailedRuns(context.Background(), "acme", repo, "claude.yml", "")
+			done <- err
+		}()
+		return done
+	}
+	slow := []<-chan error{list("slow"), list("slow")}
+	<-asked
+	select {
+	case err := <-list("widgets"):
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("another repository's list waited for the slow mint")
+	}
+	release()
+	for _, done := range slow {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if len(asked) != 0 {
+		t.Error("two lists of one repository minted two tokens")
+	}
+}
+
+func TestAnEndedTokenDoesNotTakeItsSuccessorWithIt(t *testing.T) {
+	l := &listToken{token: "new", until: time.Unix(1, 0)}
+	l.drop("old")
+	if l.token != "new" || l.until.IsZero() {
+		t.Errorf("dropped %q for another", l.token)
+	}
+	l.drop("new")
+	if l.token != "" || !l.until.IsZero() {
+		t.Errorf("kept %q", l.token)
+	}
 }
 
 func TestFinal(t *testing.T) {
