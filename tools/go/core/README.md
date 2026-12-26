@@ -1260,6 +1260,13 @@ from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provid
 | `transcript.jsonl` | transcript | `fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl` |
 | `subagents/agent-<id>.jsonl` | transcript | `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl` |
 | `uploads/…`, `paste-cache/…`, `scratchpad/…`, `tasks/…` | file | `fleet/sessions/<session>/files/<path>` |
+| `tool-results/…`, `images/…`, `plans/…`, `task-lists/…`, `mcp-tasks/…`, `set-aside/…`, `memory/…`, `remote-control/…` (#11878) | file | `fleet/sessions/<session>/files/<path>` |
+
+The second row of files is what Claude Code keeps beside a session elsewhere: the tool outputs too large for the transcript,
+the pictures a person pasted, its plan files, its task lists (`tasks/…` are the outputs of background tasks), the results of MCP tasks, the
+transcripts it set aside, its project's auto memory, and what `claude remote-control` kept of it. Core refuses a
+path under any other name with 422, which fleetd takes as final, so a core that takes a new one is deployed before the
+fleetd that sends it.
 
 A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
 of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,

@@ -20,7 +20,7 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
   changes" draws the Edit, MultiEdit, Write and NotebookEdit changes of a file as a line diff,
   built from the calls' input. An open row reads the changes again when the file's counts
   change.
-- **Files**: the session's side files (scratchpad, task output, uploads). A text file shows as
+- **Files**: the session's side files (scratchpad, task output, uploads, large tool outputs, pasted pictures, plans, task lists and the project's memory). A text file shows as
   text (its first `TEXT_SHOWN_MAX` bytes; the rest is not downloaded) and a picture as a
   picture; every file has a download link. A shown text file is read again when fleetd uploads
   more of it.

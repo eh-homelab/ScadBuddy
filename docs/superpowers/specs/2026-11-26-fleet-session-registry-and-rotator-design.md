@@ -366,7 +366,9 @@ to a working one. a lease should be optional"):
   uploads (`uploads/<session>/`), the pastes its prompts named (`paste-cache/<hash>.txt`, which
   `history.jsonl` links to the session by `pastedContents[].contentHash`; a transcript names no
   paste), and its scratchpad and task outputs (`/tmp/claude-<uid>/<project slug>/<session>/`
-  `scratchpad/` and `tasks/`). Never `file-history/`.
+  `scratchpad/` and `tasks/`). Since #11878 also what Claude Code keeps of the session elsewhere: `tool-results/`,
+  `images/`, `plans/`, `task-lists/`, `mcp-tasks/`, `set-aside/`, `memory/` and `remote-control/`
+  (`tools/go/core/README.md` "A session's files"). Never `file-history/`.
 - The bytes go through the blob API (presigned upload, then commit; the service holds no S3
   credential) and are stored **in plain text** at readable keys, all of one session under one
   prefix `fleet/sessions/<session>/` (so deleting or exporting a session is one prefix): its
