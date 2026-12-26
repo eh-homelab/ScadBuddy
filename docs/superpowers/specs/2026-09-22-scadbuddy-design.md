@@ -1387,7 +1387,8 @@ pools break outright. `ci.yml`'s own header carries the full reasoning.
 - `claude-review.yml`: the review and merge gate of ci-kit, dispatched
   on `main` from `ci.yml` after CI, commit status `claude-review` as the
   required check, sticky comment via the `eh-homelab-org-runners` App token.
-- `claude.yml`: `@claude` mention agent with the trust gate job.
+- `claude.yml`: `@claude` mention agent from ci-kit's `claude-bot`, which answers only
+  people with write access.
 - `issue-intake.yml`: forge's intake port (`needs-triage` label, triage
   comment, board add).
 - `cancel-pr-workflows.yml`, `pr-follow-up-issues.yml`, `ghcr-cleanup.yml`,
