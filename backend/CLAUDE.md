@@ -365,6 +365,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   and `replate_3mf` keeps no room at send. A print that turns the tower on (its `prime_tower`
   or its `process_overrides`) gets room for one instead (`replate_3mf` `tower_on`), or a
   `PlateFitError` when it does not fit. Plate fit (`analyzers/builtin.py` SB4001) judges
+  an output, and is skipped for a library file (`analyzers/gather.py` `LIBRARY_NO_OUTPUT`),
+  whose tower the print check judges with its author's settings (#11724). It judges
   the tower as the send does, by the file, the template's `print_settings` and
   `AnalysisRequest`'s `prime_tower`, `print_sequence` and `process_overrides` (the run's,
   `api/accepted_fixes.py` `analysis_request`), its "No sparse layers" by the send's own
