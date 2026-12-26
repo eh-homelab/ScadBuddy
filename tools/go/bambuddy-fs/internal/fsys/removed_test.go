@@ -58,6 +58,19 @@ func closeFile(t *testing.T, raw fuse.RawFileSystem, node, fh uint64) {
 	raw.Release(nil, &fuse.ReleaseIn{InHeader: h, Fh: fh})
 }
 
+// openWrite looks up name, opens it for writing and writes "new" to it.
+func openWrite(t *testing.T, raw fuse.RawFileSystem, name string) (node, fh uint64) {
+	t.Helper()
+	var entry fuse.EntryOut
+	ok(t, "lookup", raw.Lookup(nil, &atRoot, name, &entry))
+	var out fuse.OpenOut
+	h := fuse.InHeader{NodeId: entry.NodeId}
+	ok(t, "open", raw.Open(nil, &fuse.OpenIn{InHeader: h, Flags: syscall.O_WRONLY}, &out))
+	_, s := raw.Write(nil, &fuse.WriteIn{InHeader: h, Fh: out.Fh}, []byte("new"))
+	ok(t, "write", s)
+	return entry.NodeId, out.Fh
+}
+
 func TestAFileRemovedDuringALookupIsNotUploaded(t *testing.T) {
 	for name, opts := range map[string]Options{"upload on close": {}, "write-back": {WriteBack: true}} {
 		t.Run(name, func(t *testing.T) {
@@ -96,18 +109,7 @@ func TestAStoredFileRemovedDuringALookupIsNotUploadedAgain(t *testing.T) {
 	lib := newFakeLibrary()
 	lib.file(10, "a.3mf", 0, []byte("old"))
 	raw, root := bridge(t, lib, Options{})
-	open := func(name string) (uint64, uint64) {
-		t.Helper()
-		var entry fuse.EntryOut
-		ok(t, "lookup", raw.Lookup(nil, &atRoot, name, &entry))
-		var out fuse.OpenOut
-		h := fuse.InHeader{NodeId: entry.NodeId}
-		ok(t, "open", raw.Open(nil, &fuse.OpenIn{InHeader: h, Flags: syscall.O_WRONLY}, &out))
-		_, s := raw.Write(nil, &fuse.WriteIn{InHeader: h, Fh: out.Fh}, []byte("new"))
-		ok(t, "write", s)
-		return entry.NodeId, out.Fh
-	}
-	node, fh := open("a.3mf")
+	node, fh := openWrite(t, raw, "a.3mf")
 	unlinkDuringLookup(t, raw, root, "a.3mf")
 	closeFile(t, raw, node, fh)
 	lib.locked(func() {
@@ -119,11 +121,132 @@ func TestAStoredFileRemovedDuringALookupIsNotUploadedAgain(t *testing.T) {
 	// Restored from the library's trash under its ID, it takes writes again, though the
 	// kernel still has the node.
 	lib.file(10, "a.3mf", 0, []byte("old"))
-	restored, fh := open("a.3mf")
+	restored, fh := openWrite(t, raw, "a.3mf")
 	if restored != node {
 		t.Fatalf("node %d, want %d again", restored, node)
 	}
 	closeFile(t, raw, restored, fh)
+	if !libraryHas(lib, map[string]string{"0/a.3mf": "new"}) {
+		lib.locked(func() { t.Fatalf("%+v", lib.files) })
+	}
+}
+
+func TestAFileRestoredWhileItsRemovedWriteIsOpenIsUploaded(t *testing.T) {
+	lib := newFakeLibrary()
+	lib.file(10, "a.3mf", 0, []byte("old"))
+	raw, root := bridge(t, lib, Options{})
+	node, first := openWrite(t, raw, "a.3mf")
+	unlinkDuringLookup(t, raw, root, "a.3mf")
+
+	// The library restores it from its trash under its ID before the first handle is closed.
+	lib.file(10, "a.3mf", 0, []byte("old"))
+	restored, second := openWrite(t, raw, "a.3mf")
+	if restored != node {
+		t.Fatalf("node %d, want %d again", restored, node)
+	}
+	closeFile(t, raw, restored, second)
+	closeFile(t, raw, node, first)
+	if !libraryHas(lib, map[string]string{"0/a.3mf": "new"}) {
+		lib.locked(func() { t.Fatalf("%+v", lib.files) })
+	}
+}
+
+// renameDuringLookup renames from over to while a lookup of to is in flight, as
+// unlinkDuringLookup does for an unlink.
+func renameDuringLookup(t *testing.T, raw fuse.RawFileSystem, root *dir, from, to string) {
+	t.Helper()
+	found := root.GetChild(to)
+	if found == nil {
+		t.Fatalf("no node for %s", to)
+	}
+	ok(t, "rename", raw.Rename(nil, &fuse.RenameIn{InHeader: atRoot, Newdir: fuse.FUSE_ROOT_ID}, from, to))
+	root.AddChild(to, found, true)
+}
+
+func TestAFileReplacedByARenameDuringALookupIsNotUploaded(t *testing.T) {
+	t.Run("a stored file over it", func(t *testing.T) {
+		lib := newFakeLibrary()
+		lib.file(10, "a.3mf", 0, []byte("old"))
+		lib.file(11, "b.3mf", 0, []byte("other"))
+		raw, root := bridge(t, lib, Options{})
+		node, fh := openWrite(t, raw, "a.3mf")
+		ok(t, "lookup", raw.Lookup(nil, &atRoot, "b.3mf", &fuse.EntryOut{}))
+		renameDuringLookup(t, raw, root, "b.3mf", "a.3mf")
+		closeFile(t, raw, node, fh)
+		if !libraryHas(lib, map[string]string{"0/a.3mf": "other"}) {
+			lib.locked(func() { t.Fatalf("%+v", lib.files) })
+		}
+	})
+	t.Run("a queued file over it", func(t *testing.T) {
+		lib := newFakeLibrary()
+		lib.file(10, "a.3mf", 0, []byte("old"))
+		raw, root := bridge(t, lib, Options{WriteBack: true})
+		node, fh := openWrite(t, raw, "a.3mf")
+		var saved fuse.CreateOut
+		ok(t, "create", raw.Create(nil, &fuse.CreateIn{InHeader: atRoot, Flags: syscall.O_WRONLY}, "b.3mf", &saved))
+		_, s := raw.Write(nil, &fuse.WriteIn{InHeader: fuse.InHeader{NodeId: saved.NodeId}, Fh: saved.Fh}, []byte("other"))
+		ok(t, "write", s)
+		closeFile(t, raw, saved.NodeId, saved.Fh)
+		renameDuringLookup(t, raw, root, "b.3mf", "a.3mf")
+		closeFile(t, raw, node, fh)
+		if n, size := root.tree.unsent.totals(); n != 1 || size != int64(len("other")) {
+			t.Errorf("%d queued writes of %d bytes, want the renamed one alone", n, size)
+		}
+	})
+}
+
+// The library refuses to delete a file a queued print uses, so the rename over it is EIO and the
+// file stays. What was written to it is sent when it is closed.
+func TestAFileKeepsItsWriteWhenARenameOverItFails(t *testing.T) {
+	lib := newFakeLibrary()
+	lib.file(10, "a.3mf", 0, []byte("old"))
+	lib.file(11, "b.3mf", 0, []byte("other"))
+	lib.busy[10] = true
+	raw, _ := bridge(t, lib, Options{})
+	node, fh := openWrite(t, raw, "a.3mf")
+	if s := raw.Rename(nil, &fuse.RenameIn{InHeader: atRoot, Newdir: fuse.FUSE_ROOT_ID}, "b.3mf", "a.3mf"); s != fuse.EIO {
+		t.Fatalf("rename: %v", s)
+	}
+	closeFile(t, raw, node, fh)
+	lib.locked(func() {
+		if lib.uploads != 1 {
+			t.Errorf("uploads %d", lib.uploads)
+		}
+	})
+}
+
+// A queued file is shown again when the library refuses the write that was renamed over it, and
+// then it takes writes again.
+func TestAQueuedFileTakesWritesOnceItsReplacementIsRefused(t *testing.T) {
+	lib := newFakeLibrary()
+	raw, _ := bridge(t, lib, Options{})
+	create := func(name string) (uint64, uint64) {
+		t.Helper()
+		var out fuse.CreateOut
+		ok(t, "create", raw.Create(nil, &fuse.CreateIn{InHeader: atRoot, Flags: syscall.O_WRONLY}, name, &out))
+		return out.NodeId, out.Fh
+	}
+	lib.locked(func() { lib.failUploads = 1 })
+	made, fh := create("a.3mf")
+	closeFile(t, raw, made, fh)
+	raw.Forget(made, 1)
+	// The node that a lookup makes for the queued file stays its node.
+	var queued fuse.EntryOut
+	ok(t, "lookup", raw.Lookup(nil, &atRoot, "a.3mf", &queued))
+	over, fh := create("b.3mf")
+	ok(t, "rename", raw.Rename(nil, &fuse.RenameIn{InHeader: atRoot, Newdir: fuse.FUSE_ROOT_ID}, "b.3mf", "a.3mf"))
+	lib.locked(func() { lib.failUploads, lib.failStatus = 2, 413 })
+	h := fuse.InHeader{NodeId: over}
+	if s := raw.Flush(nil, &fuse.FlushIn{InHeader: h, Fh: fh}); s.Ok() {
+		t.Fatal("the library took the write")
+	}
+	raw.Release(nil, &fuse.ReleaseIn{InHeader: h, Fh: fh})
+
+	again, fh := openWrite(t, raw, "a.3mf")
+	if again != queued.NodeId {
+		t.Fatalf("node %d, want %d again", again, queued.NodeId)
+	}
+	closeFile(t, raw, again, fh)
 	if !libraryHas(lib, map[string]string{"0/a.3mf": "new"}) {
 		lib.locked(func() { t.Fatalf("%+v", lib.files) })
 	}

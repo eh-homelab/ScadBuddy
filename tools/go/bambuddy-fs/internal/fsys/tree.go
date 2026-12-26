@@ -617,15 +617,16 @@ func (n *file) creating(folderID int, name string) bool {
 	return n.file.ID == 0 && n.queued == nil && !n.removed && n.file.Name == name && n.file.FolderID == folderID
 }
 
-// markRemoved records that the file called name is unlinked, so a write still open on it
-// sends nothing (pending.upload).
-func (d *dir) markRemoved(name string) {
-	if child := d.GetChild(name); child != nil {
-		if n, ok := child.Operations().(*file); ok {
-			n.mu.Lock()
-			n.removed = true
-			n.mu.Unlock()
-		}
+// markRemoved records that child, if it is a file, is unlinked or that another took its name,
+// so a write still open on it sends nothing (pending.upload).
+func markRemoved(child *fs.Inode) {
+	if child == nil {
+		return
+	}
+	if n, ok := child.Operations().(*file); ok {
+		n.mu.Lock()
+		n.removed = true
+		n.mu.Unlock()
 	}
 }
 
@@ -691,8 +692,8 @@ type file struct {
 	// for a lookup and not added yet is not forgotten, where Inode.Forgotten says it is.
 	// go-fuse may add the node again after it, so read it through dropped.
 	forgotten atomic.Bool
-	// removed is set once the file is unlinked. go-fuse's tree cannot tell: a lookup in
-	// flight during the unlink adds the node back under its name (#11418).
+	// removed is set once the file is unlinked or another is renamed over it. go-fuse's tree
+	// cannot tell: a lookup in flight meanwhile adds the node back under its name (#11418).
 	removed bool
 }
 
