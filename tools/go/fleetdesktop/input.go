@@ -3,6 +3,7 @@ package desktop
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -66,6 +67,9 @@ func parseEvent(data []byte) (event, error) {
 	return e, nil
 }
 
+// newlines makes each line end of a pasted text one Enter.
+var newlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
 // do takes one event. The desktop's own goroutine runs them in their order; do waits while many
 // are queued.
 func (d *Desktop) do(e event) {
@@ -85,9 +89,10 @@ func (d *Desktop) do(e event) {
 func (d *Desktop) run(e event) {
 	switch e.Type {
 	case "pointer":
-		d.buttons = e.Buttons
+		d.x, d.y, d.buttons = e.X, e.Y, e.Buttons
 		_ = d.tell(toPointer, pointerBody(e.X, e.Y, e.Buttons))
 	case "wheel":
+		d.x, d.y = e.X, e.Y
 		d.wheel(e.X, e.Y, e.DY, 8, 16)
 		d.wheel(e.X, e.Y, e.DX, 32, 64)
 	case "key":
@@ -96,7 +101,7 @@ func (d *Desktop) run(e event) {
 		}
 	case "text":
 		n := 0
-		for _, r := range e.Text {
+		for _, r := range newlines.Replace(e.Text) {
 			strokes, ok := d.keys.text(r)
 			if !ok {
 				continue
@@ -114,8 +119,9 @@ func (d *Desktop) run(e event) {
 		d.strokes(d.keys.release())
 		if d.buttons != 0 {
 			d.buttons = 0
-			// Where the pointer is does not matter to a button that goes up.
-			_ = d.tell(toPointer, pointerBody(e.X, e.Y, 0))
+			// The message names no place, and a button goes up where the pointer is told to be: a drag
+			// must end where it got to.
+			_ = d.tell(toPointer, pointerBody(d.x, d.y, 0))
 		}
 	}
 }
@@ -141,7 +147,7 @@ func (d *Desktop) strokes(list []stroke) {
 // Missing are the characters of text that this desktop cannot type.
 func (d *Desktop) Missing(text string) int {
 	k, n := newKeyboard(d.keys.protocol, d.keys.unicode), 0
-	for _, r := range text {
+	for _, r := range newlines.Replace(text) {
 		if _, ok := k.text(r); !ok {
 			n++
 		}

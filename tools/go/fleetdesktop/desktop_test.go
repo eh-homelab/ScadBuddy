@@ -439,7 +439,7 @@ func TestKeysTextAndTheEnd(t *testing.T) {
 	v.until("start q65")
 	conn := w.socket(t, id)
 	hear(t, conn)
-	say(t, conn, `{"type":"text","text":"a\n"}`)
+	say(t, conn, `{"type":"text","text":"a\r\n"}`)
 	v.until("start k1:61 k0:61 k1:ff0d k0:ff0d q65")
 	say(t, conn, `{"type":"key","key":"Control","down":true}`)
 	v.until("start k1:61 k0:61 k1:ff0d k0:ff0d k1:ffe3 q65")
@@ -455,6 +455,24 @@ func TestKeysTextAndTheEnd(t *testing.T) {
 	if got := v.frame(); !strings.HasPrefix(got, "error: ") {
 		t.Errorf("the picture went on with %q", got)
 	}
+}
+
+// A drag whose browser goes away, or that is let go of, ends where the pointer was.
+func TestAReleaseIsWhereThePointerWas(t *testing.T) {
+	w := newWorld(t, quick())
+	id := w.opened(t, nil)
+	v := w.watch(t, id)
+	v.until("start q65")
+	conn := w.socket(t, id)
+	hear(t, conn)
+	say(t, conn, `{"type":"pointer","x":10,"y":20,"buttons":1}`)
+	v.until("pointer 10,20 1 q65")
+	say(t, conn, `{"type":"release"}`)
+	v.until("pointer 10,20 0 q65")
+	say(t, conn, `{"type":"pointer","x":300,"y":200,"buttons":1}`)
+	v.until("pointer 300,200 1 q65")
+	_ = conn.CloseNow()
+	v.until("pointer 300,200 0 q65")
 }
 
 func TestABadInputMessageClosesTheSocket(t *testing.T) {
