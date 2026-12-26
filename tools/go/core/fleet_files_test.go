@@ -345,7 +345,7 @@ func TestASessionFileIsOneObjectWithItsType(t *testing.T) {
 			expect(t, f.read("content", "?path="+path, cookie(f.cookie)).raw, path)
 		}
 	}
-	for _, bad := range []string{"uploads/../x", "file-history/x", "scratchpad/a\x01b", "/etc/passwd", "memory", "plans/", "images/../x", "xplans/a"} {
+	for _, bad := range []string{"uploads/../x", "file-history/x", "scratchpad/a\x01b", "/etc/passwd", "memory", "plans/", "images/../x", "memory/sub/../x", "xplans/a"} {
 		expect(t, f.upload(bad, 0, 0, png, "image/png").status, 422)
 	}
 }

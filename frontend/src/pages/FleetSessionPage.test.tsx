@@ -100,6 +100,20 @@ it('lists what the session touched, the references it named and where it ran, an
   expect(screen.getByText('$3.43')).toBeInTheDocument()
 })
 
+it.each([
+  [1e-7, '$0.00'], // JavaScript writes it with an exponent (#11917).
+  [0.000123, '$0.000123'],
+])('shows a cost of %d', async (cost, shown) => {
+  server.use(
+    http.get('/api/v1/fleet/sessions/:sessionId/touches', () =>
+      HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: [], more: false, refs: [], hosts: [], pending_chunks: 0, claude_session: null, cost_usd: cost }),
+    ),
+  )
+  open()
+  expect(await screen.findByText(shown)).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Open on claude.ai' })).not.toBeInTheDocument()
+})
+
 /**
  * The page on a fake clock for its timeouts, so a test moves past `TOUCHES_RECOUNT_MS` itself
  * (`recountUntil`) and never waits it out. The clock also moves with real time

@@ -287,7 +287,7 @@ function SessionFacts({ page }: { page: TouchesPage }) {
       )}
       {page.cost_usd != null && (
         <span title="What Claude Code counted when the session last closed, at API prices. A Claude plan is not charged per session.">
-          <span className="text-muted-foreground">Cost</span> {formatCost(String(page.cost_usd), 'USD', 2)}
+          <span className="text-muted-foreground">Cost</span> {formatCost(String(Number(page.cost_usd.toFixed(6))), 'USD', 2)}
         </span>
       )}
     </div>

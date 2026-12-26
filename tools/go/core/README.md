@@ -1561,7 +1561,9 @@ The touches read also answers what the session's own transcript says of it (#118
 `fleet_session_facts`): `claude_session`, its id on claude.ai (`session_…`), from the last `bridge-session` entry, which
 Claude Code writes while Remote Control is on, and `cost_usd`, the `totalCostUSD` of the last `cost-state` entry, which it
 writes as its process ends. An entry that names another session is left out. Core reads each chunk of `transcript.jsonl` once, in order, at the
-same two moments, and `pending_chunks` counts the ones left here too. Both are null when the transcript has no such entry.
+same two moments, and `pending_chunks` counts the ones left here too. Both are null until a transcript of the
+session has such an entry; one written again as a new generation keeps the last values until its own entries replace them.
+The entries and their fields are as read in one machine's transcripts (Claude Code 2.1.358, 2026-12-25).
 
 Each commit (a transcript chunk or a file) publishes the bus event `fleet.session_files`
 `{session_id, path, generation, uploaded_bytes}` on the topic `fleet:session:<session_id>`,
