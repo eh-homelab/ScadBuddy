@@ -285,16 +285,23 @@ func (l attrLines) Handle(ctx context.Context, r slog.Record) error {
 	return l.logLines.Handle(ctx, r)
 }
 
-// While a standby's slot keeps too much WAL, a run stops after its first batch, and logs which slot it is,
+// While a standby's slot keeps too much WAL, a run stops after its first batch, and logs once which slot it is,
 // so an operator can drop one that nothing reads any more (#11908).
 func TestTheSearchIndexWaitsForAStandbyThatIsBehind(t *testing.T) {
 	f := newFilesAPI(t)
 	offset := int64(0)
-	for range 40 {
-		body := []byte(said("user", "2026-12-01T10:00:00Z", "a line"))
-		expect(t, f.upload("transcript.jsonl", 0, offset, body, "").status, 200)
-		offset += int64(len(body))
+	say := func(times int) {
+		for range times {
+			body := []byte(said("user", "2026-12-01T10:00:00Z", "a line"))
+			expect(t, f.upload("transcript.jsonl", 0, offset, body, "").status, 200)
+			offset += int64(len(body))
+		}
 	}
+	// One chunk waits for renew, and the others for the index.
+	say(1)
+	expect(t, f.index().Chunks, int64(1))
+	f.sql(`UPDATE fleet_transcript_text_chunks SET version = 0`)
+	say(40)
 	slot := "behind_" + strings.ReplaceAll(f.session, "-", "_")
 	f.sql(`SELECT pg_create_physical_replication_slot($1, true)`, slot)
 	t.Cleanup(func() { f.sql(`SELECT pg_drop_replication_slot($1)`, slot) })
@@ -309,7 +316,7 @@ func TestTheSearchIndexWaitsForAStandbyThatIsBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, got, fleet.Indexed{Chunks: 32, Texts: 32, More: true})
-	expect(t, logs.has("slot="+slot+" active=false kept_bytes="), true)
+	expect(t, strings.Count(strings.Join(logs.snapshot(), "\n"), "slot="+slot+" active=false kept_bytes="), 1)
 	expect(t, f.index(), fleet.Indexed{Chunks: 8, Texts: 8})
 }
 

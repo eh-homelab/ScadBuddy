@@ -234,6 +234,18 @@ check 'a bucket bound written with a trailing zero fails' \
   "$(run | grep 'matches no bucket' || true)"
 
 good
+edit '(.panels[] | select(.id == 6) | .targets[0].expr) = "sum(rate(scadbuddy_render_stage_seconds_bucket{le=~\"0.50|1\"}[5m]))"'
+check 'a bucket bound with a trailing zero in a regex matcher fails' \
+  "1:$f: 0.50 in le=~\"0.50|1\" matches no bucket: write the bound with no trailing zero in a fraction" \
+  "$(run | grep 'matches no bucket' || true)"
+
+good
+edit '(.panels[] | select(.id == 6) | .targets[0].expr) = "sum(rate(scadbuddy_render_stage_seconds_bucket{le=~\"(1|2\\\\.0)\"}[5m]))"'
+check 'an escaped one in a group fails too' \
+  "1:$f: 2.0 in le=~\"(1|2\\\\.0)\" matches no bucket: write the bound with no trailing zero in a fraction" \
+  "$(run | grep 'matches no bucket' || true)"
+
+good
 edit '(.panels[] | select(.id == 6) | .targets[0].expr) = "sum(rate(scadbuddy_render_stage_seconds_bucket{le=~\"0.05|10\",le=\"0.5\"}[5m]))"'
 check 'bucket bounds in their shortest form pass' '' "$(run | grep 'matches no bucket' || true)"
 

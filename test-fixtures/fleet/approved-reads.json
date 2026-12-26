@@ -1,0 +1,79 @@
+{
+  "about": "#11996: the approved reads of the fleet, held on both sides. `args` is what a client gives the tool beside `unredacted: true`. agent/test/fleetReads.test.ts checks that the tool sends `request` (and the id of the approval) and that `hash` is the approval's input hash under `hash_key_hex`. tools/go/core/fleet_assistant_reads_test.go checks that core takes `request` as the call of `hash`. The key is of a KEK of 32 zero bytes.",
+  "asker": "token:42",
+  "hash_key_hex": "009406f123d70e85a38f7427845b6868b029b1dabe0c8696cae772b1ca9de267",
+  "cases": [
+    {
+      "tool": "fleet_ended_sessions",
+      "args": {"machine_id":"5f1c0e7d2b9a8c4e3f6d1a0b9c8e7f6a5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a","archived":false,"limit":5},
+      "request": "/ended-sessions?machine_id=5f1c0e7d2b9a8c4e3f6d1a0b9c8e7f6a5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a&archived=false&limit=5&on_behalf_of=token%3A42",
+      "hash": "d781993de7b0a4ec6ae98706567994551e1d67e73142c815a258b061049e3af0"
+    },
+    {
+      "tool": "fleet_ended_sessions",
+      "args": {"archived":true},
+      "request": "/ended-sessions?archived=true&limit=20&on_behalf_of=token%3A42",
+      "hash": "6329ad625037abb2b59b0baebd433dc08ecb696b42da441f8681a88c528de0b3"
+    },
+    {
+      "tool": "fleet_session_events",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773","path":"transcript.jsonl","after":"0:0","limit":5},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/events?path=transcript.jsonl&after=0%3A0&limit=5&on_behalf_of=token%3A42",
+      "hash": "0a2a602220d51256bcee6c2a260a2a402ae1355b4fe146d1e8afa7370bf7f641"
+    },
+    {
+      "tool": "fleet_session_events",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773","before":"end"},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/events?before=end&limit=20&on_behalf_of=token%3A42",
+      "hash": "a569d8f9cb2ab828cb308f5baafff0c66e42d2cdc06d1ddadd311e03b0e40f0f"
+    },
+    {
+      "tool": "fleet_session_touches",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773"},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/touches?on_behalf_of=token%3A42",
+      "hash": "62a8abfa127687426bd180ded7f2a27a852a2fc7cdde9af0fa37d6e682b41f3f"
+    },
+    {
+      "tool": "fleet_session_edits",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773","file":"/a/<b> & \"c\" é.go"},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/edits?file=%2Fa%2F%3Cb%3E+%26+%22c%22+%C3%A9.go&on_behalf_of=token%3A42",
+      "hash": "8ffeff3e12c679a1ae8c85470e8f34514860ef422cbfc987f0a25a95129e6a7c"
+    },
+    {
+      "tool": "fleet_session_files",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773"},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/files?on_behalf_of=token%3A42",
+      "hash": "b644c26911236287deadc066cb3f717f9e129ee2fbdf795f2eca2bc6a36238be"
+    },
+    {
+      "tool": "fleet_session_file_read",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773","path":"scratchpad/a.txt","offset":2},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/file?path=scratchpad%2Fa.txt&offset=2&on_behalf_of=token%3A42",
+      "hash": "15a7c84b7ce73f9d5d82756b65503db729af2873dbab782d8674062986b36175"
+    },
+    {
+      "tool": "fleet_session_chats",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773"},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/chats?on_behalf_of=token%3A42",
+      "hash": "b88e96df47697aa27bc58a0ca83e543cd02b712c1695dd6a3873a46de87b5cd6"
+    },
+    {
+      "tool": "fleet_session_chat",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773","direct":true,"before":7,"limit":5},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/chat?direct=true&before=7&limit=5&on_behalf_of=token%3A42",
+      "hash": "6d8b5aac6afd1fa4eb15d3a4d6daf337c41381e2fa231e2b4e90a9a130444faa"
+    },
+    {
+      "tool": "fleet_session_chat",
+      "args": {"session_id":"1c6f3c1e-0000-4000-8000-000000011773"},
+      "request": "/sessions/1c6f3c1e-0000-4000-8000-000000011773/chat?limit=20&on_behalf_of=token%3A42",
+      "hash": "622eab1eb07f0162a4da663ca05dca04f4cb0b3fb77ff08bd1a2f97f25bd52f4"
+    },
+    {
+      "tool": "fleet_action_get",
+      "args": {"action_id":"1c6f3c1e-0000-4000-8000-000000011773"},
+      "request": "/actions/1c6f3c1e-0000-4000-8000-000000011773?asked_by_kind=bearer&asked_by_id=token%3A42",
+      "hash": "8a935065e9d7df6fafd5b6018ad036d161cd820044cbca8f99096e8a0ff05c2d"
+    }
+  ]
+}

@@ -199,8 +199,9 @@ def _vertices(mesh: ET.Element) -> np.ndarray:
 
 def split_by_material(path: Path) -> list[ColourPart]:
     # Parsed as it is read, a chunk at a time, never as one string: the parser holds the
-    # interpreter lock over what it is given, and a sculpt's whole model kept the worker's
-    # event loop from running for over a second, though this runs in a thread (#6920).
+    # interpreter lock over what it is given, and a sculpt's whole model given at once stops
+    # the worker's event loop, though this runs in a thread (#6920). `tests/test_split.py`
+    # `test_a_large_model_reaches_the_parser_in_small_pieces` holds it to that.
     with zipfile.ZipFile(path) as archive, archive.open(MODEL_ENTRY) as model:
         root = ET.parse(model).getroot()
 

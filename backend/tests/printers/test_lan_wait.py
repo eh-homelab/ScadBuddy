@@ -255,6 +255,28 @@ async def test_a_stored_report_older_than_the_printers_answer_ends_no_wait(
     assert probes == []
 
 
+async def test_an_end_that_the_watch_keeps_as_the_printer_answers_is_not_missed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11995: the report of the print's end comes after the printer said that it prints and
+    before the kept report is read, so no newer one tells of the end: the printer does, asked
+    again once its answer is stale."""
+    reports, probes = Watched("RUNNING"), [True, False]
+    lan = _giving_way(monkeypatch, Order(True, False), probes, reports)
+
+    async def printing(printer: str) -> bool:
+        reports.reports = [({"gcode_state": "FINISH"}, datetime.now(UTC))]
+        return probes.pop(0)
+
+    monkeypatch.setattr(lan, "_prints", printing)
+    monkeypatch.setattr("scadbuddy.printers.print_activities.STALE_AFTER", timedelta(seconds=0.3))
+    async with asyncio.timeout(5):
+        assert await ActivityEnvironment().run(
+            lan.lan_give_way, LanGiveWayInput(printer="p", run_id="a" * 32)
+        )
+    assert probes == []
+
+
 async def test_a_retry_that_was_giving_way_reads_the_printer_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

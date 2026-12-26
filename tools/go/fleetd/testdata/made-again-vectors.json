@@ -24,13 +24,16 @@
         "uploads/c/target/.rustc_info.json": "{}",
         "uploads/c/target/debug/app": "given",
         "tool-results/node_modules/x.js": "theirs",
-        "tool-results/__pycache__/x.pyc": "given"
+        "tool-results/__pycache__/x.pyc": "given",
+        "images/x/node_modules/x.js": "theirs",
+        "images/x/__pycache__/a.pyc": "given"
       },
       "uploaded": [
         "uploads/c/site-packages/x.py",
         "uploads/c/target/.rustc_info.json",
         "uploads/c/target/debug/app",
-        "tool-results/__pycache__/x.pyc"
+        "tool-results/__pycache__/x.pyc",
+        "images/x/__pycache__/a.pyc"
       ],
       "listed": []
     },

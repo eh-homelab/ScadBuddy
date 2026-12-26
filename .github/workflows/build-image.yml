@@ -350,7 +350,8 @@ jobs:
             labels+=("io.scadbuddy.cups.inputs=$CUPS_INPUTS")
             if [ -n "$CUPS_VERSION" ]; then tags+=("type=raw,value=$CUPS_VERSION"); fi
           else
-            # The label itself is a tag, so no push can lack the tag the deploy looks for.
+            # The deploy label is itself a tag, so the push holds the tag the deploy looks for
+            # (asserted by "Check the tags and report the digest" below).
             tags+=("type=raw,value=$version" 'type=semver,pattern={{version}}' 'type=semver,pattern={{major}}.{{minor}}')
           fi
           if [ -n "$CAMERA_INPUTS" ]; then labels+=("io.scadbuddy.camera.inputs=$CAMERA_INPUTS"); fi
@@ -383,8 +384,8 @@ jobs:
               target: ${{ toJSON(matrix.target || '') }}
               platforms: linux/amd64
               provenance: false
-              # The commit, and the label from the step above; for cups its `1.0.N`, the tag
-              # that is deployed. /healthz reports both.
+              # The commit, and the label from the step above; for cups on the default branch its
+              # `1.0.N`, the tag that is deployed. /healthz reports both.
               build-args: ${{ toJSON(matrix.target && format('SCADBUDDY_REVISION={0}{2}SCADBUDDY_VERSION={1}', github.sha, steps.cups.outputs.version || steps.label.outputs.version, fromJSON('"\n"')) || '') }}
               cache-from: ${{ toJSON(matrix.cache-from) }}
               cache-to: ${{ toJSON(matrix.cache-to || '') }}

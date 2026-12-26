@@ -123,6 +123,18 @@ describe('RealtimeClient', () => {
     expect(seen).toEqual(['resync', expect.objectContaining({ kind: 'model.updated' })])
   })
 
+  it('hands each listener of a topic the same signal object', () => {
+    const realtime = client()
+    const [first, second]: [RealtimeSignal[], RealtimeSignal[]] = [[], []]
+    realtime.subscribe('printers', (signal) => first.push(signal))
+    realtime.subscribe('printers', (signal) => second.push(signal))
+    last().open()
+    last().deliver(event('printer.report', ['printers']))
+    expect(first).toEqual([expect.objectContaining({ kind: 'printer.report' })])
+    // `usePrinterEvents` keeps the signals it has had in a WeakSet.
+    expect(second[0]).toBe(first[0])
+  })
+
   it('sends one subscribe per topic however many follow it, and unsubscribes after the last', async () => {
     const realtime = client()
     realtime.subscribe('fonts', () => {})

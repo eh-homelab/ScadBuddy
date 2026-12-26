@@ -47,7 +47,8 @@ export const UNREDACTED = z
 /**
  * The query of `unredacted`: the approval of the call, which core checks for its person (#11837) and its input
  * (#11978). Core makes that input again from the request, so the tool sends each parsed argument under its own name
- * and with its own value (assistant_reads.go `approvedInput`).
+ * and with its own value (assistant_reads.go `approvedInput`). `test-fixtures/fleet/approved-reads.json` holds both
+ * sides to the same requests and hashes (#11996).
  */
 export function unredactedQuery(unredacted: boolean | undefined, ctx: ToolContext): { approval?: string } {
   if (unredacted !== true) return {}

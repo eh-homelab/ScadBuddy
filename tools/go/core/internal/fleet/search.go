@@ -78,7 +78,8 @@ const (
 	searchTableMigration = "20261225T2055Z_fleet_transcript_text_version"
 	// searchTextVersion is how TextsOf reads a chunk. 1 finds a credential that a character that does not
 	// show splits (#11811); renew looks for one in the texts of version 0. A new value needs a migration that
-	// makes fleet_transcript_text_chunks_renew_idx for the versions below it, or renew reads the whole table.
+	// makes a partial index like fleet_transcript_text_chunks_renew_idx for the versions below it, or renew
+	// reads the whole table.
 	searchTextVersion = 1
 	// renewBudget is how long one run renews, and renewBatch how many chunks one transaction looks through:
 	// the redaction reads about half a megabyte a second (measured 2026-12-26 on a text of 1.8 kB).
@@ -312,7 +313,15 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 		WHERE t.file_id = lost.file_id AND t.generation = lost.generation`); err != nil {
 		return out, err
 	}
-	if err := s.renew(ctx); err != nil {
+	// The slot that held back the renewal or the backlog, logged once for the run.
+	behind, err := s.renew(ctx)
+	defer func() {
+		if behind != nil {
+			slog.WarnContext(ctx, "a replication slot keeps much WAL: the backlog of the fleet's transcript index waits",
+				"slot", behind.name, "active", behind.active, "kept_bytes", behind.kept)
+		}
+	}()
+	if err != nil {
 		return out, err
 	}
 	budget := s.Budget
@@ -329,12 +338,12 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			return out, nil
 		}
 		if out.Chunks+out.Failed > 0 {
-			behind, err := s.standbyBehind(ctx)
+			slot, err := s.standbyBehind(ctx)
 			if err != nil {
 				return out, err
 			}
-			if behind {
-				out.More = true
+			if slot != nil {
+				behind, out.More = slot, true
 				return out, nil
 			}
 		}
@@ -375,9 +384,9 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 }
 
 // renew looks through the chunks that an older searchTextVersion read, for renewBudget or until a standby is
-// behind. A chunk with a text that can hold a credential that version missed (maySplit) loses its texts and
-// waits for the index again; the others stay as they are.
-func (s *SearchIndex) renew(ctx context.Context) error {
+// behind, whose slot it answers. A chunk with a text that can hold a credential that version missed
+// (maySplit) loses its texts and waits for the index again; the others stay as they are.
+func (s *SearchIndex) renew(ctx context.Context) (*keptSlot, error) {
 	for end := time.Now().Add(renewBudget); time.Now().Before(end); {
 		var file, generation int64
 		var offsets []int64
@@ -389,23 +398,19 @@ func (s *SearchIndex) renew(ctx context.Context) error {
 				WHERE i.version < %[1]d AND i.indexed_at IS NOT NULL ORDER BY i.byte_offset LIMIT $1) i
 			GROUP BY file_id, generation`, searchTextVersion), renewBatch).Scan(&file, &generation, &offsets)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return nil, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
-		behind, err := s.standbyBehind(ctx)
-		if err != nil {
-			return err
-		}
-		if behind {
-			return nil
+		if behind, err := s.standbyBehind(ctx); err != nil || behind != nil {
+			return behind, err
 		}
 		if err := s.renewChunks(ctx, file, generation, offsets); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // renewChunks is renew of chunks of one file, whose offsets ascend. A text's line_end is after its chunk's
@@ -461,29 +466,32 @@ func maySplit(body string) bool {
 	return len(breaks) > 0 && credshape.RedactBroken(text, breaks) != text
 }
 
-// standbyBehind says whether a replication slot keeps more than KeptWAL, and logs the one that keeps the
-// most. A slot with no consumer counts too: a standby that is away has one, and its WAL fills the volume
-// alike. When no standby comes back for it, the log names the slot to drop.
-func (s *SearchIndex) standbyBehind(ctx context.Context) (bool, error) {
+// keptSlot is a replication slot with how many bytes of WAL it keeps.
+type keptSlot struct {
+	name   string
+	active bool
+	kept   int64
+}
+
+// standbyBehind is the replication slot that keeps the most WAL of those that keep more than KeptWAL, or nil.
+// A slot with no consumer counts too: a standby that is away has one, and its WAL fills the volume alike.
+// When no standby comes back for it, Run's log names the slot to drop.
+func (s *SearchIndex) standbyBehind(ctx context.Context) (*keptSlot, error) {
 	most := s.KeptWAL
 	if most == 0 {
 		most = searchKeptWAL
 	}
-	var slot string
-	var active bool
-	var kept int64
+	var slot keptSlot
 	err := s.Pool.QueryRow(ctx, `SELECT slot_name, active, kept FROM pg_replication_slots,
 			LATERAL (SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint AS kept) k
-		WHERE kept > $1 ORDER BY kept DESC LIMIT 1`, most).Scan(&slot, &active, &kept)
+		WHERE kept > $1 ORDER BY kept DESC LIMIT 1`, most).Scan(&slot.name, &slot.active, &slot.kept)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	slog.WarnContext(ctx, "a replication slot keeps much WAL: the backlog of the fleet's transcript index waits",
-		"slot", slot, "active", active, "kept_bytes", kept)
-	return true, nil
+	return &slot, nil
 }
 
 // beating calls Heartbeat every BeatEvery until the function it answers is called: one statement on a
