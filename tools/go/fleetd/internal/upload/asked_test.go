@@ -575,7 +575,8 @@ func TestALargeArchiveKeepsItsPlace(t *testing.T) {
 	}
 }
 
-// A paste of the archived session that core held under another session, and lost, is sent again.
+// A paste of the archived session that core held under another session, and lost, is sent again, under
+// the first session that used it (discover.File's Sessions): core holds it under none then.
 func TestAnArchiveComparesASharedPasteToo(t *testing.T) {
 	core, u, at, _ := newPushCore(t)
 	dir := t.TempDir()
@@ -583,12 +584,15 @@ func TestAnArchiveComparesASharedPasteToo(t *testing.T) {
 	paste.Sessions = []string{session, sessionB}
 	pass(t, u, paste)
 	core.lose(paste.Path)
-	core.begun, core.reads = nil, nil
+	core.begun, core.under, core.reads = nil, nil, nil
 	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
 	*at = at.Add(askedEvery)
 	pass(t, u, paste)
 	if core.states[paste.Path] == nil || slices.Contains(core.reads, "") {
 		t.Fatalf("begins %v, reads %q", core.begun, core.reads)
+	}
+	if !slices.Equal(core.begun, []string{paste.Path}) || !slices.Equal(core.under, []string{session}) {
+		t.Fatalf("begins %v under %v, want the paste once under %s", core.begun, core.under, session)
 	}
 }
 
