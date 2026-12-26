@@ -856,10 +856,16 @@ def _edge_rows(faces: IntArray) -> tuple[IntArray, IntArray, IntArray, IntArray]
     directed = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
     forward = directed[:, 0] < directed[:, 1]
     directed.sort(axis=1)
-    unique, inverse, counts = np.unique(directed, axis=0, return_inverse=True, return_counts=True)
-    inverse = inverse.reshape(-1)
+    # One integer per edge, in the order the rows sort in. A unique of rows holds the
+    # interpreter lock for its whole sort, two seconds on a sculpt, and no other thread of
+    # the process runs, its event loop's included; a unique of integers does not (#6920).
+    base = int(directed.max(initial=0)) + 1
+    keys, inverse, counts = np.unique(
+        directed[:, 0] * base + directed[:, 1], return_inverse=True, return_counts=True
+    )
+    unique = np.stack(np.divmod(keys, base), axis=1)
     ahead = np.bincount(inverse, weights=forward, minlength=len(unique))
-    return unique.astype(np.int64), inverse, counts.astype(np.int64), ahead.astype(np.int64)
+    return unique, inverse, counts.astype(np.int64), ahead.astype(np.int64)
 
 
 def _edge_uses(faces: IntArray) -> tuple[IntArray, IntArray, IntArray]:

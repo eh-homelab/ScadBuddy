@@ -63,3 +63,28 @@ def test_split_rejects_a_triangle_with_no_material(tmp_path: Path) -> None:
         archive.writestr("3D/3dmodel.model", model.replace('p1="2"', 'p1="9"'))
     with pytest.raises(MaterialSplitError, match="unknown material"):
         split_by_material(broken)
+
+
+def test_a_large_model_reaches_the_parser_in_small_pieces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6920: the XML parser holds the interpreter lock over each piece it is given. Given
+    a sculpt's model whole, it kept every other thread, the render worker's event loop
+    among them, from running for over a second."""
+    sphere = trimesh.creation.icosphere(subdivisions=5)
+    path = write_openscad_3mf(tmp_path / "in.3mf", [("Color 1", "#FF6AC100", sphere)])
+    with zipfile.ZipFile(path) as archive:
+        size = archive.getinfo("3D/3dmodel.model").file_size
+    read: list[int] = []
+    whole = zipfile.ZipExtFile.read
+
+    def watched(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
+        data = whole(self, n)
+        read.append(len(data))
+        return data
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", watched)
+    [part] = split_by_material(path)
+    assert len(part.mesh.faces) == len(sphere.faces)
+    assert sum(read) == size > 1_000_000
+    assert max(read) <= 1 << 17

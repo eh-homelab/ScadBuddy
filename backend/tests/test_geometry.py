@@ -281,6 +281,34 @@ def test_four_triangles_on_an_edge_that_do_not_pair_up_are_non_manifold() -> Non
     assert kinds.uses[kinds.non_manifold].tolist() == [4]
 
 
+def test_a_meshs_edges_are_counted_without_a_unique_of_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6920: numpy sorts rows (``np.unique`` with an axis) holding the interpreter lock,
+    for seconds on a sculpt's edges, and the render worker's event loop stops with it.
+    The edges are counted as integers, and come out as the rows would."""
+    faces = np.random.default_rng(6920).integers(0, 40, (500, 3))
+    directed = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    rows, inverse, counts = np.unique(
+        np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True
+    )
+    ahead = np.bincount(inverse.reshape(-1), weights=directed[:, 0] < directed[:, 1])
+    unique, axes = np.unique, []
+
+    def watched(values: Any, *args: Any, **kwargs: Any) -> Any:
+        axes.append(kwargs.get("axis"))
+        return unique(values, *args, **kwargs)
+
+    monkeypatch.setattr(np, "unique", watched)
+    found = geometry._edge_rows(faces)
+    none = geometry._edge_rows(faces[:0])
+    assert axes == [None, None]
+    for got, expected in zip(found, (rows, inverse.reshape(-1), counts, ahead), strict=True):
+        assert got.dtype == np.int64
+        assert got.tolist() == expected.tolist()
+    assert [each.shape for each in none] == [(0, 2), (0,), (0,), (0,)]
+
+
 def test_an_overhanging_slab_fills_every_bucket() -> None:
     # A 10 mm pillar with a 30 x 10 x 2 slab on top, overhanging 10 mm each side.
     # Built from three 10 mm segments rather than one box so the middle segment's

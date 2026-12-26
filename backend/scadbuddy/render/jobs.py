@@ -1583,7 +1583,9 @@ async def finish_piece_stage(
         model_3mf=result_name(model_3mf, blobs_root=root, data_root=paths.root),
         preview_glb=result_name(work / PREVIEW_NAME, blobs_root=root, data_root=paths.root),
         source_version=prepared.version,
-        parts=result_parts(layout),
+        # Whether a part is closed is worked out from every triangle, here first for a
+        # part `open_part_warnings` passes over: off the loop (#6920).
+        parts=await asyncio.to_thread(result_parts, layout),
         bbox_mm=layout.bbox,
         colors=list(layout.colours),
         warnings=warnings,

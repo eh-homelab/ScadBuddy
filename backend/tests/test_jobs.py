@@ -2100,25 +2100,25 @@ def test_a_negative_part_gets_no_open_part_warning() -> None:
 
 
 class _WatchedET:
-    """`xml.etree.ElementTree` with its `fromstring` replaced."""
+    """`xml.etree.ElementTree` with its `parse` replaced."""
 
-    def __init__(self, fromstring: Callable[..., ET.Element]) -> None:
-        self.fromstring = fromstring
+    def __init__(self, parse: Callable[..., Any]) -> None:
+        self.parse = parse
 
     def __getattr__(self, name: str) -> object:
         return getattr(ET, name)
 
 
 @pytest.mark.parametrize(("drawn", "plates", "hollow"), STAGE_CASES)
-async def test_the_solids_stage_splits_and_writes_its_meshes_off_the_event_loop(
+async def test_the_solids_and_finish_stages_work_on_their_meshes_off_the_event_loop(
     paths: DataPaths,
     drawn: dict[int, list[tuple[str, str, trimesh.Trimesh]]],
     plates: int | None,
     hollow: frozenset[str],
 ) -> None:
     """#3788: the worker's loop runs every workflow task and every activity, and a
-    split held it long enough to time workflow tasks out at 10 s. Each mesh parse
-    and the preview's GLB run in a thread."""
+    split held it long enough to time workflow tasks out at 10 s. Each mesh parse,
+    the preview's GLB and the look at which parts are closed (#6920) run in a thread."""
     paths.model_dir("demo").mkdir(parents=True)
     paths.model_source("demo").write_text("// stand-in\n", encoding="utf-8")
     params: dict[str, ParamValue] = {}
@@ -2141,8 +2141,9 @@ async def test_the_solids_stage_splits_and_writes_its_meshes_off_the_event_loop(
         _stage_patches(_stage_openscad(drawn, plates, hollow)),
         # At the parse itself, not at `jobs`' name for it: a split reached through any
         # other module (`solids.solid_mesh`, `PlateLayout.load`) is held to it too.
-        mock.patch.object(split_module, "ET", _WatchedET(watched("split", ET.fromstring))),
+        mock.patch.object(split_module, "ET", _WatchedET(watched("split", ET.parse))),
         mock.patch.object(jobs, "write_glb", watched("write_glb", write_glb)),
+        mock.patch.object(jobs, "result_parts", watched("result_parts", jobs.result_parts)),
     ):
         prepared, config = await prepare_source(
             "demo", None, config=CONFIG, paths=paths, history=None, fetcher=None
@@ -2160,8 +2161,18 @@ async def test_the_solids_stage_splits_and_writes_its_meshes_off_the_event_loop(
             checkouts=None,
             holder="piece",
         )
-    # Both were reached, so an empty `on_loop` is not a guard that never ran.
-    assert {"split", "write_glb"} <= set(ran)
+        await finish_piece_stage(
+            prepared,
+            params,
+            work,
+            output,
+            config=config,
+            paths=paths,
+            slug="demo",
+            thumbnail_executor=None,
+        )
+    # Each was reached, so an empty `on_loop` is not a guard that never ran.
+    assert {"split", "write_glb", "result_parts"} <= set(ran)
     assert on_loop == []
 
 
