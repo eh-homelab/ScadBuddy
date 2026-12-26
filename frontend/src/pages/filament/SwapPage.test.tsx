@@ -160,7 +160,8 @@ describe('SwapPage (#7168)', () => {
       expect(screen.queryByRole('heading', { name: 'Waiting' })).toBeNull()
       expect(screen.queryByText(/S-6 waits for/)).toBeNull()
       // The next person's spool waits for nothing that the last one named, so its place step can go back.
-      await pickSpool(user, 'S-3')
+      // The page keeps the way to name a spool (by hand), so the list is there with no press.
+      await user.click(await screen.findByRole('radio', { name: /^S-3\b/ }))
       expect(await screen.findByRole('button', { name: 'Change spool' })).toBeInTheDocument()
     })
 
@@ -189,8 +190,8 @@ describe('SwapPage (#7168)', () => {
       await act(() => signOut())
       release()
       await waitFor(async () => expect((await getSpool(spoolId(9))).location_id).toBe(L.SHELF_A))
-      // The next person's own move comes after that answer.
-      await pickSpool(user, 'S-3')
+      // The next person's own move comes after that answer. The way to name a spool is kept, as above.
+      await user.click(await screen.findByRole('radio', { name: /^S-3\b/ }))
       await pickPlace(user, 'Dry box 1')
       await user.click(await screen.findByRole('button', { name: 'Move' }))
       await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
