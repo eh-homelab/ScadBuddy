@@ -225,10 +225,9 @@ type Blobs struct {
 // each request, and the transport is made once.
 const storePeer = "s3"
 
-// idleConns is how many idle connections the store's client keeps to the S3 endpoint, so a
-// caller that reads blobs in parallel (internal/fleet/session.go readAhead) makes no new
-// connection for each.
-const idleConns = 16
+// IdleConns is how many idle connections the store's client keeps to the S3 endpoint: a caller
+// that reads at most that many blobs at once makes no new connection for each.
+const IdleConns = 16
 
 // Routes are the area's routes. keys may not be nil: an upload's id is MACed under the KEK.
 // tel is the process's telemetry, nil for none.
@@ -242,7 +241,7 @@ func Routes(pool *pgxpool.Pool, keys *seal.Keys, lookupEnv func(string) (string,
 func New(pool *pgxpool.Pool, keys *seal.Keys, lookupEnv func(string) (string, bool),
 	tel *telemetry.Telemetry) *Blobs {
 	base := http.DefaultTransport.(*http.Transport).Clone()
-	base.MaxIdleConnsPerHost = idleConns
+	base.MaxIdleConnsPerHost = IdleConns
 	transport := tel.Transport(httpx.Outside(base), storePeer)
 	return &Blobs{Pool: pool, Keys: keys, LookupEnv: lookupEnv, Now: time.Now,
 		HTTP: &http.Client{Timeout: readTTL, Transport: transport}, Stream: &http.Client{Transport: transport}}

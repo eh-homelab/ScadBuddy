@@ -254,7 +254,7 @@ func TestAnEventsPageFetchesSmallChunksInParallel(t *testing.T) {
 	}
 	first, got := page("?limit=25")
 	mu.Lock()
-	if most < 2 || most > 16 {
+	if most < 2 || most > blobstore.IdleConns {
 		t.Errorf("%d chunks were fetched at once", most)
 	}
 	mu.Unlock()
@@ -266,6 +266,36 @@ func TestAnEventsPageFetchesSmallChunksInParallel(t *testing.T) {
 	expect(t, len(all), chunks)
 	for i, text := range all {
 		expect(t, text, fmt.Sprintf("message %d", i))
+	}
+}
+
+// A chunk whose object is other bytes fails the page alike, whether it is small enough to be fetched
+// ahead or is streamed, and whether the page starts at the chunk or inside it (#11476). The page reads
+// to the chunk's end: the store's check is told only there.
+func TestAnEventsPageOfAWrongObjectFailsAlikeAtAnySize(t *testing.T) {
+	line := said("user", "2026-12-01T10:00:00Z", strings.Repeat("a word ", 1000))
+	for name, lines := range map[string]int{"small": 2, "large": 100} {
+		f := newFilesAPI(t)
+		body := strings.Repeat(line, lines)
+		expect(t, len(body) > 256<<10, name == "large")
+		expect(t, f.upload("transcript.jsonl", 0, 0, []byte(body), "").status, 200)
+		events := filesBase + "/sessions/" + f.session + "/events"
+		whole := "?limit=500"
+		inside := fmt.Sprintf("%s&after=0:%d", whole, len(line))
+		for _, query := range []string{whole, inside} {
+			expect(t, f.do("GET", events+query, "", cookie(f.cookie)).status, 200)
+		}
+		f.bucket.mu.Lock()
+		for key, kept := range f.bucket.kept {
+			f.bucket.kept[key] = []byte(strings.ReplaceAll(string(kept), "word", "wave"))
+		}
+		f.bucket.mu.Unlock()
+		for _, query := range []string{whole, inside} {
+			got := f.do("GET", events+query, "", cookie(f.cookie))
+			if got.status != 500 {
+				t.Errorf("%s chunk, %q: status %d", name, query, got.status)
+			}
+		}
 	}
 }
 
