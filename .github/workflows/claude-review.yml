@@ -27,8 +27,10 @@ on:
         type: boolean
         default: false
 
+# A hold label only grades again, so it must not cancel the review that is running. The
+# gate reads the labels each time, so the result is a hold whichever run ends last.
 concurrency:
-  group: claude-review-${{ inputs.pr_number }}
+  group: claude-review-${{ inputs.pr_number }}${{ inputs.gate_only && '-gate' || '' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -235,3 +237,5 @@ jobs:
           fix-workflow: review-remediate.yml
           decision-label: needs-human
           follow-up-label: claude-make-follow-up-issues
+          # review-hold.yml starts the gate again when the label comes or goes.
+          hold-labels: must-read-comments-do-not-merge-yet

@@ -29,4 +29,4 @@ jobs:
       # Fails when the queue may merge a PR whose own entry failed ("Only merge
       # non-failing pull requests" off), or when that setting cannot be read.
       - name: Publish claude-review on the queue commit
-        uses: WonderForgeLabs/ci-kit/carry-status@d8b2e4a66f64e51b6826bacb81ead377ca29292a # v2.6.0
+        uses: WonderForgeLabs/ci-kit/carry-status@6e24f91d7f575ec1c0d5631b68bc82a377cd58fe # v2.7.0
