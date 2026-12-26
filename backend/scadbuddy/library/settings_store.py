@@ -640,6 +640,9 @@ class StoredSettings(BambuddyIds):
     #: #11495: whether a person may open a recorded shell on a fleet machine. Off by default;
     #: stored only, read as `fleet_tmux_spawn`. Only a person changes it.
     fleet_tmux_shell: bool = False
+    #: #11898: whether a person may open remote desktops (RDP or VNC) from the Fleet page. Off by
+    #: default; stored only, read as `fleet_tmux_spawn`. Only a person changes it.
+    fleet_desktops: bool = False
     #: #9413: whether every person may spawn and send on any fleet machine. Off by default: only
     #: the person whose token registered a machine does (`tmux.go` `mayCommand`, 403
     #: `tmux-not-allowed`). Only a person changes it.
@@ -1084,6 +1087,7 @@ class SettingsPatch(BaseModel):
     fleet_tmux_send: bool | None = None
     fleet_tmux_terminal: bool | None = None
     fleet_tmux_shell: bool | None = None
+    fleet_desktops: bool | None = None
     fleet_tmux_any_person: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50

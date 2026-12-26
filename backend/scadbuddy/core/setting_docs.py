@@ -660,6 +660,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " shell on every machine. Off, no shell opens or starts and open terminals close; a"
             " shell that runs goes on, and can still be stopped.",
         ),
+        "fleet_desktops": SettingDoc(
+            "Let people open remote desktops",
+            "On, a person may see and use another computer's desktop over RDP or VNC, from Fleet >"
+            " Remote desktops. ScadBuddy makes the connection from inside the cluster, to any"
+            " address a person types except the cluster's own. Passwords are never saved. Off, no"
+            " desktop opens and open ones are no longer shown.",
+        ),
         "fleet_tmux_any_person": SettingDoc(
             "Let anyone use any fleet machine's tmux",
             "On, every person signed in may start or type into tmux sessions on any fleet machine,"

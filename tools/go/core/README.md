@@ -495,7 +495,8 @@ its `session_id`, `handle`, `last_seen` (the newest host's) and `hosts`, one per
 the most recently seen first: each host with its machine and its credential's `id`,
 `name`, `kind` and `last4` only, joined from `ai_credentials`, never a secret column. Caller `fleet-rotator` (scope `crud.fleet-rotator`),
 under `/api/v1/internal/crud/fleet-rotator`, writes `PUT /machines/{id}` (the id is 64
-lower-case hex: a SHA-256, never the raw machine id) and `PUT
+lower-case hex: a SHA-256, never the raw machine id; an optional `address`, the machine's on its own
+network, is for its remote desktop, and left out the last one stays) and `PUT
 /machines/{machine_id}/sessions/{session_id}` (the session's row on that machine, keyed by
 both ids; the whole row: an optional field left out is cleared). A session `PUT` makes the
 session's fleet agent as `touch` does (409 `handle-taken`), needs its machine (404
@@ -1523,6 +1524,48 @@ The bus event `fleet.snippet` has the snippet's id and name and an `action`: `cr
 `-update`, `-delete`), the command by its length and SHA-256. The metrics are
 `scadbuddy.fleet.snippets.operations` (by `operation`, and `ran` on a use) and
 `scadbuddy.fleet.snippets.saved`; no label names a person or a snippet.
+
+#### Remote desktops (#11898)
+
+A person sees and uses a computer's desktop over RDP or VNC from the Fleet page
+(`internal/fleet/desktops.go`, `desktop_connections.go`, migration
+`20261226T0301Z_fleet_desktops.sql`). The desktop service (`tools/go/fleetdesktop`) holds each
+connection and answers the picture as MJPEG; core checks the person, keeps the connections they
+saved and passes the picture and their input on. `SCADBUDDY_FLEET_DESKTOP_URL` names the service's
+pods, a comma list of `https` base URLs in a fixed order: a desktop's id starts with its pod's place in it.
+`SCADBUDDY_FLEET_DESKTOP_TLS_DIR` is a directory with core's client certificate (`tls.crt`, `tls.key`), by which
+the service knows core, and the CA of the service's (`ca.crt`), by which core knows the service before it
+sends a password (`desktop_tls.go`). Core reads them for each connection. Unset, the routes
+answer `desktops-unset`.
+The stored setting `fleet_desktops` gates it, off by default and changed only by a person. The routes
+are in area `fleet-logins` and take only a person signed in themselves: they set no `PersonAlso`.
+
+- `GET /api/v1/fleet/desktops` answers `{enabled, available, complete, connections, desktops}`:
+  whether the setting is on, whether a service is set up, whether each of its pods answered, the person's
+  saved connections and their open desktops. Every fleet machine the person may command is a
+  connection from the start, with `id` null, `machine_id`, and the address its fleetd reported, else its
+  hostname.
+- `POST /api/v1/fleet/desktops {protocol, host, port, username?, domain?, password?, certificate?, width?,
+  height?, quality?, save?}` opens one and answers `{desktop, connection}`. `save` (`{id}`, `{machine_id}`
+  or `{name}`) keeps the connection once the desktop is open; a `name` you have for the same place is that connection. A refusal's `reason` is `desktops-off`,
+  `desktops-unset`, `desktops-unreachable`, or the service's own (`login-failed`, `unreachable`, …).
+  `certificate-changed` carries the machine's new `certificate`: the open with it accepts it. With no
+  `certificate`, the one of a saved connection to the same place counts.
+- `GET …/{desktop_id}/picture` streams `multipart/x-mixed-replace` JPEG frames for an `<img>`,
+  `GET …/{desktop_id}/still` is one JPEG, and `DELETE …/{desktop_id}` ends the desktop, with the setting
+  off too.
+- `GET …/{desktop_id}/input` (WebSocket) takes the page's pointer, keys and text, from ScadBuddy's
+  own origins only, and answers the desktop's state. The caller and the setting are checked again
+  every `terminalRecheck`, as the picture's are.
+- `POST …/connections`, and `PUT` and `DELETE …/connections/{connection_id}`, save, change and delete
+  a connection: `{name, protocol, host, port, username?, domain?}`, with `machine_id` on a create for what
+  the person changes of a machine's (deleting it goes back to the machine's own). Reasons:
+  `unknown-connection`, `connection-name`, `too-many-connections`, `unknown-machine`.
+
+A password goes to the service and is in no row, event, audit, log or error. Each open, refusal and
+close, and each change of a connection, is audited (`fleet.desktop-open`, `-refused`, `-close`,
+`-connection-save`, `-connection-delete`) with the host, the port and the user name. The bus event
+`fleet.desktop` has an `action` (`opened`, `closed`, `saved`, `deleted`) and a name.
 
 #### The session page's reads (#9414)
 

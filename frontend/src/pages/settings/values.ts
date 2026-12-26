@@ -128,6 +128,8 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'fleet_tmux_terminal',
     // #11495 — a recorded shell on a machine.
     'fleet_tmux_shell',
+    // #11898 — remote desktops over RDP and VNC.
+    'fleet_desktops',
     'fleet_tmux_any_person',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
@@ -314,6 +316,7 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'fleet_tmux_send') return settings.fleet_tmux_send === true ? 'true' : 'false'
   if (name === 'fleet_tmux_terminal') return settings.fleet_tmux_terminal === true ? 'true' : 'false'
   if (name === 'fleet_tmux_shell') return settings.fleet_tmux_shell === true ? 'true' : 'false'
+  if (name === 'fleet_desktops') return settings.fleet_desktops === true ? 'true' : 'false'
   if (name === 'fleet_tmux_any_person') return settings.fleet_tmux_any_person === true ? 'true' : 'false'
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
@@ -380,6 +383,7 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'fleet_tmux_send' ||
     name === 'fleet_tmux_terminal' ||
     name === 'fleet_tmux_shell' ||
+    name === 'fleet_desktops' ||
     name === 'fleet_tmux_any_person' ||
     name === 'device_task_answers'
   )

@@ -216,6 +216,12 @@ BUS_KINDS: Mapping[str, BusKind] = {
         "A saved command was made, changed, used or deleted.",
         ("action", "snippet_id", "name"),
     ),
+    "fleet.desktop": BusKind(
+        _FLEET,
+        "A remote desktop changed",
+        "A remote desktop was opened or closed, or a saved connection was saved or deleted.",
+        ("action", "desktop_id", "connection_id", "name"),
+    ),
     "device.call_requested": BusKind(
         _DEVICES,
         "A phone was asked to do something",
