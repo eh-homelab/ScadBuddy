@@ -405,6 +405,44 @@ func TestALargeRefreshLeavesTheBackfillItsTurn(t *testing.T) {
 	}
 }
 
+// An asked session's transcripts have no turn that ends, as a live one's have none: an ended session's
+// large ones go whole in one pass, and the backfill gets its turn after them in the same pass.
+func TestAnAskedSessionsLargeTranscriptsGoWhole(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.slow = 2 * time.Second
+	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+	dir := t.TempDir()
+	old := file(t, dir, "uploads/old.txt", "old", false, time.Hour)
+	files := []discover.File{old}
+	bodies := map[string]string{}
+	for i, n := range []string{"transcript.jsonl", "subagents/agent-a.jsonl", "subagents/agent-b.jsonl"} {
+		for line := range 40 { // a chunk each, of a begin and a commit: 160 s
+			bodies[n] += fmt.Sprintf("{\"n\":%d}\n", 10000*(i+1)+line)
+		}
+		files = append(files, of(file(t, dir, n, bodies[n], false, time.Hour), sessionB))
+	}
+	start := *at
+	u.fullAt = at.Add(time.Second)
+	u.sent = func(f discover.File) {
+		if f.Path != old.Path {
+			return
+		}
+		for n, body := range bodies {
+			if got := string(core.transcript(n, 0)); got != body {
+				t.Errorf("core holds %d bytes of %s when the backfill begins, want all %d", len(got), n, len(body))
+			}
+		}
+		// Longer than the two turns that other files of an asked session have.
+		if d := u.now().Sub(start); d <= askedTurn+u.o.LiveFilesTurn {
+			t.Errorf("the transcripts took %v, too little to say that no turn cuts them", d)
+		}
+	}
+	pass(t, u, files...)
+	if core.states[old.Path] == nil || core.last() != (answered{7, 3, 0}) {
+		t.Fatalf("answers %v after one pass", core.answers)
+	}
+}
+
 // The live files wait for askedTurn, and no longer.
 func TestALargeArchiveLeavesTheLiveFilesTheirTurn(t *testing.T) {
 	core, u, at, _ := newPushCore(t)
