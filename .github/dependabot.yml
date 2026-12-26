@@ -131,8 +131,6 @@ updates:
       - "/tools/go/fleetchat"
       - "/tools/go/fleet"
       - "/tools/go/fleetd"
-      # Its gooey is built from the same repository as the frontend's gooey-react, whose
-      # tarball no ecosystem here follows: move both together (tools/go/CLAUDE.md).
       - "/tools/go/gooeypages"
       # The only module that requires the OTel SDK, the OTLP exporters, contrib's
       # runtime instrumentation and otelslog directly.
@@ -161,6 +159,11 @@ updates:
       # The Temporal Go SDK and its API module (#8313).
       temporal:
         patterns: ["go.temporal.io/*"]
+    ignore:
+      # gooeypages' gooey and the frontend's gooey-react tarball speak one contract, and no
+      # ecosystem here follows the tarball: move both by hand, in one change
+      # (tools/go/CLAUDE.md, #11840).
+      - dependency-name: "github.com/WonderForgeLabs/gooey"
 
   # Rust (#8313): the workers/rust workspace. Without an entry its Temporal crates
   # (=1.1.2) fell two releases behind the other SDKs. The rust-toolchain.toml

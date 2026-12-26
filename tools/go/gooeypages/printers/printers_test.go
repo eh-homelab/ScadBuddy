@@ -159,10 +159,12 @@ func TestAFailedReadSaysSoAndKeepsWhatItShowed(t *testing.T) {
 			holds(t, show(p.read(t.Context())), c.want, "Nothing to show yet.")
 
 			h.status, h.body, h.err = 200, answer, nil
-			lacks(t, show(p.read(t.Context())), c.want)
+			tree := show(p.read(t.Context()))
+			holds(t, tree, "Read at ")
+			lacks(t, tree, c.want, "Last read at ")
 
 			h.status, h.body, h.err = c.status, c.body, c.err
-			holds(t, show(p.read(t.Context())), "Bracket", "Last seen at ", c.want)
+			holds(t, show(p.read(t.Context())), "Bracket", "Last seen at ", "Last read at ", c.want)
 		})
 	}
 }
@@ -243,7 +245,7 @@ func TestWhenThePageReads(t *testing.T) {
 		h.news <- struct{}{}
 		synctest.Wait()
 		signal(p.again)
-		after(time.Second, "the person asks while news waits", 0, 2*time.Second, 15*time.Second, 15*time.Second)
+		after(4*time.Second, "one read answers the person and the news that waits", 0, 2*time.Second, 15*time.Second, 15*time.Second)
 
 		hide := func(hidden bool) {
 			h.mu.Lock()
@@ -251,10 +253,11 @@ func TestWhenThePageReads(t *testing.T) {
 			h.mu.Unlock()
 			h.shown <- struct{}{} // the browser's event comes for both
 		}
-		hide(true) // the news that waits, and the polls, read nothing
+		hide(true) // news and the polls read nothing
+		h.news <- struct{}{}
 		after(40*time.Second, "hidden", 0, 2*time.Second, 15*time.Second, 15*time.Second)
 		hide(false)
-		after(0, "seen again", 0, 2*time.Second, 15*time.Second, 15*time.Second, 56*time.Second)
+		after(0, "seen again", 0, 2*time.Second, 15*time.Second, 15*time.Second, 59*time.Second)
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
