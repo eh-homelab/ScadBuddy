@@ -99,3 +99,27 @@ test('fits a phone', async ({ page }) => {
     .map((el) => el.className)`)
   expect(wide).toEqual([])
 })
+
+// #11910 — the same program draws the printers' notices in the bell, on any page.
+test('the bell shows the prints that run, and opens a printer', async ({ page }) => {
+  await page.goto('/library')
+  const wasm: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('pages.wasm')) wasm.push(request.url())
+  })
+  await page.getByRole('button', { name: /^Activity/ }).click()
+  const notices = page.getByRole('dialog').getByRole('list').filter({ has: page.getByText(`${PAUSED}: Paused`) })
+  await expect(notices.getByRole('listitem')).toHaveCount(2)
+  const paused = notices.getByRole('listitem').first()
+  await expect(paused).toContainText(`${PAUSED}: Paused`)
+  await expect(paused).toContainText('Spaghetti detected: check the print. HMS 0C008042 (serious)')
+  await expect(paused.getByRole('progressbar', { name: 'Bracket' })).toHaveAttribute('aria-valuenow', '32')
+  const printing = notices.getByRole('listitem').nth(1)
+  await expect(printing).toContainText(`${PRINTING}: Printing`)
+  await expect(printing).toContainText('Layer 40/79 · 54m left')
+  expect(wasm).toHaveLength(1)
+
+  await paused.getByRole('button', { name: `Open ${PAUSED}` }).click()
+  await expect(page).toHaveURL(/\/printers\/00000000-0000-4000-8000-000000000001$/)
+  await expect(page.getByRole('dialog')).toBeHidden()
+})

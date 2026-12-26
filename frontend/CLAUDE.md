@@ -50,7 +50,7 @@ same way, `vite.config.ts`).
   `reset`) (#508).
 - `frontend/src/gooey/` — the Gooey pages (#11784): `program.ts` (the one WebAssembly program of
   the tab, `tools/go/gooeypages`), `GooeyPage.tsx` (draws one page, and lets the tab's agent change
-  it while it is open, #11905), `events.ts` (the window events between it and the page) and
+  it while it is open, #11905), `PrintNotices.tsx` (the printers' notices in the bell, #11910), `events.ts` (the window events between it and the page) and
   `gooey.css` (Gooey's look in ScadBuddy's colours). `pnpm gen:gooey` writes
   `src/gooey/generated/` (gitignored: the program, gzipped, and Go's `wasm_exec.js`) and needs
   Go; `pnpm build` runs it. Lint, typecheck and the unit tests need neither file: a unit test

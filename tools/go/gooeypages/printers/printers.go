@@ -1,6 +1,6 @@
-// Package printers is ScadBuddy's printer status page, served by Gooey: the
-// markup (printers.gooey), and the values it shows, read from
-// GET /api/v1/print/printers/now.
+// Package printers is what the printers do, served by Gooey: the printer
+// status page (printers.gooey) and the printers' notices (notice.go), both
+// read from GET /api/v1/print/printers/now.
 //
 // It knows no browser. cmd/gooeypages runs it in one, as WebAssembly; a
 // server could run the same page (docs/superpowers/specs/2026-12-19-gooey-served-ui-design.md, §11).
@@ -58,21 +58,36 @@ type Host struct {
 	Clock func(time.Time) string
 }
 
+// look is what tells one page over the printers from another.
+type look struct {
+	id     string
+	markup []byte
+	first  map[string]any
+	// values is what the page shows after a read at a time, which failed
+	// with err if that is not nil.
+	values func(p *Page, at time.Time, err error) map[string]any
+}
+
 // Page is one open page.
 type Page struct {
 	host  Host
+	look  look
 	again chan struct{}
 	cards []card
 	// good is when the last good read was, zero before the first.
 	good time.Time
 }
 
-// New is a page that nothing has been read for yet.
-func New(host Host) *Page { return &Page{host: host, again: make(chan struct{}, 1)} }
+// New is the printer status page, which nothing has been read for yet.
+func New(host Host) *Page {
+	return &Page{host: host, again: make(chan struct{}, 1), look: look{
+		id: Surface, markup: markup, first: first(), values: (*Page).status,
+	}}
+}
 
 // Serve is the page's surface and what its commands do.
 func (p *Page) Serve() (serve.Surface, serve.Config) {
-	return serve.Surface{ID: Surface, Kind: serve.KindPage, Version: 1, Markup: markup, Values: first()},
+	return serve.Surface{ID: p.look.id, Kind: serve.KindPage, Version: 1, Markup: p.look.markup, Values: p.look.first},
 		serve.Config{OnCommand: p.command}
 }
 
@@ -161,6 +176,11 @@ func (p *Page) read(ctx context.Context) map[string]any {
 	} else {
 		p.cards, p.good = merge(p.cards, now, at), at
 	}
+	return p.look.values(p, at, err)
+}
+
+// status is what the printer status page shows.
+func (p *Page) status(at time.Time, err error) map[string]any {
 	rows := make([]map[string]any, len(p.cards))
 	for i, c := range p.cards {
 		rows[i] = c.row(p.host.Clock)
@@ -230,7 +250,10 @@ func (o *optional) UnmarshalJSON(b []byte) error {
 var errRead = errors.New("The printers could not be read.") //nolint:staticcheck // a person reads it
 
 func (p *Page) now(ctx context.Context) ([]printer, error) {
-	status, body, err := p.host.Get(ctx, Path)
+	return parse(p.host.Get(ctx, Path))
+}
+
+func parse(status int, body []byte, err error) ([]printer, error) {
 	if err != nil {
 		return nil, errRead
 	}

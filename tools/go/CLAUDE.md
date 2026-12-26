@@ -155,7 +155,7 @@ within `--update-interval`.
   `gooeypages/` is ScadBuddy's Gooey pages that run in the browser (#11784): one Go program,
   `cmd/gooeypages`, compiled for `GOOS=js GOARCH=wasm` by `frontend/scripts/gen-gooey.mjs`
   (in the image, by the root `Dockerfile`'s `gooey-pages` stage), not an image of its own.
-  Each page is a package that knows no browser (`printers/`: the markup in `printers.gooey`,
+  Each page is a package that knows no browser (`printers/`: the status page in `printers.gooey`, the printers' notices for the web's bell and the phone in `notice.go`,
   the values from the API's JSON, and when it reads), so its tests run on Linux with
   `serve.Open`; only `cmd/gooeypages` touches `syscall/js`. A page has the signed-in person's
   own rights: it calls the API as the web page does and holds no credential. Its gooey and

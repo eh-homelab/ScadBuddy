@@ -1,0 +1,32 @@
+import { useEffect } from 'react'
+import { useNavigate } from 'react-router'
+import { printerCardPath } from '../components/printers/printerCardPath'
+import { useSubscription } from '../lib/realtime'
+import { useLatest } from '../lib/useLatest'
+import { OPEN_PRINTER, PRINTERS_NEWS } from './events'
+
+/**
+ * What the Gooey program cannot do for a page over the printers: hear the `printers` topic of the
+ * tab's one realtime socket, and go to a printer's own page. `onOpen` runs as it goes there.
+ */
+export function usePrinterEvents(onOpen?: () => void) {
+  const navigate = useNavigate()
+  const left = useLatest(onOpen)
+  useSubscription('printers', (signal) => {
+    if (signal !== 'resync' && (signal.kind === 'printer.report' || signal.kind === 'printer.changed')) {
+      window.dispatchEvent(new Event(PRINTERS_NEWS))
+    }
+  })
+  useEffect(() => {
+    const open = (event: Event) => {
+      // The status page and the bell's list may both be there: one of them goes.
+      event.stopImmediatePropagation()
+      const { detail } = event as CustomEvent<unknown>
+      if (typeof detail !== 'string') return
+      left.current?.()
+      void navigate(printerCardPath(detail))
+    }
+    window.addEventListener(OPEN_PRINTER, open)
+    return () => window.removeEventListener(OPEN_PRINTER, open)
+  }, [navigate, left])
+}

@@ -596,6 +596,12 @@ at the top of each printer". It changes your tab alone, and nothing is saved: th
 agent changed it, and **Put it back** or a reload undoes it. An agent you
 [paired with the tab](#pairing-a-browser-tab) can do the same.
 
+### Prints in the bell
+
+The bell in the header lists what each printer has to say, on any page: a print that runs with its
+progress and time left, one that paused, failed or finished, an error, and a plate to clear. What
+needs you comes first. The list follows the printers while it is open.
+
 ### Cameras, recordings and timelapses
 
 A printer's camera is on its page (Printers, then **Show camera**) and on the row of a print that

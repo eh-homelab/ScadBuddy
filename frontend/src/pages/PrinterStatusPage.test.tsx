@@ -6,6 +6,7 @@ import { OPEN_PRINTER, PRINTERS_NEWS } from '../gooey/events'
 import type { RealtimeSignal } from '../lib/realtime'
 import type * as Realtime from '../lib/realtime'
 import { renderPage } from '../test/utils'
+import { PrintNotices } from '../gooey/PrintNotices'
 import { PrinterStatusPage } from './PrinterStatusPage'
 
 /** What the page listens to, held here: the socket has tests of its own (`realtime.test.ts`). */
@@ -67,4 +68,20 @@ it('goes to the printer that the program opens', () => {
   show()
   act(() => void window.dispatchEvent(new CustomEvent(OPEN_PRINTER, { detail: 'a/b' })))
   expect(screen.getByTestId('where')).toHaveTextContent('/printers/a%2Fb')
+})
+
+it('goes there once with the bell’s notices beside it, which close', () => {
+  const onLeave = vi.fn()
+  renderPage(
+    <>
+      <PrintNotices onLeave={onLeave} />
+      <PrinterStatusPage />
+      <Where />
+    </>,
+    { route: '/printers/status' },
+  )
+  expect(screen.getAllByTestId('gooey').map((one) => one.textContent)).toEqual(['print-notices', 'printers'])
+  act(() => void window.dispatchEvent(new CustomEvent(OPEN_PRINTER, { detail: 'p1' })))
+  expect(screen.getByTestId('where')).toHaveTextContent('/printers/p1')
+  expect(onLeave).toHaveBeenCalledTimes(1)
 })

@@ -28,11 +28,14 @@ const (
 func main() { browser.Serve(open) }
 
 func open(ctx context.Context, v *browser.View) (serve.Surface, serve.Config, error) {
-	if v.Surface != printers.Surface {
+	pages := map[string]func(printers.Host) *printers.Page{
+		printers.Surface: printers.New, printers.NoticesSurface: printers.NewNotices,
+	}
+	if pages[v.Surface] == nil {
 		return serve.Surface{}, serve.Config{}, fmt.Errorf("there is no page %q", v.Surface)
 	}
 	window, document := js.Global(), js.Global().Get("document")
-	page := printers.New(printers.Host{
+	page := pages[v.Surface](printers.Host{
 		Get:    browser.Get,
 		News:   events(ctx, window, newsEvent),
 		Shown:  events(ctx, document, "visibilitychange"),
