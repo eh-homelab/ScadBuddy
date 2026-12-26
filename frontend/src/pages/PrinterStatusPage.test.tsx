@@ -74,13 +74,13 @@ it('goes there once with the bell’s notices beside it, which close', () => {
   const onLeave = vi.fn()
   renderPage(
     <>
-      <PrintNotices onLeave={onLeave} />
       <PrinterStatusPage />
+      <PrintNotices onLeave={onLeave} />
       <Where />
     </>,
     { route: '/printers/status' },
   )
-  expect(screen.getAllByTestId('gooey').map((one) => one.textContent)).toEqual(['print-notices', 'printers'])
+  expect(screen.getAllByTestId('gooey').map((one) => one.textContent)).toEqual(['printers', 'print-notices'])
   act(() => void window.dispatchEvent(new CustomEvent(OPEN_PRINTER, { detail: 'p1' })))
   expect(screen.getByTestId('where')).toHaveTextContent('/printers/p1')
   expect(onLeave).toHaveBeenCalledTimes(1)

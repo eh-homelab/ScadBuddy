@@ -65,6 +65,7 @@ expect true  backend/scadbuddy/bambuddy/filament_ids.json
 expect false backend/scadbuddy/bambuddy/filament_ids.py
 expect false test-fixtures/filament/tag-uid-vectors.jsonx
 expect true  test-fixtures/inventory/invoice-text-wire.json
+expect true  app/ScadBuddy.Tests/fixtures/notices.json
 expect false test-fixtures/inventory/invoice-text-wire.jsonx
 expect false test-fixtures/inventory/ui-paths.json
 expect false agent/test/fixtures/secret-vectors.json

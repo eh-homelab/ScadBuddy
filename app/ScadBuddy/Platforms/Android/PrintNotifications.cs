@@ -28,7 +28,7 @@ static class PrintNotifications
 	/// <summary>Reads the notices and shows them. What was not read stays as it is.</summary>
 	public static async Task Read(Pairing p, CancellationToken stop)
 	{
-		if (!await turn.WaitAsync(0, stop)) return;
+		if (!turn.Wait(0)) return;
 		try
 		{
 			using var request = DeviceLink.Request(p, HttpMethod.Get, Route);
@@ -115,8 +115,8 @@ static class PrintNotifications
 		var intent = new Intent(context, typeof(MainActivity));
 		intent.SetFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop);
 		intent.PutExtra(PathExtra, notice.Path);
-		// One intent per notice, so each opens its own printer.
+		// One intent per notice, so each opens its own printer: the action tells them apart.
 		intent.SetAction("scadbuddy.notice." + notice.Id);
-		return PendingIntent.GetActivity(context, notice.Id.GetHashCode(), intent, PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable)!;
+		return PendingIntent.GetActivity(context, 0, intent, PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable)!;
 	}
 }

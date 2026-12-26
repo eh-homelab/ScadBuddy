@@ -5,6 +5,9 @@ import { useSubscription } from '../lib/realtime'
 import { useLatest } from '../lib/useLatest'
 import { OPEN_PRINTER, PRINTERS_NEWS } from './events'
 
+/** The taps that were gone to: every page of printers there hears each of them. */
+const gone = new WeakSet<Event>()
+
 /**
  * What the Gooey program cannot do for a page over the printers: hear the `printers` topic of the
  * tab's one realtime socket, and go to a printer's own page. `onOpen` runs as it goes there.
@@ -19,11 +22,12 @@ export function usePrinterEvents(onOpen?: () => void) {
   })
   useEffect(() => {
     const open = (event: Event) => {
-      // The status page and the bell's list may both be there: one of them goes.
-      event.stopImmediatePropagation()
       const { detail } = event as CustomEvent<unknown>
       if (typeof detail !== 'string') return
       left.current?.()
+      // The status page and the bell's list may both be there: one of them goes.
+      if (gone.has(event)) return
+      gone.add(event)
       void navigate(printerCardPath(detail))
     }
     window.addEventListener(OPEN_PRINTER, open)

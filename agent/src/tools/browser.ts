@@ -680,7 +680,7 @@ export const browserTools: Tool[] = [
   forwarded({
     tool: 'reset_gooey_page',
     label: 'Put the Gooey page back in your tab',
-    description: PREFIX + 'on a Gooey page (/printers/status), put it back as ScadBuddy made it.',
+    description: PREFIX + 'on a Gooey page (/printers/status), put it back as ScadBuddy made it. What is typed in it is lost.',
     input: z.object({}),
     risk: 'write',
   }),

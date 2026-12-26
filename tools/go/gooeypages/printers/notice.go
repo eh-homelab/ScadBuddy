@@ -79,7 +79,8 @@ func Notices(status int, body []byte, clock func(time.Time) string) ([]Notice, e
 }
 
 // attention says that the print does not go on, or the next one does not
-// start, before somebody looks.
+// start, before somebody looks. A plate that ScadBuddy could not tell about
+// (ClearPlate.unknown) is said, without a sound: often it is one failed read.
 func (c card) attention() bool {
 	return c.Activity == "paused" || c.Activity == "failed" || len(c.HMS) > 0 || c.ClearPlate.is
 }
