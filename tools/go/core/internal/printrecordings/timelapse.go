@@ -99,6 +99,13 @@ const (
 	// recorderTries is how often the recorders may answer that they cannot make the file before
 	// the timelapse fails.
 	recorderTries = 3
+	// timelapseQueueSuffix makes the timelapses' own queue from the recorders' camera queue
+	// (activities.py TIMELAPSE_QUEUE_SUFFIX): each recorder takes one timelapse at a time from
+	// it, so one that is free takes the next (#11758).
+	timelapseQueueSuffix = "-timelapse"
+	// timelapseStartWait is how long a request waits for a free recorder before the make seals
+	// a fresh one: a recorder refuses a request older than presign_seal.py MAX_SKEW_S.
+	timelapseStartWait = 4 * time.Minute
 	// refusalPause is the wait after such an answer: a recorder short of memory, or one that
 	// refused a request sealed too long ago, may take the next one.
 	refusalPause = time.Minute
@@ -624,6 +631,9 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		if err := a.beating(ctx, func(ctx context.Context) error {
 			return run(ctx, id, map[string]any{"v": 1, "sealed": sealed}, &envelope)
 		}); err != nil {
+			if noRecorderFree(err) {
+				continue
+			}
 			why, isRefusal := recorderRefusal(err)
 			if !isRefusal {
 				return MadeTimelapse{}, err
@@ -699,6 +709,12 @@ func (a *TimelapseActivities) pauseAfterRefusal(ctx context.Context) error {
 	}
 }
 
+// noRecorderFree says whether no recorder started the request within timelapseStartWait.
+func noRecorderFree(err error) bool {
+	var late *temporal.TimeoutError
+	return errors.As(err, &late) && late.TimeoutType() == enumspb.TIMEOUT_TYPE_SCHEDULE_TO_START
+}
+
 // recorderRefusal is a recorder's own answer that it could not make the file
 // (activities.py `timelapse_failed`, `invalid_input`), not a stop or a lost recorder.
 func recorderRefusal(err error) (string, bool) {
@@ -772,11 +788,12 @@ func (a *TimelapseActivities) fetch(ctx context.Context, answer timelapseAnswer)
 	return file, nil
 }
 
-// timelapseStart is how camera_timelapse is started.
+// timelapseStart is how camera_timelapse is started; queue is the recorders' camera queue.
 func timelapseStart(id, queue string) client.StartActivityOptions {
 	return client.StartActivityOptions{
 		ID:                     id,
-		TaskQueue:              queue,
+		TaskQueue:              queue + timelapseQueueSuffix,
+		ScheduleToStartTimeout: timelapseStartWait,
 		ScheduleToCloseTimeout: timelapseTimeout,
 		StartToCloseTimeout:    timelapseTimeout,
 		HeartbeatTimeout:       timelapseBeat,
