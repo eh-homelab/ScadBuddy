@@ -110,7 +110,7 @@ type Options struct {
 	ConfigDir string
 	// StateFile keeps, across a restart of fleetd, which servers it started.
 	StateFile string
-	// Off (fleetd --no-tmux) starts and stops nothing.
+	// Off (fleetd --no-tmux) starts and stops nothing. A server that runs is still reported.
 	Off bool
 	// LookPath finds a binary on PATH (exec.LookPath unless a test sets it).
 	LookPath func(string) (string, error)
@@ -215,8 +215,20 @@ func (k *Keeper) Step(ctx context.Context, folders *[]Folder) {
 	}
 	statuses := []Status{}
 	if k.o.Off {
+		// A server that a run without --no-tmux started may still run.
+		var procs []proc
+		if k.load() {
+			procs = readServers(k.o.ProcRoot)
+		}
 		for _, f := range *folders {
-			statuses = append(statuses, Status{ID: f.ID, State: Failed, Reason: "tmux-off"})
+			st := Status{State: Failed, Reason: "tmux-off"}
+			if s := k.servers[f.Dir]; s != nil {
+				if pane, _, ok := k.running(ctx, s, procs); ok {
+					st = k.shows(ctx, s, pane)
+				}
+			}
+			st.ID = f.ID
+			statuses = append(statuses, st)
 		}
 		k.report(ctx, statuses)
 		return

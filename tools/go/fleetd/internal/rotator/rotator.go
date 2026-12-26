@@ -149,8 +149,8 @@ type dir struct {
 	// checks are the rotations' checks still running, oldest first.
 	checks []*check
 	// captured is the login (account and organization) of the dir that core's capture route
-	// answered last since the start or the last rescan (rescan.go forget); that login is not
-	// sent again until then (#9063, #9297). A login of another account or organization is.
+	// answered last since the start or the last rescan (rescan.go forget). That login is not
+	// sent again until the next rescan, or until core answered another one (#9063, #9297).
 	captured string
 	// tokenRefused: core refused fleetd's token on a capture call of the dir, and that refusal
 	// was logged as a warning.
@@ -501,7 +501,7 @@ func (r *Rotator) take(d *dir, l *Lease, stored string) {
 	h := heldLease{Held: l.Held, Epoch: l.Epoch, Since: r.now(), AccountUUID: accountOf(l),
 		OrganizationUUID: orgOf(l), StoredSHA: stored}
 	if d.st.Lease != nil && d.st.Lease.CredentialID == h.CredentialID {
-		h.Since, h.Chosen = d.st.Lease.Since, d.st.Lease.Chosen
+		h.Since, h.Chosen, h.ChosenUntil = d.st.Lease.Since, d.st.Lease.Chosen, d.st.Lease.ChosenUntil
 	}
 	d.st.Lease, d.st.LostStoredSHA = &h, ""
 	d.save()
@@ -898,7 +898,7 @@ func (r *Rotator) event(d *dir, sessionID string, ev claudecreds.Event) {
 	if ev.Kind == claudecreds.KindRateLimit && d.st.Lease != nil && id == d.st.Lease.CredentialID {
 		d.wantRotate = true
 		if d.st.Lease.Chosen {
-			d.st.Lease.Chosen = false
+			d.st.Lease.Chosen, d.st.Lease.ChosenUntil = false, time.Time{}
 			d.save()
 		}
 		// The check names and watches a session by its registry row's id, which core keeps
@@ -1289,9 +1289,23 @@ func (r *Rotator) adopt(ctx context.Context, d *dir) {
 // or disabled) as a rate limit until its recovers_at: fleetd keeps the holding, so the dir's
 // refreshes are still written back and it can be released, and rotates the dir to a usable
 // login at the next attempt (#8751). Once recovers_at passes, the dir keeps its own login. One that a
-// person chose while it cooled down stays until a session meets its limit (#11623).
+// person chose while it cooled down stays for that cooldown, until a session meets its limit (#11623):
+// once core answers it usable, or the cooldown's end has passed, a new cooldown rotates it as any other.
 func (r *Rotator) withheldAdoption(d *dir, ans LeaseAnswer) {
-	if ans.Lease == nil || !ans.Lease.Withheld || (d.st.Lease.Chosen && ans.RecoversAt != nil) {
+	if ans.Lease == nil {
+		return
+	}
+	if l := d.st.Lease; l.Chosen {
+		same := l.ChosenUntil.IsZero() || r.now().Before(l.ChosenUntil)
+		if ans.Lease.Withheld && ans.RecoversAt != nil && same {
+			l.ChosenUntil = *ans.RecoversAt
+			d.save()
+			return
+		}
+		l.Chosen, l.ChosenUntil = false, time.Time{}
+		d.save()
+	}
+	if !ans.Lease.Withheld {
 		return
 	}
 	d.wantRotate, d.coolUntil = true, time.Time{}

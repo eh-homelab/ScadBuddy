@@ -49,7 +49,7 @@ const (
 	// atOnce is how many sessions may be on their way at a time, so a boot does not start them all.
 	atOnce = 3
 	// openWithin is how long an opened session may take to run before it is given up. Its tmux session
-	// stays, and shows why.
+	// stays, and shows why. One that runs is watched for as long.
 	openWithin = 2 * time.Minute
 	// tries is how often a session is opened whose tmux session did not stay.
 	tries = 3
@@ -88,6 +88,8 @@ type state struct {
 	Running map[string]session `json:"running"`
 	// Reopen are the ones that ran before it and are not open again yet.
 	Reopen map[string]session `json:"reopen,omitempty"`
+	// Opened are the ones that Step opened and that ran then, for openWithin.
+	Opened map[string]session `json:"opened,omitempty"`
 }
 
 // Options configure a Keeper.
@@ -117,6 +119,11 @@ type Keeper struct {
 	st    state
 	ready bool
 	saved state
+	// tooOld answers whether fleetd's last scan was long before the machine went down, nil when nobody
+	// asked or once it is read. The journal can take long to say.
+	tooOld chan bool
+	// background runs what must not hold the scan up; a test may run it at once.
+	background func(func())
 }
 
 // New is a Keeper.
@@ -139,7 +146,7 @@ func New(o Options) *Keeper {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Keeper{o: o}
+	return &Keeper{o: o, background: func(f func()) { go f() }}
 }
 
 // wentDown is the time of the journal's last entry of that boot. Where the journal has none, it is the
@@ -192,13 +199,6 @@ func (k *Keeper) load() bool {
 		st.Reopen = map[string]session{}
 	}
 	if st.Running == nil || st.Boot != boot {
-		if len(st.Running)+len(st.Reopen) > 0 {
-			if down := k.o.WentDown(st.Boot); down.IsZero() || down.Sub(st.SeenAt) > seenWithin {
-				slog.Warn("fleetd: fleetd did not run right before the reboot, so the sessions it saw last stay closed",
-					"sessions", len(st.Running)+len(st.Reopen), "seen_at", st.SeenAt, "went_down", down)
-				st.Running, st.Reopen = nil, map[string]session{}
-			}
-		}
 		for id, s := range st.Running {
 			s.Waits = k.o.Now()
 			st.Reopen[id] = s
@@ -207,13 +207,47 @@ func (k *Keeper) load() bool {
 			s.Tries, s.Tmux, s.At = 0, "", time.Time{}
 			st.Reopen[id] = s
 		}
-		if len(st.Reopen) > 0 {
-			slog.Info("fleetd: the machine rebooted; the sessions that ran before are to be opened again", "sessions", len(st.Reopen))
+		if n, was, seen := len(st.Reopen), st.Boot, st.SeenAt; n > 0 {
+			tooOld := make(chan bool, 1)
+			k.tooOld = tooOld
+			k.background(func() {
+				down := k.o.WentDown(was)
+				old := down.IsZero() || down.Sub(seen) > seenWithin
+				if old {
+					slog.Warn("fleetd: fleetd did not run right before the reboot, so the sessions it saw last stay closed",
+						"sessions", n, "seen_at", seen, "went_down", down)
+				} else {
+					slog.Info("fleetd: the machine rebooted; the sessions that ran before are to be opened again", "sessions", n)
+				}
+				tooOld <- old
+			})
 		}
-		st.Boot, st.Running = boot, map[string]session{}
+		st.Boot, st.Running, st.Opened = boot, map[string]session{}, nil
+	}
+	if st.Opened == nil {
+		st.Opened = map[string]session{}
 	}
 	k.st, k.ready = st, true
 	return true
+}
+
+// settled tells whether it is known which sessions of before the reboot may open, and drops them when
+// the list is too old. Until then nothing opens, and the file stays as the boot before left it, so that
+// a fleetd that starts again asks again.
+func (k *Keeper) settled() bool {
+	if k.tooOld == nil {
+		return true
+	}
+	select {
+	case old := <-k.tooOld:
+		k.tooOld = nil
+		if old {
+			k.st.Reopen = map[string]session{}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // save writes the file when it changed.
@@ -229,7 +263,8 @@ func (k *Keeper) save() bool {
 		slog.Error("fleetd: writing the list of running sessions failed; a reboot now may lose some", "file", k.o.StateFile, "err", err)
 		return false
 	}
-	k.saved = state{Boot: k.st.Boot, SeenAt: k.st.SeenAt, Running: maps.Clone(k.st.Running), Reopen: maps.Clone(k.st.Reopen)}
+	k.saved = state{Boot: k.st.Boot, SeenAt: k.st.SeenAt, Running: maps.Clone(k.st.Running), Reopen: maps.Clone(k.st.Reopen),
+		Opened: maps.Clone(k.st.Opened)}
 	return true
 }
 
@@ -247,8 +282,7 @@ func (k *Keeper) Seen(rows []discover.Row) {
 	live := map[string]bool{}
 	var servers []remotecontrol.Server
 	for i, r := range rows {
-		// It ran since the reboot, so whoever ends it now means it.
-		delete(k.st.Reopen, r.SessionID)
+		k.ran(r.SessionID)
 		s := session{Cwd: r.Cwd, ConfigDir: r.ConfigDir, PID: r.PID, Start: r.ProcStart}
 		switch {
 		case r.Kind == discover.KindBackground:
@@ -299,7 +333,45 @@ func (k *Keeper) Seen(rows []discover.Row) {
 			k.st.Running[id] = s
 		}
 	}
-	k.save()
+	k.watch(rows)
+	if k.settled() {
+		k.save()
+	}
+}
+
+// ran takes a session that runs off the ones to open: whoever ends it now means it, so it does not
+// open again. One that Step opened is watched for a while (watch).
+func (k *Keeper) ran(id string) {
+	if s := k.st.Reopen[id]; s.Tmux != "" {
+		k.st.Opened[id] = s
+	}
+	delete(k.st.Reopen, id)
+}
+
+// watch logs each session that Step opened and that ended soon after, such as one whose login no longer
+// works.
+func (k *Keeper) watch(rows []discover.Row) {
+	if len(k.st.Opened) == 0 {
+		return
+	}
+	clients := tmux.ReadClients(k.o.ProcRoot)
+	for id, s := range k.st.Opened {
+		switch {
+		case k.o.Now().Sub(s.At) > openWithin:
+			delete(k.st.Opened, id)
+		// Step can have seen it start after the scan read the rows.
+		case !slices.ContainsFunc(rows, func(r discover.Row) bool { return r.SessionID == id }) && !k.runs(id, s, clients):
+			slog.Warn("fleetd: a session of before the reboot ended soon after fleetd opened it; its tmux session may show why",
+				"session", id, "cwd", s.Cwd, "tmux_session", s.Tmux)
+			delete(k.st.Opened, id)
+		}
+	}
+}
+
+// runs tells whether a process runs the session s, or was told to.
+func (k *Keeper) runs(id string, s session, clients tmux.Clients) bool {
+	return len(discover.Running(s.ConfigDir, k.o.ProcRoot, id)) > 0 || clients.Resuming[id] > 0 ||
+		s.Job != "" && clients.Attached[s.Job] > 0
 }
 
 // Step opens the sessions of before the reboot, as far as they may be opened now. allowed is core's
@@ -307,7 +379,7 @@ func (k *Keeper) Seen(rows []discover.Row) {
 func (k *Keeper) Step(ctx context.Context, allowed *bool, folders *[]remotecontrol.Folder) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.o.Off || !k.load() || allowed == nil || folders == nil || len(k.st.Reopen) == 0 {
+	if k.o.Off || !k.load() || !k.settled() || allowed == nil || folders == nil || len(k.st.Reopen) == 0 {
 		return
 	}
 	if !*allowed {
@@ -344,8 +416,9 @@ func (k *Keeper) Step(ctx context.Context, allowed *bool, folders *[]remotecontr
 		_, flagsStand := tmuxcmd.ResumeFlags(append([]string{"claude"}, s.Flags...), s.Cwd)
 		st, statErr := os.Stat(s.Cwd)
 		switch {
-		case listed, len(discover.Running(s.ConfigDir, k.o.ProcRoot, id)) > 0, clients.Resuming[id] > 0,
-			s.Job != "" && clients.Attached[s.Job] > 0:
+		case k.runs(id, s, clients):
+			k.ran(id)
+		case listed:
 			delete(k.st.Reopen, id)
 		case k.o.Now().Sub(s.Waits) > waitsFor:
 			giveUp("it waited too long after the reboot")

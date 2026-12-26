@@ -263,6 +263,58 @@ func TestAChosenLoginAtItsLimitIsKeptUntilASessionMeetsIt(t *testing.T) {
 	}
 }
 
+// The choice holds for the cooldown it was made in. When another machine's sessions bring the login to
+// its limit later, a restart rotates the dir as any other.
+func TestALaterCooldownOfAChosenLoginRotates(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// between runs after a restart in the first cooldown, and before one in the next.
+		between func(e *env, restart func())
+	}{
+		{"a restart saw it usable", func(e *env, restart func()) {
+			e.core.set(func() { delete(e.core.withheld, "new") })
+			restart()
+		}},
+		{"the cooldown's end passed", func(e *env, _ func()) { e.clock.add(time.Hour) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, true)
+			e.core.shared["new"] = true
+			r := e.rotator()
+			e.start(r)
+			e.run(r)
+			e.core.set(func() { e.core.say = choose("new") })
+			e.listen(r)
+			restart := func() {
+				r := e.rotator()
+				for range 2 {
+					e.clock.add(RotateEvery)
+					r.Step(context.Background(), e.rows())
+				}
+				r.Close()
+			}
+			cools := func() {
+				e.core.set(func() { e.core.withheld["new"] = e.clock.now().Add(time.Hour).Format(time.RFC3339) })
+			}
+			e.core.set(func() { e.core.say, e.core.leases = nil, []string{"third"} })
+			cools()
+			restart()
+			if e.login() != newLogin {
+				t.Fatalf("a restart in the chosen cooldown moved the dir: %v", e.core.keys())
+			}
+			c.between(e, restart)
+			if e.login() != newLogin {
+				t.Fatalf("a usable login was moved: %v", e.core.keys())
+			}
+			cools()
+			restart()
+			if e.login() != thirdLogin {
+				t.Fatalf("the dir stayed on the login in its later cooldown: %v", e.core.keys())
+			}
+		})
+	}
+}
+
 func TestNoRotateRunsNoChoice(t *testing.T) {
 	e := newEnv(t, true)
 	e.opts.NoRotate = true

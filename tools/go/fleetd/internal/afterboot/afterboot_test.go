@@ -1,10 +1,13 @@
 package afterboot
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -120,6 +123,7 @@ func (w *world) start() {
 		BootID: func() string { return w.boot }, Now: func() time.Time { return w.now },
 		WentDown: func(string) time.Time { return cmp.Or(w.down, w.now) },
 		LookPath: func(string) (string, error) { return w.claude(), nil }})
+	w.k.background = func(f func()) { f() }
 }
 
 // run starts a claude in the folder, and gives back what ends it.
@@ -342,6 +346,101 @@ func TestASessionAPersonResumedThemselvesIsNotOpenedAgain(t *testing.T) {
 	if got := w.log(); got != "" || len(w.k.st.Reopen) != 0 {
 		t.Fatalf("opened %q; waits: %v", got, w.k.st.Reopen)
 	}
+}
+
+func TestASlowJournalHoldsNoScanUp(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		off  time.Duration
+		want string
+	}{{"right before", 0, "--resume " + sid(1)}, {"long before", seenWithin + time.Second, ""}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			stop := w.run("--session-id", sid(1))
+			w.said(sid(1))
+			w.live(sid(1))
+			w.k.Seen(w.rows())
+			stop()
+			w.live()
+			answers, down := make(chan struct{}), w.now.Add(c.off)
+			slow := func(string) time.Time { <-answers; return down }
+			restart := func() {
+				w.start()
+				w.k.o.WentDown, w.k.background = slow, New(Options{}).background
+			}
+			w.reboot()
+			restart()
+			for range 3 {
+				w.k.Seen(nil)
+				w.step()
+			}
+			// fleetd stops before the journal answers: the next start asks again.
+			restart()
+			w.k.Seen(nil)
+			w.step()
+			if got, there := w.k.st.Reopen[sid(1)]; !there || got.Tries != 0 {
+				t.Fatalf("before the journal answered: %+v, %t", got, there)
+			}
+			close(answers)
+			w.eventually("nothing waits", w.step, func() bool { return len(w.k.st.Reopen) == 0 && (c.want == "" || w.log() != "") })
+			if got := w.log(); got != c.want {
+				t.Fatalf("opened %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A session that ends right after fleetd opened it is not opened again, since a person may have ended
+// it. The journal says so.
+func TestAnOpenedSessionThatEndsAtOnceIsLogged(t *testing.T) {
+	const ended = "ended soon after fleetd opened it"
+	for _, c := range []struct {
+		name string
+		// scans tells that a scan sees it run before it ends, and not Step alone.
+		scans bool
+		after time.Duration
+		want  int
+	}{{"seen by a scan", true, 0, 1}, {"seen by Step alone", false, 0, 1}, {"much later", true, openWithin + time.Second, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			w := carried(t)
+			if c.scans {
+				w.eventually("it opens", w.step, func() bool { return w.log() != "" })
+				w.live(sid(1))
+				w.k.Seen(w.rows())
+			} else {
+				w.eventually("it runs", w.step, func() bool { return slices.Equal(w.ids(), []string{sid(1)}) && len(w.k.st.Reopen) == 0 })
+				w.k.Seen(nil) // A scan that read the rows before it ran.
+			}
+			if got := strings.Count(logs.String(), ended); got != 0 || len(w.k.st.Reopen) != 0 {
+				t.Fatalf("while it runs: %d lines, waits %v", got, w.k.st.Reopen)
+			}
+			_ = syscall.Kill(w.rows()[0].PID, syscall.SIGTERM)
+			w.live()
+			w.now = w.now.Add(c.after)
+			_ = exec.Command("tmux", "kill-server").Run()
+			for range 3 {
+				w.k.Seen(w.rows())
+				w.step()
+			}
+			if got := strings.Count(logs.String(), ended); got != c.want || len(w.k.st.Opened) != 0 {
+				t.Errorf("%d lines, want %d; watched: %v", got, c.want, w.k.st.Opened)
+			}
+			if got := w.log(); got != "--resume "+sid(1) {
+				t.Errorf("opened %q", got)
+			}
+		})
+	}
+}
+
+// captureLogs collects the log lines until the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) })
+	return &logs
 }
 
 func TestAnOldListDropsWhatStillWaitedToo(t *testing.T) {

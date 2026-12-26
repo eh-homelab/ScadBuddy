@@ -28,8 +28,10 @@ type heldLease struct {
 	// knew it: a shared use's write-back names it (previous_sha256). Never the token.
 	StoredSHA string `json:"stored_sha256,omitempty"`
 	// Chosen tells that a person chose this login for the machine (#11623), and that no session has met
-	// its usage limit since: until one does, fleetd stays on it, though core counts it as cooling down.
+	// its usage limit since: until one does, fleetd stays on it through the cooldown it was chosen in.
 	Chosen bool `json:"chosen,omitempty"`
+	// ChosenUntil is when that cooldown ends, as core said at the last adoption, zero before one.
+	ChosenUntil time.Time `json:"chosen_until,omitzero"`
 }
 
 // refreshSHA is the SHA-256, in hex, of a claudeAiOauth login's refresh token, or "".
