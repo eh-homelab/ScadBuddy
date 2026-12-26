@@ -3,7 +3,7 @@ package discover
 // Every session on the machine and every file of each (#8612): the sessions whose process has
 // ended are found by their transcripts under <config dir>/projects, and each session's files
 // are its transcript, its subagents' transcripts, its pasted uploads, the pastes its prompts
-// named, and its scratchpad and task outputs under /tmp/claude-<uid>.
+// named, its scratchpad and task outputs under /tmp/claude-<uid>, and what beside.go lists.
 
 import (
 	"bufio"
@@ -28,7 +28,7 @@ import (
 
 // File is one file of a session that fleetd uploads. Path is relative to the session, as core
 // keeps it: `transcript.jsonl`, `subagents/agent-<id>.jsonl`, `uploads/…`, `paste-cache/…`,
-// `scratchpad/…` or `tasks/…`.
+// `scratchpad/…`, `tasks/…`, or a name of beside.go.
 type File struct {
 	SessionID  string
 	Path       string
@@ -93,6 +93,8 @@ type head struct {
 	version     string
 	branch      string
 	continuedIn string
+	// slug is the name of the session's plan files, by the last entry read that has one.
+	slug string
 	// tail is where the next read of the end starts: just past the last line end read, so a
 	// growing transcript's end is read once.
 	tail int64
@@ -104,10 +106,11 @@ type history struct {
 	pastes map[string][]string // paste hash → the sessions that used it, in the history's order
 }
 
-// place is where a session's files are: its config dir, its transcript and its dir under
+// place is where a session's files are: its config dir, its transcript and its dirs under
 // TmpRoot.
 type place struct {
-	dir, transcript, tmp string
+	dir, transcript string
+	tmp             []string
 }
 
 // Scanner scans and keeps what it read of each transcript. A full scan, of every session
@@ -123,6 +126,11 @@ type Scanner struct {
 	now      func() time.Time
 	lastFull time.Time
 	places   map[string]place
+	// newest is, by project dir, the session whose transcript changed last at the last full scan: the
+	// project's memory goes with it (beside.go).
+	newest map[string]string
+	// listed is what names read of each dir in this scan.
+	listed map[string][]string
 	// The last full scan's sessions, as Scan returns them: endedRows by session id,
 	// endedFiles by session id and path. A scan copies them; nothing changes them.
 	endedRows  []Row
@@ -176,6 +184,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	defer s.mu.Unlock()
 	live := Scan(ctx, s.o)
 	now := s.now()
+	s.listed = map[string][]string{}
 	if s.fullNext.Swap(false) || s.lastFull.IsZero() || now.Sub(s.lastFull) >= s.o.FullEvery {
 		s.full(ctx, now)
 		s.lastFull = now
@@ -190,11 +199,11 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	// scan for the live sessions that have no tmp dir.
 	noTmp := map[string]bool{}
 	for _, r := range live {
-		if p, ok := s.places[r.SessionID]; !ok || p.transcript == "" || p.tmp == "" {
+		if p, ok := s.places[r.SessionID]; !ok || p.transcript == "" || len(p.tmp) == 0 {
 			noTmp[r.SessionID] = true
 		}
 	}
-	var tmps map[string]string
+	var tmps map[string][]string
 	if len(noTmp) > 0 {
 		tmps = s.tmpDirs(func(id string) bool { return noTmp[id] })
 	}
@@ -207,7 +216,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		if !ok || p.transcript == "" {
 			p = place{dir: r.ConfigDir, transcript: r.TranscriptPath}
 		}
-		if p.tmp == "" {
+		if len(p.tmp) == 0 {
 			p.tmp = tmps[r.SessionID]
 		}
 		if p.transcript != "" {
@@ -318,10 +327,11 @@ func (s *Scanner) tmpOK() bool {
 	return false
 }
 
-// tmpDirs is each wanted session's <slug>/<session> dir under TmpRoot, by session id; a slug
+// tmpDirs is each wanted session's <slug>/<session> dirs under TmpRoot, by session id: one, or one more
+// under `s`, where Claude Code keeps the scratchpad of a session that a /clear began. A slug
 // or session dir that is a symlink is left out.
-func (s *Scanner) tmpDirs(want func(id string) bool) map[string]string {
-	out := map[string]string{}
+func (s *Scanner) tmpDirs(want func(id string) bool) map[string][]string {
+	out := map[string][]string{}
 	if !s.tmpOK() {
 		return out
 	}
@@ -335,10 +345,10 @@ func (s *Scanner) tmpDirs(want func(id string) bool) map[string]string {
 		for _, e := range sessions {
 			id := strings.ToLower(e.Name())
 			path := filepath.Join(dir, e.Name())
-			if _, dup := out[id]; dup || !want(id) || !e.IsDir() || !isDir(path) {
+			if !want(id) || !e.IsDir() || !isDir(path) {
 				continue
 			}
-			out[id] = path
+			out[id] = append(out[id], path)
 		}
 	}
 	return out
@@ -399,6 +409,8 @@ func (s *Scanner) full(ctx context.Context, now time.Time) {
 	places := map[string]place{}
 	ended := map[string]Row{}
 	seenHeads := map[string]bool{}
+	s.newest = map[string]string{}
+	changed := map[string]time.Time{}
 	for _, dir := range s.o.ConfigDirs {
 		if absolute(dir) == "" {
 			continue
@@ -421,6 +433,9 @@ func (s *Scanner) full(ctx context.Context, now time.Time) {
 			h := s.head(path, st)
 			places[id] = place{dir: dir, transcript: path}
 			ended[id] = endedRow(id, places[id], h)
+			if project := filepath.Dir(path); s.newest[project] == "" || st.ModTime().After(changed[project]) {
+				s.newest[project], changed[project] = id, st.ModTime()
+			}
 		}
 	}
 	for path := range s.heads {
@@ -434,7 +449,7 @@ func (s *Scanner) full(ctx context.Context, now time.Time) {
 		}
 	}
 	for id, d := range s.tmpDirs(func(id string) bool { _, ok := places[id]; return ok }) {
-		if p := places[id]; p.tmp == "" {
+		if p := places[id]; len(p.tmp) == 0 {
 			p.tmp = d
 			places[id] = p
 		}
@@ -455,8 +470,8 @@ func (s *Scanner) full(ctx context.Context, now time.Time) {
 	}
 }
 
-// files is a session's transcript, its subagents' transcripts, its uploads, and its
-// scratchpad and task outputs.
+// files is a session's transcript, its subagents' transcripts, its uploads, its
+// scratchpad, task outputs and pasted pictures, and what is kept beside them (beside).
 func (s *Scanner) files(ctx context.Context, id string, live bool, p place) []File {
 	delete(s.unsendable, id)
 	var out []File
@@ -480,18 +495,29 @@ func (s *Scanner) files(ctx context.Context, id string, live bool, p place) []Fi
 	if uploads := filepath.Join(p.dir, "uploads"); p.dir != "" && isDir(uploads) {
 		out = append(out, s.walk(ctx, id, live, uploads, filepath.Join(uploads, id), "uploads")...)
 	}
-	if p.tmp != "" && s.tmpOK() && isDir(filepath.Dir(p.tmp)) && isDir(p.tmp) {
-		out = append(out, s.walk(ctx, id, live, s.o.TmpRoot, filepath.Join(p.tmp, "scratchpad"), "scratchpad")...)
-		out = append(out, s.walk(ctx, id, live, s.o.TmpRoot, filepath.Join(p.tmp, "tasks"), "tasks")...)
+	out = append(out, s.beside(ctx, id, live, p)...)
+	for _, tmp := range p.tmp {
+		if !s.tmpOK() || !isDir(filepath.Dir(tmp)) || !isDir(tmp) {
+			continue
+		}
+		for _, name := range []string{"scratchpad", "tasks", "images"} {
+			out = append(out, s.walk(ctx, id, live, s.o.TmpRoot, filepath.Join(tmp, name), name)...)
+		}
 	}
-	return out
+	// Two of the dirs may hold a file of the same name: the first of them is the session's.
+	had := make(map[string]bool, len(out))
+	return slices.DeleteFunc(out, func(f File) bool {
+		dup := had[f.Path]
+		had[f.Path] = true
+		return dup
+	})
 }
 
 // walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and not a
 // symlink, no symlink under it is followed, nothing outside it is read but a git dir (checkoutKey),
 // and a name core would refuse and a file past FileMax are skipped. What can be had again
 // (checkout.go) is left out and not counted as unsendable: in a scratchpad or task dir the
-// packageDirs, build output, caches, a Go vendor dir and a checkout's files that a remote has, in an upload dir a
+// packageDirs, build output, caches, a Go vendor dir and a checkout's files that a remote has, in any other dir a
 // packagesDir. base is the checked dir above root from which Open opens each file without following
 // a symlink.
 func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, prefix string) []File {
@@ -504,7 +530,7 @@ func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, pr
 		s.unsendable[id]++
 	}
 	leave := packageDirs
-	given := prefix == "uploads"
+	given := prefix != "scratchpad" && prefix != "tasks"
 	if given {
 		leave = packageDirs[:1]
 	}
@@ -619,6 +645,9 @@ func (s *Scanner) head(path string, st os.FileInfo) head {
 		if b, err := readAt(f, start, size-start); err == nil {
 			if c := continuedIn(b); c != "" {
 				h.continuedIn = c
+			}
+			if c := lastSlug(b); c != "" {
+				h.slug = c
 			}
 			if i := bytes.LastIndexByte(b, '\n'); i >= 0 {
 				h.tail = start + int64(i) + 1

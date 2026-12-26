@@ -146,7 +146,7 @@ run sends the machine and its live sessions every --interval and on each change 
 (except a row core refused with 422, which waits until it changes). It also sends each
 ended session found under <config dir>/projects once. Uploads are off by default: only while core's setting fleet_session_files_upload is on, and
 --no-upload is not given, it uploads every session's transcripts and files (uploads,
-pastes, scratchpad and task outputs, never file-history) to ScadBuddy's blob store, where
+pastes, scratchpad, task and tool outputs, plans and more, never file-history) to ScadBuddy's blob store, where
 they are kept in plain text: the live sessions' first, then the rest at --backfill-rate
 and --backfill-commits, giving way to core when it answers slowly or is overloaded.
 run also replaces itself with the newest signed fleetd release, checked every
