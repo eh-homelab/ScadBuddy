@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -12,6 +13,8 @@ const (
 	outRed  = "5d0c8f1e-0000-4000-8000-0000000000a1"
 	inGreen = "5d0c8f1e-0000-4000-8000-0000000000a2"
 	offerID = "5d0c8f1e-0000-4000-8000-0000000000c1"
+	// unknownID is the unknown tray of slotOffer.
+	unknownID = "5d0c8f1e-0000-4000-8000-0000000000d4"
 )
 
 // swap is a red spool that came out of an AMS slot, asked which spool goes into its home box,
@@ -38,6 +41,20 @@ func offers(a *api, ago string) {
 			'emptied', jsonb_build_object('EventID', e.id, 'BoxID', $4::text, 'SpoolID', $5::text, 'At', e.at,
 				'PrinterID', $3::text, 'AmsID', 2, 'TrayID', 1))
 		FROM filament_spool_events e WHERE e.kind = 'unloaded'`, offerID, outRed, tray, dry, inGreen)
+}
+
+// slotOffer is the offer of the spool that came out for an unknown spool in another slot
+// (internal/spooloffers Pair), which that slot shows since `shown` before now.
+func slotOffer(a *api, ago, shown string) {
+	a.sql(`INSERT INTO filament_unknown_trays (id, printer_id, ams_id, tray_id, material, first_seen_at, seen_at)
+		VALUES ($1, $2, 0, 3, 'PLA', now() - $3::interval, now())`, unknownID, tray, shown)
+	a.sql(`INSERT INTO filament_spool_events (id, spool_id, at, kind, printer_id, ams_id, tray_id, data) VALUES
+		('5d0c8f1e-0000-4000-8000-0000000000e2', $1, now() - $3::interval, 'unloaded', $2, 2, 1, '{}')`, outRed, tray, ago)
+	a.sql(`INSERT INTO event_offers (id, rule, kind, subject, key, at, data)
+		SELECT $1, 'spool_swap', 'slot', 's', 'k', u.first_seen_at, jsonb_build_object(
+			'out', jsonb_build_object('EventID', e.id, 'SpoolID', $2::text, 'At', e.at, 'PrinterID', $3::text, 'AmsID', 2, 'TrayID', 1),
+			'appeared', jsonb_build_object('TrayID', u.id, 'First', u.first_seen_at))
+		FROM filament_spool_events e, filament_unknown_trays u WHERE e.kind = 'unloaded' AND u.id = $4`, offerID, outRed, tray, unknownID)
 }
 
 func waitingIDs(a *api) []string {
@@ -69,6 +86,39 @@ func TestASpoolOfferWaitsAtOnceInPlaceOfItsDryBoxQuestion(t *testing.T) {
 	// The spool went into the box: nothing waits.
 	a.sql(`UPDATE filament_spools SET location_id = $1, home_asked_at = NULL WHERE id = $2`, dry, outRed)
 	expect(t, waitingIDs(a), []string{})
+}
+
+// needsYouItems (frontend lib/needsYou.ts) shows a slot's offer on its unknown tray in place of
+// the spool's dry box question. The offer ends with that tray (spooloffers holds), so the
+// question waits again once the tray is answered or shows a tag.
+func TestASlotOfferTakesTheDryBoxQuestionOnlyWhileItsTrayIsUnknown(t *testing.T) {
+	for name, end := range map[string]string{
+		"the tray is answered": `DELETE FROM filament_unknown_trays WHERE id = $1`,
+		"the tray shows a tag": `UPDATE filament_unknown_trays SET tag_uid = 'A1B2C3D4E5F60708' WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := held(t)
+			swap(a, "5 minutes")
+			slotOffer(a, "5 minutes", "2 minutes")
+			expect(t, waitingIDs(a), []string{"unknown_spool:" + unknownID})
+			a.sql(end, unknownID)
+			got := waitingIDs(a)
+			if !slices.Contains(got, "home-return:"+outRed) {
+				t.Fatalf("the dry box question does not wait: %v", got)
+			}
+		})
+	}
+}
+
+// "Needs you" shows a tray that has not settled in place of the question, so the question is not
+// listed in that time. The tray is, once it settled.
+func TestASlotOfferOfATrayThatHasNotSettledListsNothing(t *testing.T) {
+	a := held(t)
+	swap(a, "5 minutes")
+	slotOffer(a, "5 minutes", "5 seconds")
+	expect(t, waitingIDs(a), []string{})
+	a.sql(`UPDATE filament_unknown_trays SET first_seen_at = now() - interval '2 minutes' WHERE id = $1`, unknownID)
+	expect(t, waitingIDs(a), []string{"unknown_spool:" + unknownID})
 }
 
 func TestAnUnknownSpoolAndADryBoxWaitOnceTheySettled(t *testing.T) {
