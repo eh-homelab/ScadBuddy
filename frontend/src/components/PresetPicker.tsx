@@ -179,8 +179,12 @@ function prefill(base: string, suffix: string): string {
 /** The select's "no preset" item: Radix refuses an item whose value is "". */
 const NONE = '\u0000none'
 
-/** The user's own input, which ends a pick's settling (#1775, #2132). */
-const USER_EVENTS = ['pointerdown', 'keydown', 'wheel', 'input'] as const
+/**
+ * The user's own input, which ends a pick's settling (#1775, #2132). `beforeinput` as well as
+ * `input`: at `input` the text field already holds what was typed, and the render that ends
+ * the settling could put the old value back before the field's own handler read the new one.
+ */
+const USER_EVENTS = ['pointerdown', 'keydown', 'wheel', 'beforeinput', 'input'] as const
 /** How long after its last write a just-picked preset's template UI is still answering it. */
 const SETTLE_MS = 1000
 
