@@ -15,6 +15,11 @@ if TYPE_CHECKING:
 
 #: Every face's download, then `fc-cache`.
 FONT_INSTALL_TIMEOUT = timedelta(minutes=5)
+#: All of an install's attempts, with the waits between them (`googlefonts.py`
+#: ``RETRY_AFTER_MAX``). With the run's ``CANCEL_GRACE`` (30 s) and the reconciler's
+#: ``LOST_RUN_INTERVAL`` (300 s, ``main.py``) the install ends within 1230 s, under the
+#: browser's ``operationFollowMs`` (1260 s, frontend ``client.ts``).
+FONT_INSTALL_TOTAL = timedelta(minutes=15)
 
 
 def font_kinds(state: AppState) -> list[OperationKind]:
@@ -41,6 +46,7 @@ def font_kinds(state: AppState) -> list[OperationKind]:
             run_attempts=3,
             queue="library",
             run_timeout=FONT_INSTALL_TIMEOUT,
+            run_total=FONT_INSTALL_TOTAL,
             where="the installed fonts",
         )
     ]
