@@ -15,7 +15,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { principalLabel } from './labels'
 import { StatusBadge } from './StatusBadge'
 
-// The bell is in every page's shell: Gooey, and the program it runs, load as it first opens. A
+// The bell is in the app's shell: Gooey, and the program it runs, load as it first opens. A
 // bell whose notices do not load still has the rest of its list.
 const PrintNotices = lazy(async (): Promise<{ default: ComponentType<{ onLeave: () => void }> }> => {
   try {

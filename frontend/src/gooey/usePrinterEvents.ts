@@ -5,7 +5,7 @@ import { useSubscription } from '../lib/realtime'
 import { useLatest } from '../lib/useLatest'
 import { OPEN_PRINTER, PRINTERS_NEWS } from './events'
 
-/** The taps that were gone to: every page of printers there hears each of them. */
+/** The taps that were gone to: each page of printers there hears each of them, and only the first goes. */
 const gone = new WeakSet<Event>()
 
 /**

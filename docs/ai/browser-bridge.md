@@ -90,7 +90,7 @@ The `*_gooey_*` tools are Gooey's control plane (`gooey.control.v1`: `ListValues
 has no address that a control client could dial, so they come in through this bridge, and the
 bridge's rules say who may use them: the assistant of a chat the person started in this tab,
 or an agent that they [paired](#pairing-spec-85) with it by typing its code.
-[`GooeyPage`](../../frontend/src/gooey/GooeyPage.tsx) provides them for every page it draws.
+[`GooeyPage`](../../frontend/src/gooey/GooeyPage.tsx) provides them for each page it draws.
 
 An agent on `/mcp` changes one element of the open page like this:
 
