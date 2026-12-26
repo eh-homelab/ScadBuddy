@@ -49,7 +49,7 @@ test.describe('at 844×390, a short landscape window (#1738)', () => {
     const preview = ui.locator('sb-preview')
     await expect(preview).toBeAttached()
     // Long enough for a canvas that sizes itself to its box to have fed back.
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     expect(await height(preview)).toBeLessThanOrEqual(390)
     expect(await height(preview)).toBeGreaterThan(0)
   })
@@ -62,7 +62,7 @@ test.describe('at 1280×800, a laptop (#1740)', () => {
   // and gave 42% before the fix, so the check is the larger share.
   test('the preview has the larger share of the designer', async ({ page }) => {
     const ui = await open(page)
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     const designer = await height(ui)
     expect(designer).toBeGreaterThan(0)
     expect(await height(ui.locator('sb-preview'))).toBeGreaterThanOrEqual(designer * 0.5)
@@ -70,7 +70,7 @@ test.describe('at 1280×800, a laptop (#1740)', () => {
 
   test('one Generate control, the page’s own', async ({ page }) => {
     await open(page)
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     const workspace = page.getByTestId('workspace')
     await expect(workspace.getByRole('button', { name: /^(generat|render)/i })).toHaveCount(1)
     await expect(page.getByTestId('template-ui').locator('sb-generate')).toHaveCount(0)

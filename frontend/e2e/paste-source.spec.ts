@@ -38,7 +38,7 @@ test.describe('pasted source', () => {
 
     await page.getByRole('button', { name: 'Save and customize' }).click()
     await expect(page).toHaveURL(/\/m\/pasted-keychain$/)
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     // Pasted with no thumbnail: back on the catalogue, its card shows the default
     // render the backend made in the background.

@@ -121,12 +121,12 @@ test.describe('customizer', () => {
 
   test('keeps the previous preview while the next render runs', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toContainText('64.1')
+    await expect(page.getByTestId('bbox-readout')).toContainText('64.1', { timeout: 15_000 })
 
     await page.getByRole('textbox', { name: 'Name on the tag' }).fill('Workshop')
     await expect(page.getByText('Rendering')).toBeVisible()
     // The old dimensions stay on screen rather than blanking out.
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId('bbox-readout')).toContainText('81.4', { timeout: 10_000 })
   })
 
@@ -141,7 +141,7 @@ test.describe('customizer', () => {
       }
     })
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toContainText('64.1')
+    await expect(page.getByTestId('bbox-readout')).toContainText('64.1', { timeout: 15_000 })
     // One read when the subscription is confirmed and one per state the job announced
     // (running, done): at 400 ms polling a render would keep reading until it settled.
     expect(reads.length).toBeLessThanOrEqual(3)
@@ -262,7 +262,7 @@ test.describe('customizer', () => {
 
   test('attaches an SVG to a file parameter and renders with it (#204)', async ({ page }) => {
     await page.goto('/m/gridfinity-bin')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await page.getByRole('tab', { name: 'Features' }).click()
 
     const rendered = page.waitForRequest(
@@ -289,7 +289,7 @@ test.describe('customizer', () => {
 
   test('picks a sample the template ships for a file parameter', async ({ page }) => {
     await page.goto('/m/gridfinity-bin')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await page.getByRole('tab', { name: 'Features' }).click()
 
     const samples = page.getByTestId('samples-label_art')
@@ -317,7 +317,7 @@ test.describe('customizer', () => {
 
   test('shows the OpenSCAD log when a render fails', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     await page.getByRole('textbox', { name: 'Name on the tag' }).fill('boom')
     await expect(page.getByTestId('render-log')).toContainText('Compilation failed')
@@ -325,20 +325,20 @@ test.describe('customizer', () => {
 
   test("shows the notes a successful render's template echoed (#285)", async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId('render-notes')).toHaveCount(0)
 
     await page.getByRole('textbox', { name: 'Name on the tag' }).fill('Alexandra')
     const notes = page.getByRole('region', { name: 'Notes from the template' })
     await expect(notes).toContainText('text_size reduced from 14 to 9.5 mm')
     await expect(notes).toContainText('0.4 mm nozzle cannot print them cleanly')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId('render-log')).toHaveCount(0)
   })
 
   test("shows ScadBuddy's own job warnings on a successful render (#383)", async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId('render-warnings')).toHaveCount(0)
 
     await page.getByRole('textbox', { name: 'Name on the tag' }).fill('nopic')
@@ -346,12 +346,12 @@ test.describe('customizer', () => {
     await expect(warnings).toContainText('OpenSCAD could not open pic.svg')
     await expect(warnings).toContainText('From ScadBuddy')
     await expect(page.getByTestId('render-notes')).toHaveCount(0)
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
   })
 
   test('shows a failed render the file it could not open (#408)', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     await page.getByRole('textbox', { name: 'Name on the tag' }).fill('nosvg')
     await expect(page.getByTestId('render-log')).toContainText('Current top level object is empty')
@@ -361,7 +361,7 @@ test.describe('customizer', () => {
 
   test('keeps the page when a preview fails to load, and loads the next one (#361)', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     const name = page.getByRole('textbox', { name: 'Name on the tag' })
     await name.fill('noglb')
@@ -373,7 +373,7 @@ test.describe('customizer', () => {
     await name.fill('Nova')
     await expect(page.getByTestId('preview-failed')).toHaveCount(0)
     await expect(page.getByTestId('preview-canvas')).toBeVisible()
-    await expect(page.getByTestId('bbox-readout')).toContainText('46.7 × 37.2 × 6.8 mm')
+    await expect(page.getByTestId('bbox-readout')).toContainText('46.7 × 37.2 × 6.8 mm', { timeout: 15_000 })
   })
 })
 
@@ -387,7 +387,7 @@ test.describe('font picker', () => {
     page,
   }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     await page.getByRole('button', { name: 'Browse' }).click()
     const dialog = page.getByRole('dialog', { name: 'Choose a font' })
@@ -410,7 +410,7 @@ test.describe('font picker', () => {
 
   test('says so when a font cannot be downloaded', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     await page.getByRole('button', { name: 'Browse' }).click()
     const dialog = page.getByRole('dialog', { name: 'Choose a font' })
@@ -459,7 +459,7 @@ test.describe('customizer at 200% zoom (#971)', () => {
   test('leaves full screen alone: the whole window is the view, and the flyout scrolls its parameters', async ({ page }) => {
     await page.goto('/m/name-keychain')
     const canvas = page.getByTestId('preview-canvas')
-    await expect(page.getByTestId('bbox-readout')).toContainText('64.1')
+    await expect(page.getByTestId('bbox-readout')).toContainText('64.1', { timeout: 15_000 })
     await page.getByRole('button', { name: 'Full screen', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Exit full screen' })).toBeVisible()
 

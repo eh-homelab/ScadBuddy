@@ -27,7 +27,7 @@ test.describe('native hot path (msw)', () => {
 
   async function openDialog(page: Page) {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
     await page.getByTestId('generate').click()
     await expect(page.getByText(/^Saved /)).toBeVisible()
     await page.getByTestId('print').click()

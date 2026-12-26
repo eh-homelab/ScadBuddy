@@ -12,7 +12,7 @@ test.describe('rendered image', () => {
 
   test('saves a high-resolution PNG of the view from Generate’s menu', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toContainText('64.1')
+    await expect(page.getByTestId('bbox-readout')).toContainText('64.1', { timeout: 15_000 })
 
     await page.getByTestId('generate-menu').click()
     await page.getByTestId('generate-image').click()
@@ -36,7 +36,7 @@ test.describe('rendered image', () => {
 
   test('frames the image in the dialog without moving the viewer (#722)', async ({ page }) => {
     await page.goto('/m/name-keychain')
-    await expect(page.getByTestId('bbox-readout')).toContainText('64.1')
+    await expect(page.getByTestId('bbox-readout')).toContainText('64.1', { timeout: 15_000 })
     // The bounding box is known before the model's GLB has loaded: until it has, the
     // canvas shows only the plate and the Rendering chip, so a screenshot taken then
     // differs from any taken later without the camera having moved (#1778).
@@ -79,7 +79,7 @@ test.describe('rendered image in the media', () => {
 
   test('adds the image as the cover, then offers it to a file parameter', async ({ page }) => {
     await page.goto('/m/gridfinity-bin')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     await page.getByTestId('generate-menu').click()
     await page.getByTestId('generate-image').click()

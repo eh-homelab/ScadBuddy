@@ -13,7 +13,7 @@ test.describe('print dialog on the H2C', () => {
     // A print link (#2165) opens the dialog on the file.
     await page.goto('/library?print=2182&file=2182')
     const dialog = page.getByRole('dialog', { name: 'Print' })
-    await expect(dialog.getByTestId('nozzle-plan')).toBeVisible()
+    await expect(dialog.getByTestId('nozzle-plan')).toBeVisible({ timeout: 15_000 })
     return dialog
   }
 

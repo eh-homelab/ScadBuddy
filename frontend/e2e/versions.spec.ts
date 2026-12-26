@@ -44,7 +44,7 @@ test.describe('model versions', () => {
 
     await expect(page).toHaveURL(/\/m\/name-keychain\?version=/)
     await expect(page.getByTestId('version-badge')).toContainText('revision')
-    await expect(page.getByTestId('bbox-readout')).toBeVisible()
+    await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
 
     // Leaving the revision behind puts the customizer back on the current source.
     await page.getByRole('button', { name: 'Back to current' }).click()

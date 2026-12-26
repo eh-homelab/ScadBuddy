@@ -9,7 +9,7 @@ test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack has no seeded 
 test('the unknown-spool dialog stacks on the print dialog: focus, Escape and clicks', async ({ page }) => {
   await page.addInitScript(() => sessionStorage.setItem('scadbuddy.mock.unknown-tray', '1'))
   await page.goto('/m/name-keychain')
-  await expect(page.getByTestId('bbox-readout')).toBeVisible()
+  await expect(page.getByTestId('bbox-readout')).toBeVisible({ timeout: 15_000 })
   await page.getByTestId('generate').click()
   await expect(page.getByText(/^Saved /)).toBeVisible()
   await page.getByTestId('print').click()

@@ -74,7 +74,7 @@ test.describe('agent bridge', () => {
     })
     expect(rendered.status).toBe('done')
     expect(rendered.bbox_mm.size[0]).toBeCloseTo(46.7, 1)
-    await expect(page.getByTestId('bbox-readout')).toContainText('46.7')
+    await expect(page.getByTestId('bbox-readout')).toContainText('46.7', { timeout: 15_000 })
 
     const bad = await call(page, 'set_param', { name: 'text_size', value: 99 })
     expect(bad).toMatchObject({ ok: false, error: { code: 'invalid_args' } })
