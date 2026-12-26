@@ -18,8 +18,7 @@ FONT_INSTALL_TIMEOUT = timedelta(minutes=5)
 #: All of an install's attempts, with the waits between them (`googlefonts.py`
 #: ``RETRY_AFTER_MAX``). With the run's ``CANCEL_GRACE`` (`workflows/operation_activities.py`)
 #: and the reconciler's ``LOST_RUN_INTERVAL`` (``main.py``) the install must end within the
-#: browser's ``operationFollowMs`` (frontend ``client.ts``): change them together
-#: (``test_an_install_ends_within_the_browsers_follow``).
+#: browser's ``operationFollowMs`` (frontend ``client.ts``): change them together.
 FONT_INSTALL_TOTAL = timedelta(minutes=15)
 
 
