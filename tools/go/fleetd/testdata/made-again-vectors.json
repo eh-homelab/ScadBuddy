@@ -1,0 +1,62 @@
+{
+  "about": "What fleetd leaves out of a session's walked dirs because it can be made again (internal/discover/checkout.go), and which of it the session page hides (frontend/src/components/fleet/session/sessionView.ts madeAgain). `files` is each file's content by its path in the session. `uploaded` is the ones fleetd uploads. `listed` is the ones fleetd leaves out and the page still lists when an older fleetd uploaded them, because their paths alone do not say what they are.",
+  "cases": [
+    {
+      "name": "a package dir in a scratchpad or a task dir",
+      "files": {
+        "scratchpad/app/index.js": "mine",
+        "scratchpad/app/node_modules/left-pad/index.js": "theirs",
+        "scratchpad/venv/lib/site-packages/x.py": "theirs",
+        "scratchpad/__pycache__/x.pyc": "built",
+        "scratchpad/my_node_modules/x.js": "mine",
+        "scratchpad/notes/node_modules": "a file",
+        "tasks/node_modules/x.js": "theirs",
+        "tasks/__pycache__/x.pyc": "built"
+      },
+      "uploaded": ["scratchpad/app/index.js", "scratchpad/my_node_modules/x.js", "scratchpad/notes/node_modules"],
+      "listed": []
+    },
+    {
+      "name": "a dir that Claude Code or a person filled, of which only a node_modules is left out",
+      "files": {
+        "uploads/c/node_modules/x.js": "theirs",
+        "uploads/c/site-packages/x.py": "given",
+        "uploads/c/target/.rustc_info.json": "{}",
+        "uploads/c/target/debug/app": "given",
+        "tool-results/node_modules/x.js": "theirs",
+        "tool-results/__pycache__/x.pyc": "given"
+      },
+      "uploaded": [
+        "uploads/c/site-packages/x.py",
+        "uploads/c/target/.rustc_info.json",
+        "uploads/c/target/debug/app",
+        "tool-results/__pycache__/x.pyc"
+      ],
+      "listed": []
+    },
+    {
+      "name": "a cache, whose tag only its content tells from any other file of that name",
+      "files": {
+        "scratchpad/out/CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n# a cache",
+        "scratchpad/out/debug/app": "built",
+        "scratchpad/fake/CACHEDIR.TAG": "no signature",
+        "scratchpad/fake/mine": "mine"
+      },
+      "uploaded": ["scratchpad/fake/CACHEDIR.TAG", "scratchpad/fake/mine"],
+      "listed": ["scratchpad/out/CACHEDIR.TAG", "scratchpad/out/debug/app"]
+    },
+    {
+      "name": "a cargo target dir",
+      "files": {
+        "scratchpad/rs/main.rs": "mine",
+        "scratchpad/rs/target/.rustc_info.json": "{}",
+        "scratchpad/rs/target/debug/app": "built",
+        "scratchpad/target/mine": "mine",
+        "scratchpad/mixed/.rustc_info.json": "{}",
+        "scratchpad/mixed/mine": "mine"
+      },
+      "uploaded": ["scratchpad/rs/main.rs", "scratchpad/target/mine", "scratchpad/mixed/.rustc_info.json", "scratchpad/mixed/mine"],
+      "listed": []
+    }
+  ]
+}

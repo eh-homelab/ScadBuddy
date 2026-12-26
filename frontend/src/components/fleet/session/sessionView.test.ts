@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from '../../../api/fleetSession'
 import { githubRepo, groupTouches, isTextFile, lineDiff, madeAgain, threadOf } from './sessionView'
@@ -85,29 +86,15 @@ describe('madeAgain', () => {
     return paths.filter((path) => !left.has(path))
   }
 
-  it('is a file under a package dir at any depth', () => {
-    expect(
-      kept(
-        'scratchpad/node_modules/left-pad/index.js',
-        'scratchpad/venv/lib/site-packages/x.py',
-        'scratchpad/__pycache__/x.pyc',
-        'scratchpad/node_modules',
-        'scratchpad/my_node_modules/x.js',
-      ),
-    ).toEqual(['scratchpad/node_modules', 'scratchpad/my_node_modules/x.js'])
-  })
+  // fleetd's own test runs the same vectors (`tools/go/fleetd/internal/discover/made_again_vectors_test.go`).
+  const { cases } = JSON.parse(readFileSync(`${import.meta.dirname}/../../../../../tools/go/fleetd/testdata/made-again-vectors.json`, 'utf8')) as {
+    cases: { name: string; files: Record<string, string>; uploaded: string[]; listed: string[] }[]
+  }
 
-  it('is a file in a cache or a cargo target, but never the whole scratchpad', () => {
-    expect(
-      kept(
-        'scratchpad/CACHEDIR.TAG',
-        'scratchpad/out/CACHEDIR.TAG',
-        'scratchpad/out/debug/app',
-        'scratchpad/rs/target/.rustc_info.json',
-        'scratchpad/rs/target/debug/app',
-        'scratchpad/rs/main.rs',
-      ),
-    ).toEqual(['scratchpad/CACHEDIR.TAG', 'scratchpad/rs/main.rs'])
+  it.each(cases)('hides what fleetd leaves out, where the paths say it, and nothing it uploads: $name', ({ files, uploaded, listed }) => {
+    const all = Object.keys(files)
+    expect(kept(...all)).toEqual(all.filter((path) => uploaded.includes(path) || listed.includes(path)))
+    expect(kept(...uploaded)).toEqual(uploaded)
   })
 
   it('is a file in an unpacked Zig release, but not in a checkout of its repo', () => {
@@ -139,9 +126,5 @@ describe('madeAgain', () => {
       'scratchpad/repo/vendor/modules.txt',
       'scratchpad/repo/vendor/github.com/a/b/patched.go',
     ])
-  })
-
-  it("keeps a person's uploads, but for node_modules", () => {
-    expect(kept('uploads/c/CACHEDIR.TAG', 'uploads/c/x', 'uploads/c/node_modules/x.js')).toEqual(['uploads/c/CACHEDIR.TAG', 'uploads/c/x'])
   })
 })
