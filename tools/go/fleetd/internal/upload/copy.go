@@ -15,7 +15,7 @@ import (
 // The copies (#11769): a session's scratchpad and task files are under the tmp root, and can be deleted
 // before core took them. While core cannot take uploads (its setting does not read, or a pass failed or
 // met an overloaded core), the queue keeps the bytes of the small ones that wait. While core's setting is
-// off it keeps none. A copy goes with its file's row: once core holds the file, or its session is swept.
+// off, or was when it was last read, it keeps none. A copy goes with its file's row: once core holds the file, or its session is swept.
 // When a scan lists the file no more, the copy stands in for it (withCopies), so it is sent as the file
 // would be: in its order, and within its limits.
 
@@ -88,7 +88,7 @@ func stampOfFile(f discover.File) stamp { return stamp{size: f.Size, mtime: f.Mo
 // live sessions' and the newest first, until the copies are Options.CopyTotal. A copy whose file changed is
 // made again.
 func (u *Uploader) keepCopies(files []discover.File) {
-	if u.store == nil || u.o.CopyRoot == "" {
+	if u.store == nil || u.o.CopyRoot == "" || !u.wanted {
 		return
 	}
 	var todo []discover.File
@@ -194,11 +194,24 @@ func (u *Uploader) dropCopy(k string) {
 	}
 }
 
-func (u *Uploader) dropCopies() {
+// wants keeps whether core's setting is on, for the runs that cannot read it too. Once it is off the copies
+// are dropped.
+func (u *Uploader) wants(on bool) {
+	if u.wanted != on {
+		u.wanted = on
+		if u.store != nil {
+			u.wroteStore(u.store.setUploadsOn(on))
+		}
+	}
+	if on || len(u.copies) == 0 {
+		return
+	}
 	for k := range maps.Clone(u.copies) {
 		u.dropCopy(k)
 	}
-	u.flush()
+	if u.flush() {
+		u.wroteStore(u.store.checkpoint())
+	}
 }
 
 // fromCopy is the copy of f, which is gone from its path, unless core holds it or refused it.

@@ -94,6 +94,7 @@ from scadbuddy.bambuddy.filaments import (
 from scadbuddy.bambuddy.follow import MAX_AGE
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, RackAlgorithm
 from scadbuddy.bambuddy.output_reader import LocalOutputs, OutputNaming, invalid_meta
+from scadbuddy.bambuddy.pictures import scadbuddy_picture
 from scadbuddy.bambuddy.preview import (
     TOOLPATH_HEADERS,
     PreviewStarted,
@@ -101,7 +102,7 @@ from scadbuddy.bambuddy.preview import (
     read_preview,
     read_toolpath,
 )
-from scadbuddy.bambuddy.print_links import JobMatches, PrintLinkStore
+from scadbuddy.bambuddy.print_links import JobMatches, PrintLinkStore, ScadBuddyJob
 from scadbuddy.bambuddy.print_run import (
     NATIVE_SLICER_UNAVAILABLE,
     PROCESS_VALUES_QUERY,
@@ -154,6 +155,7 @@ from scadbuddy.bambuddy.projects import (
 from scadbuddy.bambuddy.runs import (
     UNEXPECTED_DETAIL,
     PrintRun,
+    WaitingRow,
     failure_of,
     given_run,
     newest_failure,
@@ -931,6 +933,20 @@ async def _scadbuddy_jobs(
         return JobMatches()
 
 
+def _run_control(run: PrintRun, fresh: object, state: object = None) -> LanRunControl | None:
+    """``run``'s controls by its printer's state: ``fresh``, the stored report's
+    (`_report_state`), else ``state``, another read's."""
+    # A queued run waits for a print only while one runs (#6871).
+    now = state if fresh is None else fresh
+    control = lan_control(run, printing_now(now), idle_now(now))
+    if control is None or fresh is not None:
+        return control
+    # With no fresh report the refusal reads the run alone, and so does the offer.
+    alone = lan_control(run)
+    assert alone is not None  # the same run, read with no printer state
+    return control.model_copy(update={"awaiting_clear": alone.awaiting_clear})
+
+
 async def _lan_controls(
     runs: PrintCommands, printers: Printers, cards: PrintersNow
 ) -> dict[str, LanRunControl]:
@@ -957,18 +973,9 @@ async def _lan_controls(
     states = {card.id: card.state for card in cards.printers if card.path == "bambuddy"}
     controls: dict[str, LanRunControl] = {}
     for printer, run in waiting.items():
-        # A queued run waits for a print only while one runs (#6871).
-        fresh = _report_state(reports.get(printer), now)
-        state = states.get(printer) if fresh is None else fresh
-        control = lan_control(run, printing_now(state), idle_now(state))
-        if control is None:
-            continue
-        if fresh is None:
-            # With no fresh report the refusal reads the run alone, and so does the offer.
-            alone = lan_control(run)
-            assert alone is not None  # the same run, read with no printer state
-            control = control.model_copy(update={"awaiting_clear": alone.awaiting_clear})
-        controls[printer] = control
+        control = _run_control(run, _report_state(reports.get(printer), now), states.get(printer))
+        if control is not None:
+            controls[printer] = control
     # A queued run's place is counted now, as the progress counts it (#8908), each printer's
     # at once; `live_place` never raises.
     queued = [printer for printer, control in controls.items() if control.queued]
@@ -1382,6 +1389,89 @@ async def follow_run(runs: PrintCommands, workflow_id: str, update_id: str) -> P
     except (TemporalRefusedError, TemporalUnavailableError) as error:
         raise _temporal_problem(error) from None
     return await _shown(runs, _answered(answer))
+
+
+class WaitingPrint(BaseModel):
+    """A native run with prints still to start, as History lists it (#11777)."""
+
+    #: What it waits for, how many prints wait, and what a person can do about them.
+    control: LanRunControl
+    #: What the run prints: the output's name or the library file's. ``None`` when
+    #: ScadBuddy has none (a file of Bambuddy's library, or one deleted since).
+    name: str | None
+    output_id: str | None
+    library_file_id: int | None
+    #: The output's template; ``None`` for a library file.
+    slug: str | None
+    #: ScadBuddy's picture of the next plate to print (`bambuddy/pictures.py`).
+    picture: str | None
+    #: The registry printer it waits on; ``None`` when it was deleted since.
+    printer: str | None
+    printer_name: str | None
+    created_at: datetime
+
+
+def _waiting_picture(run: PrintRun, subject: PrintSubject) -> str | None:
+    result = run.result
+    assert result is not None and result.lan_waiting  # `waiting_prints` lists no other
+    return scadbuddy_picture(
+        ScadBuddyJob(
+            subject=subject.key,
+            output_id=subject.output_id,
+            library_file_id=subject.file_id,
+            matched_by="lan_start",
+            # The run's sliced file is its first plate's.
+            sliced_library_file_id=None if result.lan else result.sliced_library_file_id,
+        ),
+        result.lan_waiting[0],
+    )
+
+
+# Before `/runs/{run_id}`, which would take `waiting` for a run id.
+@router.get(
+    "/runs/waiting",
+    response_model=list[WaitingPrint],
+    summary="The prints ScadBuddy has still to start",
+)
+async def get_waiting_prints(runs: PrintRunsDep, printers: PrintersDep) -> list[WaitingPrint]:
+    """Every native run with prints still to start (#11777): it waits for a spool, for a
+    busy printer, for a clear plate, or to be told it may print without supports. By
+    printer, each printer's oldest first. Read from ScadBuddy's own records and the
+    printers' stored reports: neither Bambuddy nor a printer is asked. Bambuddy's queue
+    is ``/farm/queue``. Stop a run's waiting prints with
+    ``POST /print/runs/{run_id}/stop``."""
+    rows = await runs.store.waiting_prints()
+    try:
+        reports = await asyncio.to_thread(printers.reports.all) if rows else {}
+    except DATABASE_ERRORS:
+        logger.warning("printer reports unreadable; the waiting prints read their runs alone")
+        reports = {}
+    now = datetime.now(UTC)
+
+    async def shown(row: WaitingRow) -> WaitingPrint | None:
+        run = row.run
+        report = reports.get(run.printer) if run.printer is not None else None
+        control = _run_control(run, _report_state(report, now))
+        if control is None:
+            return None
+        if control.queued:
+            place = await live_place(runs.store.queue_place, run)
+            control = control.model_copy(update={"queue_place": place})
+        subject = PrintSubject.parse(run.subject)
+        return WaitingPrint(
+            control=control,
+            name=row.name,
+            output_id=subject.output_id,
+            library_file_id=subject.file_id,
+            slug=row.slug,
+            picture=_waiting_picture(run, subject),
+            printer=run.printer,
+            printer_name=row.printer_name,
+            created_at=run.created_at,
+        )
+
+    listed = await asyncio.gather(*(shown(row) for row in rows))
+    return [waiting for waiting in listed if waiting is not None]
 
 
 @router.get(

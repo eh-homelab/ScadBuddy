@@ -39,6 +39,9 @@ The app logs each read under the logcat tag `ScadBuddyNfc`.
 
 ## Phone checks
 
+The toolbar (#11785): "Printers" shows each printer's state, its "Open" goes to that printer's
+page, and Back returns, in the end to the scan page.
+
 With the app installed and paired, and the app behind:
 
 ```bash
@@ -189,7 +192,9 @@ That stays until a release key signs every build (the #8376 follow-up).
 
 - `MainPage.xaml.cs`: loads the set ScadBuddy address, and runs pairing links (from the
   browser, or a tap link on its own page): it asks "Pair this phone?", then
-  `DeviceLink.Pair` claims the code.
+  `DeviceLink.Pair` claims the code. The toolbar's "Printers" opens the web's printer status
+  page (`DeepLink.PrintersPage`, #11785) in the same web view: a Gooey page
+  (`tools/go/gooeypages`) needs nothing in the app. Server and Telemetry are in the menu.
 - `DeepLink.cs`: `scadbuddy://pair?url=<claim address>` (#8244; it replaced #8157's
   `scadbuddy://scan`). Its pure part (which links are accepted, `OriginOf`, the pairing
   question, and `OpensInApp`: whether an http(s) link opens in the web view) is

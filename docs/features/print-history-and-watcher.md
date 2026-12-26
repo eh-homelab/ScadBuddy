@@ -3,9 +3,10 @@
 ## What it does
 
 History (`/history`, the nav item "History") is one list in two parts: Happening (what
-prints now, then what waits in the queue) and Happened (the finished prints, newest first;
+prints now, then what waits in Bambuddy's queue, then ScadBuddy's own prints that wait to start) and Happened (the finished prints, newest first;
 `liveJobs.ts` `historyParts`), with each print's photos, videos and timelapse. A model's
-Prints tab shows the same parts for that model: its printing jobs, but not the queue. A print's page is
+Prints tab shows the same parts for that model: its printing jobs and waiting prints, but not
+Bambuddy's queue. A print's page is
 `/history/<archive id>` and a queue item's `/history/queue/<item id>`; an old `/prints…`
 address redirects there with its path, query and hash (`frontend/src/pages/movedPrints.tsx`). A print ScadBuddy did not start can be linked to a model or to a
 file of ScadBuddy's own library by hand (**Import print**, `backend/scadbuddy/api/print_imports.py:101`), and the print watcher does it with no user step for prints
@@ -13,6 +14,14 @@ seen on Bambuddy or on LAN-only printers. Print again opens the print dialog on 
 print's own sliced file, else on its output or library file, seeded with that print's
 printer, plate, spools, options and slicer settings (`PrintDetail.print_again`, #9480), and
 runs a print run like every other print.
+
+A print over the LAN that has not started has its own row (#11777,
+`frontend/src/components/prints/WaitingPrintItem.tsx`): the print, its printer, what it waits
+for (a spool, a busy printer, a clear plate, an answer about supports), and the run's controls
+(`LanRunControls`), which stop what has not started. The rows come from
+`GET /api/v1/print/runs/waiting` (`backend/scadbuddy/api/printing.py` `get_waiting_prints`),
+which reads ScadBuddy's records and the printers' stored reports, so they show with no press of
+"Show Bambuddy's queue". A model's Prints tab lists that model's. A filter hides them.
 
 **Group by** (None, Same file, Family; `?group=file|family`, remembered in
 `scadbuddy.prints.group`, #9561) stacks Happened while Happening stays flat. Same file is

@@ -43,7 +43,9 @@ function heldOffer(tray: ReturnType<typeof seedUnknownTray>, number = 11, reply?
   const held = new Promise<void>((resolve) => (answer = resolve))
   let reads = 0
   server.use(
-    http.get(`/api/v1/filament/spools/${offer.spool.id}`, async () => {
+    http.get(`/api/v1/filament/spools/${offer.spool.id}`, async ({ request }) => {
+      // The dialog shows no price, and the server can take seconds to give them (#11793).
+      expect(new URL(request.url).searchParams.get('prices')).toBe('false')
       reads += 1
       await held
       return reply?.()
@@ -164,6 +166,24 @@ describe('useUnknownSpoolDialog (#7143)', () => {
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
     expect(screen.getByRole('radio', { name: /^S-9\b/ })).toBeChecked()
     expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-9')
+  })
+
+  it('keeps the spool the person named by its code while the offered one was read (#11826)', async () => {
+    const tray = seedUnknownTray()
+    const { offer, reads, answer } = heldOffer(tray)
+    const { user } = renderPage(<Host items={needsYouItems([], null, [], [tray], [], [], [], [], [], [], [offer])} refresh={vi.fn()} tray={tray} />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    await waitFor(() => expect(reads()).toBe(1))
+    await user.click(await screen.findByRole('radio', { name: 'Scan a label, barcode or tag' }))
+    await user.type(screen.getByLabelText('Spool code'), 'S-9{Enter}')
+    await waitFor(() => expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-9'))
+    expect(screen.getByRole('radio', { name: /^S-11 Loading…/ })).not.toBeChecked()
+    answer()
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    // A late read that took the choice back would fill it in after one more read, of the empty weights.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-9')
+    expect(screen.getByRole('radio', { name: /^S-11\b/ })).not.toBeChecked()
   })
 
   it('is as for any tray once the offered spool could not be read: it is a candidate that is not picked (#11792)', async () => {
