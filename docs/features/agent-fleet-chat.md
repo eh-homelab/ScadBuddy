@@ -93,6 +93,22 @@ input. The setting `person_routes_also_allow` must name `delegated`, the action'
 who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). No tool
 reads or changes a login, a grant or a setting.
 
+### Remote Control in a machine's folders
+
+"Remote Control" on a machine's row ([#11754](https://github.com/eh-homelab/ScadBuddy/issues/11754),
+`components/fleet/RemoteFoldersControl.tsx`) lists the folders in which the machine's fleetd keeps a `claude
+remote-control` server running, so that sessions can be started there from claude.ai. A person adds one of the
+machine's known folders and picks where new sessions work: in the folder, or each in a git worktree of its own.
+It takes the rules of "New session" (`fleet_tmux_spawn`, and the machine's person); a removal needs no setting.
+
+- fleetd starts a server that stopped again. It leaves alone one that a person started in the same folder, and
+  starts its own once that one stops.
+- It answers no prompt. When Claude Code asks whether to trust the folder, or to turn on Remote Control, the page
+  says so with the `tmux attach` line to run on the machine.
+- When the machine's login changes, it waits until every session of a server is idle, restarts the server under
+  the new account, and opens those sessions again. Each keeps its history and gets a new claude.ai link.
+- A removed folder loses its server once the sessions are idle.
+
 ### The Fleet page's session list
 
 The list (`frontend/src/pages/FleetPage.tsx`, `components/fleet/SessionRow.tsx`; the rules are
