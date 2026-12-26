@@ -2,20 +2,20 @@
 name: Build Image
 
 # Publishes ghcr.io/eh-homelab/scadbuddy for the cluster to pull, the AI
-# agent sidecar as ghcr.io/eh-homelab/scadbuddy-agent (the `agent` job below),
+# agent sidecar as ghcr.io/eh-homelab/scadbuddy-agent (the `agent` entry below),
 # the durable sessions sidecar as ghcr.io/eh-homelab/scadbuddy-agent-durable
-# (the `agent-durable` job, #1056), the slicer worker as
-# ghcr.io/eh-homelab/scadbuddy-slicer (the `slicer` job, #3821), the API in
-# Go as ghcr.io/eh-homelab/scadbuddy-core (the `core` job, #7667), the
+# (the `agent-durable` entry, #1056), the slicer worker as
+# ghcr.io/eh-homelab/scadbuddy-slicer (the `slicer` entry, #3821), the API in
+# Go as ghcr.io/eh-homelab/scadbuddy-core (the `core` entry, #7667), the
 # sessions' shell sandbox as ghcr.io/eh-homelab/scadbuddy-sandbox (the
-# `sandbox` job, #5864), the profile-fetch worker as
-# ghcr.io/eh-homelab/scadbuddy-profile-fetch (the `profile-fetch` job, #6625),
+# `sandbox` entry, #5864), the profile-fetch worker as
+# ghcr.io/eh-homelab/scadbuddy-profile-fetch (the `profile-fetch` entry, #6625),
 # the agent's Playwright MCP browser as
-# ghcr.io/eh-homelab/scadbuddy-playwright-mcp (the `playwright-mcp` job, #7027),
+# ghcr.io/eh-homelab/scadbuddy-playwright-mcp (the `playwright-mcp` entry, #7027),
 # the printer camera relay, recorder and live edge as
 # ghcr.io/eh-homelab/scadbuddy-camera-relay, ghcr.io/eh-homelab/scadbuddy-camera-recorder
-# and ghcr.io/eh-homelab/scadbuddy-camera-edge (the `camera` job, #7328, #7330), and the
-# label print server as ghcr.io/eh-homelab/scadbuddy-cups (the `cups` job, #7807).
+# and ghcr.io/eh-homelab/scadbuddy-camera-edge (the `camera-*` entries, #7328, #7330), and the
+# label print server as ghcr.io/eh-homelab/scadbuddy-cups (the `cups` entry, #7807).
 #
 # THE PACKAGE MUST BE PUBLIC. Nodes on the target cluster pull ghcr.io through
 # an ANONYMOUS Nexus proxy (`ghcr-proxy`), so a per-pod imagePullSecret
@@ -70,13 +70,217 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build and push (amd64)
+  publish:
+    # One job per image, with the same name and the same steps. An image's own
+    # settings and what to know about it are in its entry under `include`.
+    name: Build and push ${{ matrix.job && format('{0} ', matrix.job) }}(amd64)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.timeout }}
+    # Only a failure of the API's image fails the workflow, and deploy-main.yml deploys
+    # only after a run that succeeded. A first publish of a new package starts private (see
+    # the header), so it must not hold back a deploy that does not use it yet.
+    # deploy.reusable.yml decides image by image what a missing one means: for the agent
+    # and agent-durable it stops the deploy, for the others it keeps the pin that clusters
+    # has and warns.
+    continue-on-error: ${{ matrix.image != 'scadbuddy' }}
     permissions:
       contents: read
       packages: write
+    env:
+      # The deploy pipeline takes the first 7 characters of the commit for `sha-<short>`.
+      DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
+    strategy:
+      fail-fast: false
+      # Each entry has:
+      #   job          the name in the job's title; empty for the API's image
+      #   image        ghcr.io/eh-homelab/<image>
+      #   target       the Dockerfile's stage. Named also for the last one, so that a stage
+      #                added below it does not become the published image.
+      #   labels       the image's own labels
+      #   cache-from   `type=gha` works because this is a GitHub-hosted runner; the Actions
+      #   cache-to     cache fails outright on the self-hosted pools (ci.yml's header).
+      #                What the default branch writes, pull requests can read. The repo's
+      #                Actions cache is at its ceiling (#743), so most scopes are written
+      #                at mode=min.
+      matrix:
+        include:
+          # The API: FastAPI, the web app and OpenSCAD. mode=max keeps the stages between,
+          # which is what makes the frontend and dependency layers survive between runs.
+          - image: scadbuddy
+            target: runtime
+            timeout: 90
+            labels: |
+              org.opencontainers.image.title=ScadBuddy
+              org.opencontainers.image.description=Self-hosted OpenSCAD customizer for Bambuddy
+              org.opencontainers.image.licenses=Apache-2.0
+            cache-from: type=gha
+            cache-to: type=gha,mode=max
+
+          # The AI agent (#261, docs/superpowers/specs/2026-09-27-ai-integration-design.md
+          # §4.1), a second container in the ScadBuddy pod. Its build runs the Dockerfile's
+          # Claude Code check (check-cli-version.js) against the bundled binary. ci.yml's
+          # `agent` job reads this scope, so pull requests start from main's layers.
+          - job: agent
+            image: scadbuddy-agent
+            target: agent
+            timeout: 45
+            labels: |
+              org.opencontainers.image.title=ScadBuddy agent
+              org.opencontainers.image.description=AI agent service sidecar for ScadBuddy
+            cache-from: type=gha,scope=agent
+            cache-to: type=gha,scope=agent,mode=max
+
+          # The durable sessions worker (#1056, spec 2026-10-01 §6.3a), in a Deployment of its
+          # own. ci.yml's `agent-durable` job reads and writes this scope too.
+          - job: agent-durable
+            image: scadbuddy-agent-durable
+            target: agent-durable
+            timeout: 60
+            labels: |
+              org.opencontainers.image.title=ScadBuddy agent-durable
+              org.opencontainers.image.description=Durable agent sessions worker sidecar for ScadBuddy
+            cache-from: type=gha,scope=agent-durable
+            cache-to: type=gha,scope=agent-durable,mode=min
+
+          # A session's Bash and PowerShell sandbox and its egress proxy (#5864). The agent
+          # worker creates one pod of it per session (SCADBUDDY_SANDBOX_IMAGE,
+          # agent/src/sandbox/pods.ts), and eh-homelab/clusters runs its egress role as a
+          # Deployment. It builds on the agent's stages, so it reads the `agent` scope and
+          # writes only its own final stage.
+          - job: sandbox
+            image: scadbuddy-sandbox
+            target: sandbox
+            timeout: 60
+            labels: |
+              org.opencontainers.image.title=ScadBuddy sandbox
+              org.opencontainers.image.description=A ScadBuddy session's Bash and PowerShell sandbox, and its egress proxy
+            cache-from: |
+              type=gha,scope=agent
+              type=gha,scope=sandbox
+            cache-to: type=gha,scope=sandbox,mode=min
+
+          # The agent's browser (#7027): @playwright/mcp, with each MCP session's context
+          # built from the X-ScadBuddy-Browser header (workers/playwright-mcp), for
+          # eh-homelab/clusters' Playwright MCP Deployment. ci.yml's `agent` job reads this
+          # scope.
+          - job: playwright-mcp
+            image: scadbuddy-playwright-mcp
+            target: playwright-mcp
+            timeout: 60
+            labels: |
+              org.opencontainers.image.title=ScadBuddy Playwright MCP
+              org.opencontainers.image.description=The ScadBuddy agent's browser: Playwright MCP with per-session user agent, viewport and locale
+            cache-from: type=gha,scope=playwright-mcp
+            cache-to: type=gha,scope=playwright-mcp,mode=min
+
+          # The slicer worker (#3821, spec 2026-10-16 §7; README.md, "Slicer worker"): the
+          # Rust queue worker with the pinned Bambu Studio CLI, which its build checks with
+          # `scadbuddy-slicer --check-cli`.
+          #
+          # A GHCR registry cache (#4059): mode=max keeps the `slicer-build` stage's
+          # cargo-chef dependency layer, which the full Actions cache cannot hold (#743).
+          # This entry is the cache's only writer; ci.yml's `slicer-image` job and
+          # hot-path-e2e.yml only read it, with no login, because the package is public.
+          # `ignore-error` keeps a failed cache write from failing the publish.
+          - job: slicer
+            image: scadbuddy-slicer
+            target: slicer
+            timeout: 45
+            labels: |
+              org.opencontainers.image.title=ScadBuddy slicer
+              org.opencontainers.image.description=Bambu Studio slicer worker for ScadBuddy
+            cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-slicer:buildcache
+            cache-to: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-slicer:buildcache,mode=max,ignore-error=true
+
+          # The API in Go (#7667), the `core` container in the API's pod: its own Dockerfile,
+          # with the repo root as context. It is built here and not in build-go-image.yml, so
+          # that every main build has a core image with the same tags as the others, which
+          # deploy.reusable.yml pins beside the API, and only one workflow writes each
+          # `sha-<short>` tag. Its Dockerfile takes no version.
+          - job: core
+            image: scadbuddy-core
+            file: tools/go/core/Dockerfile
+            timeout: 30
+            labels: |
+              org.opencontainers.image.title=ScadBuddy core
+              org.opencontainers.image.description=ScadBuddy's API in Go
+            cache-from: type=gha,scope=core
+            cache-to: type=gha,scope=core,mode=min
+
+          # The profile-fetch worker and browser service (#6625, #6780; plan
+          # 2026-11-18-profile-fetch-worker.md Decision 4; README.md, "Profile-fetch
+          # worker"): Playwright's Chromium under Xvfb, run as two Deployments. Its build
+          # checks that the worker imports no Postgres code and that the full Chromium is
+          # there.
+          #
+          # A GHCR registry cache, as the slicer's: mode=max keeps the `profile-fetch-venv`
+          # stage. A rebuilt venv has other bytes (its bytecode holds file times), so without
+          # that stage each publish would give the nodes a new layer of Python packages. This
+          # entry is the cache's only writer; ci.yml's `profile-fetch-image` job only reads it.
+          - job: profile-fetch
+            image: scadbuddy-profile-fetch
+            target: profile-fetch
+            timeout: 45
+            labels: |
+              org.opencontainers.image.title=ScadBuddy profile-fetch
+              org.opencontainers.image.description=3dfilamentprofiles.com profile-fetch worker for ScadBuddy
+            cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
+            cache-to: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache,mode=max,ignore-error=true
+
+          # The printer camera relay, recorder and live edge (#7328, #7330,
+          # docs/features/printer-cameras.md): each is the controller plus the pinned MediaMTX
+          # and curl, and each pod runs its image twice, as MediaMTX and as the controller
+          # (README.md, "Printer cameras"); the edge pod also runs it as its MJPEG server
+          # (#10736). The build checks MediaMTX's version and that the controller imports no
+          # Postgres code.
+          #
+          # One cache scope for the three, which ci.yml's `camera-image` job reads and writes
+          # too. Only the relay writes it here: a second write would replace the relay's
+          # entry. The recorder and the edge build the `camera` stage that the relay caches,
+          # plus layers of their own, which they build again each run.
+          - job: camera-relay
+            image: scadbuddy-camera-relay
+            target: camera-relay
+            camera: relay
+            timeout: 30
+            labels: |
+              org.opencontainers.image.title=ScadBuddy camera-relay
+              org.opencontainers.image.description=Printer camera relay for ScadBuddy (MediaMTX and its controller)
+            cache-from: type=gha,scope=camera
+            cache-to: type=gha,scope=camera,mode=min
+          - job: camera-recorder
+            image: scadbuddy-camera-recorder
+            target: camera-recorder
+            camera: recorder
+            timeout: 30
+            labels: |
+              org.opencontainers.image.title=ScadBuddy camera-recorder
+              org.opencontainers.image.description=Printer camera recorder for ScadBuddy (MediaMTX and its controller)
+            cache-from: type=gha,scope=camera
+          - job: camera-edge
+            image: scadbuddy-camera-edge
+            target: camera-edge
+            camera: edge
+            timeout: 30
+            labels: |
+              org.opencontainers.image.title=ScadBuddy camera-edge
+              org.opencontainers.image.description=Printer camera edge for ScadBuddy (MediaMTX and its controller)
+            cache-from: type=gha,scope=camera
+
+          # The label print server (deploy/cups/README.md): CUPS with the Zebra ZPL driver,
+          # which its build checks. A default-branch build whose image inputs changed also
+          # gets the next `1.0.N` (.github/scripts/cups-version.sh), which Renovate in
+          # eh-homelab/clusters follows. A ScadBuddy release gives this image no version tag:
+          # `X.Y.Z` would outrank `1.0.N`.
+          - job: cups
+            image: scadbuddy-cups
+            target: cups
+            timeout: 30
+            labels: |
+              org.opencontainers.image.title=ScadBuddy cups
+              org.opencontainers.image.description=CUPS label print server for ScadBuddy (Zebra ZPL)
+            cache-from: type=gha,scope=cups
+            cache-to: type=gha,scope=cups,mode=min
     # No job outputs on purpose: the only downstream consumer, deploy-main.yml,
     # is triggered by `workflow_run`, which cannot read another run's outputs.
     # It re-derives `sha-<short>` from the run's head_sha under the 7-character
@@ -86,60 +290,46 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+      # What this part of the camera runs, as a hash (#8191): deploy.reusable.yml keeps the
+      # recorder's and edge's pins while it equals the pinned image's, so a build that
+      # changed none of it restarts no camera pod.
+      - name: Hash the camera inputs
+        id: camera
+        if: matrix.camera
         env:
-          # The `sha-<short>` tag is the contract with the deploy pipeline:
-          # "Pick the deploy label" below and deploy-main.yml both take the
-          # first 7 characters of the commit. Pin the action's short length to
-          # the same 7 rather than inherit its default, and the step below
-          # asserts the two agree on every build. The variable is documented
-          # in docker/metadata-action's README ("Environment variables":
-          # "Specifies the length of the short commit SHA … Default is 7").
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy
-          # `sha-<short>` is the one tag the cluster manifests should pin to —
-          # it is immutable, unlike `main`. `main` exists for humans and for
-          # `docker run` convenience. The semver tags come from `v*` pushes.
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy
-            org.opencontainers.image.description=Self-hosted OpenSCAD customizer for Bambuddy
-            org.opencontainers.image.licenses=Apache-2.0
+          PART: ${{ matrix.camera }}
+        run: |
+          set -euo pipefail
+          hash=$(bash .github/scripts/camera-inputs.sh "$PART")
+          echo "camera-${PART} inputs: ${hash}"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
 
-      # The label the deploy pipeline pins, and what /healthz reports as
-      # `version`: `X.Y.Z` for a `vX.Y.Z` tag, `sha-<short>` for anything
-      # else. Not metadata-action's `version` output — that is the PRIMARY
-      # tag, which on the default branch is the constant `main`, so every
-      # continuous deploy would stamp the same value while clusters pinned
-      # `sha-<short>`, and the two could never be compared.
-      - name: Pick the deploy label
+      - name: Hash the inputs and pick the next version
+        id: cups
+        if: matrix.image == 'scadbuddy-cups'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_DEFAULT: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          set -euo pipefail
+          inputs=$(.github/scripts/cups-version.sh --inputs)
+          version=
+          if [ "$IS_DEFAULT" = true ]; then version=$(.github/scripts/cups-version.sh); fi
+          { echo "inputs=$inputs"; echo "version=$version"; } | tee -a "$GITHUB_OUTPUT"
+
+      # The tag the deploy pipeline pins, and what the API and the agent report as their
+      # version: `X.Y.Z` for a `vX.Y.Z` tag, `sha-<short>` for anything else. Not
+      # metadata-action's `version` output, which on the default branch is the constant
+      # `main`, so a deploy could never be compared with what clusters pins.
+      - name: Pick the deploy label and the tags
         id: label
         env:
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
-          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ${{ matrix.image }}
+          CAMERA_INPUTS: ${{ steps.camera.outputs.hash }}
+          CUPS_INPUTS: ${{ steps.cups.outputs.inputs }}
+          CUPS_VERSION: ${{ steps.cups.outputs.version }}
         run: |
           set -euo pipefail
           if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
@@ -152,178 +342,64 @@ jobs:
           else
             version="sha-${SHA:0:7}"
           fi
-          # The label must be one of the tags about to be pushed, or the
-          # deploy pipeline would look for an image that does not exist.
-          grep -qxF "ghcr.io/eh-homelab/scadbuddy:${version}" <<<"$TAGS" \
-            || { echo "::error::deploy label '$version' is not among the tags metadata-action produced:"; echo "$TAGS"; exit 1; }
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          # `runtime`, explicitly. The Dockerfile's last stage IS runtime, so
-          # this is belt and braces — but a future stage appended below it would
-          # otherwise silently become the published image.
-          target: runtime
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # Stamped into the image and reported by /healthz: the commit, and
-          # the same label the deploy pipeline pins (see "Pick the deploy
-          # label" above).
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          # `type=gha`, viable only because this is a GitHub-hosted runner —
-          # the Actions cache protocol fails outright on the eh-homelab
-          # self-hosted pools (it fails the build, it does not degrade).
-          # Mechanism unconfirmed; see ci.yml's header for the measurements
-          # either way. Writing from the default branch is what gives
-          # PRs a warm cache, since Actions cache scoping lets a PR read the
-          # default branch's entries.
-          #
-          # mode=max caches intermediate stages, which is what makes the
-          # frontend and dependency layers survive between runs. It is the
-          # biggest consumer of the repo's 10 GB Actions cache ceiling — if
-          # entries start evicting before they are reused, move this one leg to
-          # `type=registry,ref=ghcr.io/eh-homelab/scadbuddy:buildcache`, which
-          # has no ceiling and sits next to the image being pushed anyway.
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      # The digest is what a GitOps manifest should pin, and it is otherwise
-      # buried in the build log. Printed to the step summary so it can be
-      # copied straight into eh-homelab/clusters.
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-            echo
-            echo "Pin the digest in \`eh-homelab/clusters\`:"
-            echo '```'
-            echo "ghcr.io/eh-homelab/scadbuddy@${DIGEST}"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # The AI agent sidecar (#261): the Dockerfile's `agent` target, published as
-  # its own package, ghcr.io/eh-homelab/scadbuddy-agent, and deployed as a
-  # second container in the ScadBuddy pod (AI design spec §4.1,
-  # docs/superpowers/specs/2026-09-27-ai-integration-design.md). Same tag
-  # scheme as the backend image, so one `sha-<short>` names both halves of a
-  # commit.
-  #
-  # Its OWN job, and `continue-on-error`, until the cluster manifest runs the
-  # sidecar: deploy-main.yml deploys only when this whole workflow succeeds,
-  # and a first publish of a new package (which starts private — the same
-  # visibility step as the header describes) must not be able to hold back a
-  # backend deploy that does not use it yet. Drop `continue-on-error` in the
-  # change that pins this image in eh-homelab/clusters.
-  agent:
-    name: Build and push agent (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-agent
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy agent
-            org.opencontainers.image.description=AI agent service sidecar for ScadBuddy
-
-      # The same label the `build` job stamps into the API image (see "Pick the
-      # deploy label" there): `X.Y.Z` for a `vX.Y.Z` tag, `sha-<short>` otherwise.
-      # It becomes the agent's trace `service.version` (#988).
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
+          # `sha-<short>` is the one tag the cluster manifests should pin to: it never
+          # moves, unlike `main`, which is there for people.
+          tags=('type=raw,value=main,enable={{is_default_branch}}' 'type=sha,format=short,prefix=sha-')
+          labels=()
+          if [ "$IMAGE" = scadbuddy-cups ]; then
+            labels+=("io.scadbuddy.cups.inputs=$CUPS_INPUTS")
+            if [ -n "$CUPS_VERSION" ]; then tags+=("type=raw,value=$CUPS_VERSION"); fi
           else
-            version="sha-${SHA:0:7}"
+            tags+=('type=semver,pattern={{version}}' 'type=semver,pattern={{major}}.{{minor}}')
           fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          if [ -n "$CAMERA_INPUTS" ]; then labels+=("io.scadbuddy.camera.inputs=$CAMERA_INPUTS"); fi
+          {
+            echo "version=$version"
+            echo 'tags<<END_OF_TAGS'; printf '%s\n' "${tags[@]}"; echo END_OF_TAGS
+            echo 'labels<<END_OF_LABELS'; printf '%s\n' "${labels[@]}"; echo END_OF_LABELS
+          } | tee -a "$GITHUB_OUTPUT"
 
-      # The build runs the Dockerfile's Claude Code check (check-cli-version.js)
-      # against the bundled binary.
-      #
-      # `type=gha` on a hosted runner only, as above; `scope=agent` is the
-      # scope ci.yml's `agent` job reads, so PRs start from main's layers.
+      # Buildx, the sign-in, the tags, the build and the push come from
+      # WonderForgeLabs/ci-kit. toJSON makes one YAML string of a value with more lines.
       - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        id: image
+        uses: WonderForgeLabs/ci-kit/image@6e24f91d7f575ec1c0d5631b68bc82a377cd58fe # v2.7.0
         with:
-          context: .
-          target: agent
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: type=gha,scope=agent
-          cache-to: type=gha,scope=agent,mode=max
+          image: ghcr.io/eh-homelab/${{ matrix.image }}
+          config: |
+            buildx:
+              # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
+              driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+              buildkitd-config-inline: |
+                [registry."docker.io"]
+                  mirrors = ["mirror.gcr.io"]
+            metadata:
+              flavor: latest=auto
+              tags: ${{ toJSON(steps.label.outputs.tags) }}
+              labels: ${{ toJSON(format('{0}{1}', matrix.labels, steps.label.outputs.labels)) }}
+            build:
+              file: ${{ toJSON(matrix.file || 'Dockerfile') }}
+              target: ${{ toJSON(matrix.target || '') }}
+              platforms: linux/amd64
+              provenance: false
+              # The commit, and the label from the step above. /healthz reports both.
+              build-args: ${{ toJSON(matrix.target && format('SCADBUDDY_REVISION={0}{2}SCADBUDDY_VERSION={1}', github.sha, steps.label.outputs.version, fromJSON('"\n"')) || '') }}
+              cache-from: ${{ toJSON(matrix.cache-from) }}
+              cache-to: ${{ toJSON(matrix.cache-to || '') }}
 
-      - name: Report the published digest
+      # The digest is what a GitOps manifest should pin. The label must be one of the tags,
+      # or the deploy pipeline would look for an image that does not exist; cups has no
+      # `X.Y.Z` tag, and no deploy looks for one.
+      - name: Check the tags and report the digest
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ${{ steps.image.outputs.image }}
+          TAGS: ${{ steps.image.outputs.tags }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+          VERSION: ${{ steps.label.outputs.version }}
         run: |
           set -euo pipefail
           {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-agent\`"
+            echo "### Published \`$IMAGE\`"
             echo
             echo "**Digest:** \`${DIGEST}\`"
             echo
@@ -332,882 +408,6 @@ jobs:
             printf '%s\n' "$TAGS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-  # The durable sessions sidecar (#1056, spec 2026-10-01 §6.3a): the
-  # Dockerfile's `agent-durable` target, published as
-  # ghcr.io/eh-homelab/scadbuddy-agent-durable and run as a third container in
-  # the ScadBuddy pod. Same tag scheme again, so one `sha-<short>` names all
-  # three images of a commit; deploy.reusable.yml resolves its digest from that
-  # tag, as it does the agent's.
-  #
-  # `continue-on-error` for the reason the agent job has it: a first publish of
-  # a new package (private until its visibility is changed, see the header)
-  # must not hold back a backend deploy. Once clusters runs the sidecar, a
-  # failed build here still stops the deploy: deploy.reusable.yml then finds no
-  # image to pin for a manifest that names one.
-  agent-durable:
-    name: Build and push agent-durable (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-agent-durable
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy agent-durable
-            org.opencontainers.image.description=Durable agent sessions worker sidecar for ScadBuddy
-
-      # The same label as the other two jobs: `X.Y.Z` for a `vX.Y.Z` tag,
-      # `sha-<short>` otherwise.
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            version="sha-${SHA:0:7}"
-          fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      # `type=gha` on a hosted runner only, as above. Its own scope, which
-      # ci.yml's `agent-durable` job reads and writes too, at mode=min (the
-      # repo's Actions cache is at its ceiling, #743).
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          target: agent-durable
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: type=gha,scope=agent-durable
-          cache-to: type=gha,scope=agent-durable,mode=min
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-agent-durable\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # A session's Bash and PowerShell sandbox and its egress proxy (#5864): the
-  # Dockerfile's `sandbox` target, published as ghcr.io/eh-homelab/scadbuddy-sandbox.
-  # The agent worker creates one pod of it per session (SCADBUDDY_SANDBOX_IMAGE,
-  # agent/src/sandbox/pods.ts), and eh-homelab/clusters runs its egress role as a
-  # Deployment. `continue-on-error` as the agent jobs: a first publish of a new
-  # package (private until its visibility is changed, see the header) must not hold
-  # back a deploy.
-  sandbox:
-    name: Build and push sandbox (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-sandbox
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy sandbox
-            org.opencontainers.image.description=A ScadBuddy session's Bash and PowerShell sandbox, and its egress proxy
-
-      # The same label as the other jobs: `X.Y.Z` for a `vX.Y.Z` tag,
-      # `sha-<short>` otherwise.
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            version="sha-${SHA:0:7}"
-          fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      # `type=gha` on a hosted runner only, as above. It builds on the agent's
-      # stages (agent-build), so it reads the `agent` scope, and writes only its
-      # own final stage, at mode=min (the repo's Actions cache is at its
-      # ceiling, #743).
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          target: sandbox
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: |
-            type=gha,scope=agent
-            type=gha,scope=sandbox
-          cache-to: type=gha,scope=sandbox,mode=min
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-sandbox\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # The agent's Playwright MCP browser (#7027): the Dockerfile's `playwright-mcp`
-  # target, @playwright/mcp with each MCP session's context built from the
-  # X-ScadBuddy-Browser header (workers/playwright-mcp), published as
-  # ghcr.io/eh-homelab/scadbuddy-playwright-mcp for eh-homelab/clusters' Playwright
-  # MCP Deployment. `continue-on-error` as the agent jobs: a first publish of a new
-  # package (private until its visibility is changed, see the header) must not hold
-  # back a deploy.
-  playwright-mcp:
-    name: Build and push playwright-mcp (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-playwright-mcp
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy Playwright MCP
-            org.opencontainers.image.description=The ScadBuddy agent's browser: Playwright MCP with per-session user agent, viewport and locale
-
-      # The same label as the other jobs: `X.Y.Z` for a `vX.Y.Z` tag,
-      # `sha-<short>` otherwise.
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            version="sha-${SHA:0:7}"
-          fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      # `type=gha` on a hosted runner only, as above. Its own scope, at mode=min
-      # (the repo's Actions cache is at its ceiling, #743); ci.yml's `agent` job
-      # reads it.
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          target: playwright-mcp
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: type=gha,scope=playwright-mcp
-          cache-to: type=gha,scope=playwright-mcp,mode=min
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-playwright-mcp\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # The slicer worker (#3821, spec 2026-10-16 §7): the Dockerfile's `slicer`
-  # target, the Rust `slicer` queue worker with the pinned Bambu Studio CLI,
-  # published as ghcr.io/eh-homelab/scadbuddy-slicer and run as a Deployment of
-  # its own (README.md, "Slicer worker"). Same tag scheme as the other images, so
-  # one `sha-<short>` names every image of a commit.
-  #
-  # `continue-on-error` for the reason the agent jobs have it: a first publish of
-  # a new package (private until its visibility is changed, see the header) must
-  # not hold back a backend deploy. It stays after deploy.reusable.yml pins this
-  # image (#3822): a build with no slicer image keeps clusters' current slicer
-  # pin and warns, rather than failing the deploy of the others.
-  slicer:
-    name: Build and push slicer (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-slicer
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy slicer
-            org.opencontainers.image.description=Bambu Studio slicer worker for ScadBuddy
-
-      # The same label as the other jobs: `X.Y.Z` for a `vX.Y.Z` tag,
-      # `sha-<short>` otherwise.
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            version="sha-${SHA:0:7}"
-          fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      # The build runs `scadbuddy-slicer --check-cli` against the pinned CLI.
-      #
-      # A GHCR registry cache, not `type=gha` (#4059): mode=max keeps the
-      # `slicer-build` stage's cargo-chef dependency layer, which the full Actions
-      # cache cannot hold (#743). This job is the cache's only writer; ci.yml's
-      # `slicer-image` job and hot-path-e2e.yml only read it. The package is
-      # public, so a read needs no login. `ignore-error` keeps a failed cache
-      # write from failing the publish.
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          target: slicer
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-slicer:buildcache
-          cache-to: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-slicer:buildcache,mode=max,ignore-error=true
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-slicer\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # scadbuddy-core (#7667), the API in Go: tools/go/core/Dockerfile with the repo
-  # root as context, published as ghcr.io/eh-homelab/scadbuddy-core and run as the
-  # `core` container in the API's pod. This job builds it, not build-go-image.yml,
-  # so every main build has a core image with the same tags as the other images,
-  # and deploy.reusable.yml pins it beside the API. build-go-image.yml does not
-  # publish this module, so only one workflow writes each `sha-<short>` tag.
-  #
-  # `continue-on-error` for the slicer's reason: a build with no core image keeps
-  # clusters' current core pin and warns, and the rest of the deploy continues.
-  core:
-    name: Build and push core (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-core
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy core
-            org.opencontainers.image.description=ScadBuddy's API in Go
-
-      # `type=gha` because this is a hosted runner, with a scope of its own and
-      # mode=min: the repo's Actions cache is full (CLAUDE.md, "CI and caching
-      # rules").
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          file: tools/go/core/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          provenance: false
-          cache-from: type=gha,scope=core
-          cache-to: type=gha,scope=core,mode=min
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-core\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # The profile-fetch worker and browser service (#6625, #6780; plan
-  # 2026-11-18-profile-fetch-worker.md Decision 4): the Dockerfile's `profile-fetch`
-  # target, Playwright's Chromium under Xvfb, published as
-  # ghcr.io/eh-homelab/scadbuddy-profile-fetch and run as two Deployments of their own,
-  # `python -m scadbuddy.profile_fetch.browser` and `python -m scadbuddy.profile_fetch`
-  # (README.md, "Profile-fetch worker"). Same tag scheme as the other images.
-  #
-  # `continue-on-error` for the slicer's reason: a first publish of a new package
-  # (private until its visibility is changed, see the header) must not hold back a
-  # backend deploy, and deploy.reusable.yml keeps clusters' current pin and warns
-  # when a build published no profile-fetch image.
-  profile-fetch:
-    name: Build and push profile-fetch (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-profile-fetch
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy profile-fetch
-            org.opencontainers.image.description=3dfilamentprofiles.com profile-fetch worker for ScadBuddy
-
-      # The same label as the other jobs: `X.Y.Z` for a `vX.Y.Z` tag,
-      # `sha-<short>` otherwise.
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            version="sha-${SHA:0:7}"
-          fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      # The build checks that the worker imports no Postgres code and that
-      # Playwright's full Chromium is installed.
-      #
-      # A GHCR registry cache, as the slicer's: mode=max keeps the
-      # `profile-fetch-venv` stage. A rebuilt venv has other bytes (its bytecode holds
-      # file times), so without that stage each publish would give the nodes a new
-      # layer of Python packages. This job is the cache's only writer; ci.yml's
-      # `profile-fetch-image` job only reads it.
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          target: profile-fetch
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
-          cache-to: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache,mode=max,ignore-error=true
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-profile-fetch\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # The printer camera relay, recorder and live edge (#7328, #7330,
-  # docs/features/printer-cameras.md): the Dockerfile's `camera-relay`, `camera-recorder` and
-  # `camera-edge` targets, each the controller plus the pinned MediaMTX and curl, published as
-  # ghcr.io/eh-homelab/scadbuddy-camera-<part>. Each pod runs its image twice: MediaMTX
-  # and the controller (README.md, "Printer cameras"); the edge pod also runs it as its
-  # MJPEG server (#10736). Same tag scheme as the other images.
-  # `continue-on-error` for the slicer's reason: a first publish of a new package (private
-  # until its visibility is changed, see the header) must not hold back a backend deploy.
-  camera:
-    name: Build and push camera-${{ matrix.part }} (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [relay, recorder, edge]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # What this part runs, as a hash (#8191): deploy.reusable.yml keeps the
-      # recorder's and edge's pins while it equals the pinned image's, so a
-      # build that changed none of it restarts no camera pod.
-      - name: Hash the camera inputs
-        id: inputs
-        env:
-          PART: ${{ matrix.part }}
-        run: |
-          set -euo pipefail
-          hash=$(bash .github/scripts/camera-inputs.sh "$PART")
-          echo "camera-${PART} inputs: ${hash}"
-          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-camera-${{ matrix.part }}
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy camera-${{ matrix.part }}
-            org.opencontainers.image.description=Printer camera ${{ matrix.part }} for ScadBuddy (MediaMTX and its controller)
-            io.scadbuddy.camera.inputs=${{ steps.inputs.outputs.hash }}
-
-      # The same label as the other jobs: `X.Y.Z` for a `vX.Y.Z` tag,
-      # `sha-<short>` otherwise.
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            version="sha-${SHA:0:7}"
-          fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      # The build checks MediaMTX's version and that the controller imports no Postgres
-      # code. `type=gha` on a hosted runner only. One scope for every part, which ci.yml's
-      # `camera-image` job reads and writes too, at mode=min (the repo's Actions cache is
-      # at its ceiling, #743). Only the relay leg writes it, as in ci.yml: a second write
-      # to the scope would replace the relay's cache entry. The recorder and the edge build
-      # the `camera` stage the relay caches, plus a config COPY and their own layers (the
-      # recorder's ENV TZ and ffmpeg; the edge's ffmpeg and MJPEG server, #10736), which
-      # they build again each run.
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          target: camera-${{ matrix.part }}
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: type=gha,scope=camera
-          cache-to: ${{ matrix.part == 'relay' && 'type=gha,scope=camera,mode=min' || '' }}
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-          PART: ${{ matrix.part }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-camera-${PART}\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # The label print server (deploy/cups/README.md): the Dockerfile's `cups` target, CUPS
-  # with the Zebra ZPL driver, published as ghcr.io/eh-homelab/scadbuddy-cups. Each build
-  # gets `sha-<short>`, and `main` on the default branch. A default-branch build whose
-  # image inputs changed also gets the next `1.0.N` (.github/scripts/cups-version.sh),
-  # which Renovate in eh-homelab/clusters follows. A ScadBuddy release gives this image
-  # no version tag: `X.Y.Z` would outrank `1.0.N`. `continue-on-error` for the slicer's
-  # reason: a first publish of a new package (private until its visibility is changed, see
-  # the header) must not hold back a backend deploy.
-  cups:
-    name: Build and push cups (amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Hash the inputs and pick the next version
-        id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IS_DEFAULT: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-        run: |
-          set -euo pipefail
-          inputs=$(.github/scripts/cups-version.sh --inputs)
-          version=
-          if [ "$IS_DEFAULT" = true ]; then version=$(.github/scripts/cups-version.sh); fi
-          { echo "inputs=$inputs"; echo "version=$version"; } | tee -a "$GITHUB_OUTPUT"
-
-      - name: Derive tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        env:
-          DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
-        with:
-          images: ghcr.io/eh-homelab/scadbuddy-cups
-          tags: |
-            type=raw,value=main,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
-            type=raw,value=${{ steps.version.outputs.version || 'none' }},enable=${{ steps.version.outputs.version != '' }}
-          labels: |
-            org.opencontainers.image.title=ScadBuddy cups
-            org.opencontainers.image.description=CUPS label print server for ScadBuddy (Zebra ZPL)
-            io.scadbuddy.cups.inputs=${{ steps.version.outputs.inputs }}
-
-      # The same label as the other jobs: `X.Y.Z` for a `vX.Y.Z` tag,
-      # `sha-<short>` otherwise.
-      - name: Pick the version label
-        id: label
-        env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            version="sha-${SHA:0:7}"
-          fi
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
-
-      # The build checks that the Zebra driver and its filter are installed. `type=gha`
-      # on a hosted runner only, its own scope at mode=min (the repo's Actions cache is
-      # at its ceiling, #743).
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          target: cups
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SCADBUDDY_REVISION=${{ github.sha }}
-            SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
-          provenance: false
-          cache-from: type=gha,scope=cups
-          cache-to: type=gha,scope=cups,mode=min
-
-      - name: Report the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Published \`ghcr.io/eh-homelab/scadbuddy-cups\`"
-            echo
-            echo "**Digest:** \`${DIGEST}\`"
-            echo
-            echo "**Tags:**"
-            echo '```'
-            printf '%s\n' "$TAGS"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$IMAGE" != */scadbuddy-cups ]] || exit 0
+          grep -qxF "$IMAGE:$VERSION" <<<"$TAGS" \
+            || { echo "::error::deploy label '$VERSION' is not among the tags that were pushed:"; echo "$TAGS"; exit 1; }

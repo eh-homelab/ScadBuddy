@@ -2213,8 +2213,8 @@ the backend on `http://127.0.0.1:8080` (§4.3).
   `frontend/vite.config.ts` routes `/api/v1/ai/*` and `/mcp` the same way for
   `pnpm dev` and `pnpm preview` (not the OIDC metadata path). The clusters
   manifest that deploys the sidecar is in eh-homelab/clusters. The image's
-  publish job is still `continue-on-error`, so it cannot hold back a backend
-  deploy (the header of `build-image.yml` says when to drop it), and the new
+  publish job is `continue-on-error`, so it cannot hold back a backend
+  deploy, and the new
   GHCR package needs the same one-time **public** visibility step as
   `scadbuddy` (see the header of `build-image.yml`).
 

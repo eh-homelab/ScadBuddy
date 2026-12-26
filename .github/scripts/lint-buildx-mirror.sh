@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: lint-buildx-mirror.sh [repo root, default this checkout]
 #
-# Every docker/setup-buildx-action step pulls BuildKit from Google's Docker Hub
+# Every docker/setup-buildx-action step, and every WonderForgeLabs/ci-kit/image step,
+# which hands the same two options on in its `config`, pulls BuildKit from Google's Docker Hub
 # mirror (#3370): Docker Hub refuses some anonymous pulls from hosted runners, which
 # failed jobs before any test ran. This fails naming each step that does not.
 # It reads `driver-opts: image=…` on one line, or an `image=…` line inside a
@@ -73,8 +74,10 @@ bad = []
 for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
     lines = path.read_text(encoding="utf-8").splitlines()
     for at, line in enumerate(lines):
-        if not re.search(r"\buses:\s*docker/setup-buildx-action@", line):
+        uses = re.search(r"\buses:\s*(?:docker/(setup-buildx-action)|WonderForgeLabs/(ci-kit/image))@", line)
+        if not uses:
             continue
+        name = uses.group(1) or uses.group(2)
         # The step: back to its `- ` line, on to the next line no deeper than it.
         start = at
         while not lines[start].lstrip().startswith("- "):
@@ -87,10 +90,10 @@ for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
             end += 1
         where = f"{path.relative_to(root)}:{at + 1}"
         if not mirrored(lines[start:end]):
-            bad.append(f"{where}: setup-buildx-action without driver-opts:"
+            bad.append(f"{where}: {name} without driver-opts:"
                        " image=mirror.gcr.io/moby/buildkit:buildx-stable-1 (#3370)")
         if not registry_mirrored(lines[start:end]):
-            bad.append(f"{where}: setup-buildx-action without a buildkitd-config-inline"
+            bad.append(f"{where}: {name} without a buildkitd-config-inline"
                        ' [registry."docker.io"] mirrors = ["mirror.gcr.io"] (#4012)')
 for problem in bad:
     print(f"FAIL: {problem}")
