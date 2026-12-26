@@ -75,7 +75,9 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   token), `internal/tmux` (a session's tmux pane from `/proc`, the typed text, a new detached
   session, `/remote-control` after a rotation, over a `Runner` that tests fake, #9413),
   `internal/tmuxcmd` (core's command queue: list, claim, run, report; `adopt.go` brings a session
-  into tmux, and never while its old process lives) and `internal/terminal`
+  into tmux, and never while its old process lives), `internal/remotecontrol` (a `claude remote-control`
+  server in each folder a person listed, #11804), `internal/afterboot` (the sessions that ran before a
+  reboot, opened again, #11817) and `internal/terminal`
   (live terminals, #11247: core's control socket, a viewer session that holds only the
   session's window, a tmux client of it in a PTY, and the stream of its bytes) and `internal/shell`
   (`fleetd shell`, the pane's program of a recorded shell, #11495: a PTY, its asciicast v3 recording

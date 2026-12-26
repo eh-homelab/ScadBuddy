@@ -56,11 +56,22 @@ func standIn(args []string) {
 		}
 	case "--print":
 		writeSession(cwd, args[4], "sdk-cli")
+		go endWithParent(end)
 	case "--resume":
 		_, _ = log.WriteString(strings.Join(args, " ") + "\n")
 		writeSession(cwd, args[1], "cli")
 	}
 	<-end
+}
+
+// endWithParent ends a session whose server was killed, which would else outlive the test.
+func endWithParent(end chan<- os.Signal) {
+	for parent := os.Getppid(); os.Getppid() == parent; time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(os.Getenv("HOME")); err != nil {
+			break
+		}
+	}
+	end <- syscall.SIGTERM
 }
 
 func writeSession(cwd, id, entrypoint string) {
@@ -418,6 +429,20 @@ func TestAPromptIsReportedAndNotAnswered(t *testing.T) {
 	w.now = w.now.Add(quietFor + time.Second)
 	if got := w.step(); got != "waiting-for-person look-at-terminal" {
 		t.Fatalf("an unknown screen: %q", got)
+	}
+}
+
+func TestAServerThatReconnectedIsConnected(t *testing.T) {
+	for _, c := range []struct{ want, screen string }{
+		{"connected", "Spawn mode: same-dir (saved for this folder) · w to change\n[16:12:09] Reconnected after 1m 11s\n"},
+		{"starting", "[16:12:09] Reconnected after 46s\n·|· Reconnecting · retrying in 2s\n"},
+	} {
+		w := newWorld(t)
+		w.write("screen", c.screen)
+		w.eventually("it runs", func() bool { return len(w.servers()) == 1 })
+		w.now = w.now.Add(quietFor + time.Second)
+		w.until(c.want)
+		_ = exec.Command("tmux", "kill-server").Run()
 	}
 }
 

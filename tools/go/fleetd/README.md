@@ -813,7 +813,7 @@ When fleetd runs as a systemd service, it starts new tmux sessions through `syst
 `tmux` (`internal/tmux` `ownScope`).
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
-read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
+read (it logs "the rotator is off", and then that tmux commands and Remote Control servers are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
 
 **Remote Control servers.** (#11804, spec §5f, `internal/remotecontrol`.) core's rescan read also carries the
 folders a person listed for this machine (`remote_folders`). fleetd keeps one `claude remote-control --spawn
@@ -823,14 +823,14 @@ folders a person listed for this machine (`remote_folders`). fleetd keeps one `c
 - **Starts** a server where none runs, and again after it ended, 30 s after the first start and then twice as
   long each time, up to 5 minutes. Claude Code then brings the sessions back itself, for about four hours
   ([Remote Control](https://code.claude.com/docs/en/remote-control#resume-sessions-after-stopping-the-server)).
-  A folder where a `claude remote-control` runs that fleetd did not start gets none (`other-server`), and that
-  server is never stopped.
-- **Reads its screen** for `connected`, or for a prompt, which it never answers: `waiting-for-person` with
+  A folder where a `claude remote-control` runs that fleetd did not start gets none (`other-server`), and fleetd
+  does not stop that server (`TestAFolderTakenOffTheListLosesOnlyFleetdsServer`).
+- **Reads its screen** for `connected`, or for a prompt, which it does not answer (`TestAPromptIsReportedAndNotAnswered`): `waiting-for-person` with
   `folder-trust`, `first-use`, or `look-at-terminal` when a minute shows neither. Answer it with
-  `tmux attach -t <name>`. Only the state and the code leave the machine.
+  `tmux attach -t <name>`. The report to core holds the state and the code, not the screen's text.
 - **After a login change** (the config dir's account or organization; a login that does not name its account
   shows none) it waits until each session of the server is idle (`waiting-for-idle`), stops the server
-  as Ctrl+C does, starts one under the new account, and then opens each of the old one's conversations with
+  with SIGINT, Ctrl+C's signal, starts one under the new account, and then opens each of the old one's conversations with
   `claude --resume <id> --remote-control` in a tmux session of its own. The new account's server cannot bring them
   back. Each gets a new claude.ai link. One that a process runs is left to it. One that could not be opened is
   logged, and the state's reason is `sessions-not-reopened`.
