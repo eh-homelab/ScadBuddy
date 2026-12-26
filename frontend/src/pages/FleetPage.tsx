@@ -526,6 +526,9 @@ function SessionsArea({
             )}
           </p>
         )}
+        {asked === 'ended' && !endedRefused && (
+          <p className="text-xs text-muted-foreground">A session is archived by itself a day after it ends. One you unarchive stays here until it runs again.</p>
+        )}
         {ended.error && endedServed && !endedRefused && (
           <p role="alert" className="text-warn">
             Could not read the ended sessions: {ended.error.message}

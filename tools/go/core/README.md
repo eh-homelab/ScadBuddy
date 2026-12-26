@@ -1271,6 +1271,13 @@ from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provid
 | `transcript.jsonl` | transcript | `fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl` |
 | `subagents/agent-<id>.jsonl` | transcript | `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl` |
 | `uploads/…`, `paste-cache/…`, `scratchpad/…`, `tasks/…` | file | `fleet/sessions/<session>/files/<path>` |
+| `tool-results/…`, `images/…`, `plans/…`, `task-lists/…`, `mcp-tasks/…`, `set-aside/…`, `memory/…`, `remote-control/…` (#11878) | file | `fleet/sessions/<session>/files/<path>` |
+
+The second row of files is what Claude Code keeps beside a session elsewhere: the tool outputs too large for the transcript,
+the pictures a person pasted, its plan files, its task lists (`tasks/…` are the outputs of background tasks), the results of MCP tasks, the
+transcripts it set aside, its project's auto memory, and what `claude remote-control` kept of it. Core refuses a
+path under any other name with 422, which fleetd takes as final, so a core that takes a new one is deployed before the
+fleetd that sends it.
 
 A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
 of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,
@@ -1382,6 +1389,14 @@ archive's and the refresh's answer, in `GET …/fleet-rotator/machines/{machine_
 (what `fleetd archive` waits for), on a row of the ended sessions and on a host of the
 touches read; the last three are null until fleetd answers. A machine that is off never answers, and
 its sessions can be archived all the same.
+
+Core archives a session itself once it has been over for a day (#11820, `internal/fleet/auto_archive.go`):
+each retention sweep takes the ended, unarchived rows whose `last_seen` is older than `ArchiveAfter`, the
+oldest first and at most 500 (`autoArchiveBatch`), with `archived_by` `fleet`. It goes by the end because an
+archive in Claude leaves nothing on the machine that says so. It asks the machine for the session's files as above,
+unless the machine's count of unsent files (`internal/fleet/unsent.go`) is newer than the row and names none that fleetd can
+send, or the retention deleted the session's uploads. A session that a person unarchived (`unarchived_at`) is left out
+until it runs again. Before that column's migration it archives nothing. The sweep's result counts them (`archived`).
 
 Core also keeps, for every session, how many of its files are only on its machine (#11588,
 `internal/fleet/unsent.go`), because it never sees a file that was not sent. fleetd counts after an
