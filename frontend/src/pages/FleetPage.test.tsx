@@ -8,7 +8,7 @@ import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
-import { captureLoginsOnBuilder, limitLogin, machineLoginChanges, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
+import { captureLoginsOnBuilder, limitLogin, machineLoginChanges, planLogin, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addShell, shellAsks } from '../mocks/features/fleetShells'
 import { addIdleMachine, addKnownDir, paneLater, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
@@ -1121,6 +1121,20 @@ it('chooses a machine\'s login, and says when fleetd moved it (#11537)', async (
   await vi.advanceTimersByTimeAsync(LOGINS_POLL_MS)
   expect(await within(row).findByText('Weekend …51de')).toBeInTheDocument()
   expect(within(row).queryByRole('status')).not.toBeInTheDocument()
+})
+
+it('leads a login that has a plan and no email with its name and the plan (#11585)', async () => {
+  planLogin('c3', 'max')
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+  const dropdown = within(await screen.findByRole('dialog')).getByRole('combobox', { name: 'Login' })
+  await user.click(dropdown)
+  // The whole option: its name stands once, with no second line under the heading.
+  const option = screen.getByRole('option', { name: /^Weekend/ })
+  expect(option).toHaveTextContent(/^Weekend …51de · Max$/)
+  await user.click(option)
+  expect(dropdown).toHaveTextContent(/^Weekend …51de · Max$/)
 })
 
 it('moves a machine to a login at its usage limit, and says what follows (#11623)', async () => {

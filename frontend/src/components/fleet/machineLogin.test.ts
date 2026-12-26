@@ -40,7 +40,10 @@ describe('a machine’s login', () => {
     expect(loginText(login('1'))).toBe('Login 1 …0001')
     expect(loginText(login('1', { name: null, last4: '' }))).toBe('Unnamed login')
     expect(loginText(undefined)).toBe('A removed login')
-    expect(loginsInUse(machine('a', ['1', '1', 'gone']), [login('1')])).toEqual([login('1'), undefined])
+    expect(loginsInUse(machine('a', ['1', '1', 'gone']), [login('1')])).toEqual([
+      { id: '1', login: login('1') },
+      { id: 'gone', login: undefined },
+    ])
   })
 
   it('says whose account a login is', () => {
