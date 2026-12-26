@@ -132,22 +132,22 @@ func unknownConnection() error {
 // maySave is nil when c can be kept: its id is the owner's, its machine is one the owner may command,
 // or its name is free. The answer comes before the open, which a refusal would leave hanging.
 func (d *Desktops) maySave(ctx context.Context, owner string, c *connection) error {
-	switch {
-	case c.ID != nil:
+	if c.ID != nil {
 		var machine *string
 		var name string
 		err := d.Pool.QueryRow(ctx, `SELECT machine_id, name FROM fleet_desktop_connections WHERE id = $2 AND owner = $1`, owner, *c.ID).Scan(&machine, &name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return unknownConnection()
 		}
+		if err != nil {
+			return err
+		}
 		c.MachineID = machine
 		if c.Name == "" {
 			c.Name = name
 		}
-		if err != nil || machine != nil {
-			return err
-		}
-	case c.MachineID != nil:
+	}
+	if c.MachineID != nil {
 		anyone, err := SettingOn(ctx, d.Pool, TmuxAnyPersonSetting)
 		if err != nil {
 			return err

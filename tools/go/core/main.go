@@ -1082,8 +1082,8 @@ type routerOptions struct {
 	// socket on one port and a browser on another meet; none: the router builds its own, on one
 	// pod's relay.
 	terminals *fleet.Terminals
-	// desktopURLs replaces fleet.DesktopsVariable (#11898), for a test.
-	desktopURLs string
+	// desktopURLs and desktopTLS replace fleet.DesktopsVariable and fleet.DesktopsTLSVariable (#11898), for a test.
+	desktopURLs, desktopTLS string
 }
 
 type routerOption func(*routerOptions)
@@ -1118,8 +1118,8 @@ func withTerminalNow(now func() time.Time) routerOption {
 	return func(o *routerOptions) { o.terminalNow = now }
 }
 
-func withDesktopURLs(urls string) routerOption {
-	return func(o *routerOptions) { o.desktopURLs = urls }
+func withDesktopURLs(urls, dir string) routerOption {
+	return func(o *routerOptions) { o.desktopURLs, o.desktopTLS = urls, dir }
 }
 
 func withTerminals(t *fleet.Terminals) routerOption {
@@ -1387,12 +1387,13 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				Terminals: terms, Continues: opts.fleetContinues}).Routes()...)
 			personRoutes = append(personRoutes, (&fleet.Snippets{Pool: pool, Meter: tel.Meter()}).Public()...)
 			// A person's remote desktops, over the desktop service (#11898).
-			desktopURLs := opts.desktopURLs
-			if desktopURLs == "" {
-				desktopURLs = envOf(lookupEnv)(fleet.DesktopsVariable)
+			desktops := &fleet.Desktops{Pool: pool, Terminals: terms}
+			if opts.desktopURLs != "" {
+				desktops.Reach(opts.desktopURLs, opts.desktopTLS)
+			} else {
+				desktops.Reach(envOf(lookupEnv)(fleet.DesktopsVariable), envOf(lookupEnv)(fleet.DesktopsTLSVariable))
 			}
-			personRoutes = append(personRoutes, (&fleet.Desktops{Pool: pool, Terminals: terms,
-				Pods: fleet.DesktopPods(desktopURLs)}).Public()...)
+			personRoutes = append(personRoutes, desktops.Public()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

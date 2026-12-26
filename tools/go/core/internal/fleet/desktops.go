@@ -72,12 +72,14 @@ type Desktops struct {
 	Pool *pgxpool.Pool
 	// Pods are the desktop service's pods. With none the routes answer 503 desktops-unset.
 	Pods []*url.URL
+	// Client reaches them (Reach).
+	Client *http.Client
 	// Terminals gives the check that a caller is still signed in, the sockets' own origins and the end
 	// of the process.
 	Terminals *Terminals
 }
 
-// DesktopPods reads DesktopsVariable. A URL that is not a plain http(s) base is left out, so that a bad
+// DesktopPods reads DesktopsVariable. A URL that is not a plain https base is left out, so that a bad
 // one gets no password.
 func DesktopPods(value string) []*url.URL {
 	var out []*url.URL
@@ -87,25 +89,13 @@ func DesktopPods(value string) []*url.URL {
 			continue
 		}
 		u, err := url.Parse(raw)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			slog.Warn("a URL in " + DesktopsVariable + " is not an http(s) base URL; it is left out")
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			slog.Warn("a URL in " + DesktopsVariable + " is not an https base URL; it is left out")
 			continue
 		}
 		out = append(out, u)
 	}
 	return out
-}
-
-// desktopClient follows no redirect, which could carry a password elsewhere, and uses no proxy.
-var desktopClient = &http.Client{
-	Transport: &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: desktopConnect}).DialContext,
-		ResponseHeaderTimeout: desktopOpening,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       90 * time.Second,
-		DisableCompression:    true,
-	},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 // Public are the routes. As a shell's, they take only a person signed in themselves. A picture is an
@@ -178,7 +168,7 @@ func (d *Desktops) ask(ctx context.Context, pod int, owner, method, path string,
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return desktopClient.Do(req)
+	return d.Client.Do(req)
 }
 
 // openOnes are the owner's open desktops on every pod that answers. all is false when a pod did not.
@@ -616,9 +606,9 @@ func (d *Desktops) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := *d.Pods[v.pod].JoinPath("/desktops/" + v.id + "/input")
-	target.Scheme = map[string]string{"http": "ws", "https": "wss"}[target.Scheme]
+	target.Scheme = "wss"
 	dial, stop := context.WithTimeout(ctx, desktopConnect)
-	s, res, err := websocket.Dial(dial, target.String(), &websocket.DialOptions{HTTPClient: desktopClient,
+	s, res, err := websocket.Dial(dial, target.String(), &websocket.DialOptions{HTTPClient: d.Client,
 		HTTPHeader: http.Header{desktopOwnerHeader: {v.principal}}})
 	stop()
 	if err != nil {

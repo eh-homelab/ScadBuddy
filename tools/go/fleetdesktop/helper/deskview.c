@@ -514,6 +514,8 @@ static const char *rdp_failure(rdpContext *context)
 	case FREERDP_ERROR_CONNECT_ACCOUNT_RESTRICTION:
 	case FREERDP_ERROR_CONNECT_ACCESS_DENIED:
 		return "account-refused";
+	case FREERDP_ERROR_SECURITY_NEGO_CONNECT_FAILED: // only standard RDP security (rdp_set)
+		return "security-unsupported";
 	default:
 		return rdp.credentials_missing ? "login-needed" : "protocol-failed";
 	}
@@ -538,6 +540,8 @@ static bool rdp_set(rdpSettings *s)
 	       // The certificate is rdp_certificate's to judge; FreeRDP keeps no file of them.
 	       freerdp_settings_set_bool(s, FreeRDP_ExternalCertificateManagement, TRUE) &&
 	       freerdp_settings_set_bool(s, FreeRDP_CertificateCallbackPreferPEM, TRUE) &&
+	       // Standard RDP security shows no certificate, so the password would go to whoever answers.
+	       freerdp_settings_set_bool(s, FreeRDP_RdpSecurity, FALSE) &&
 	       // Old machines still ask for no more than TLS 1.0.
 	       freerdp_settings_set_uint32(s, FreeRDP_TlsSecLevel, 1) &&
 	       // NTLM only: Kerberos would look for a realm over DNS, which this process has no use for.

@@ -2,7 +2,8 @@
  * #11899 — remote desktops: core's `/api/v1/fleet/desktops` (`tools/go/core/internal/fleet/desktops.go`,
  * `desktop_connections.go`). Python does not serve it, so it is not in `schema.d.ts`. Only a person
  * signed in themselves may call it, and each sees only their own. A password goes in an open's body
- * only: never in an address, a saved connection or the browser's storage.
+ * only: in no address, saved connection or browser storage (`pages/FleetDesktopsPage.test.tsx`, core's
+ * `TestNoPasswordIsKept`).
  */
 import { ApiError, request } from './client'
 

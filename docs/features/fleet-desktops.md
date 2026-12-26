@@ -23,10 +23,10 @@ desktop, `xrdp` or a VNC server on Linux, Screen Sharing on a Mac.
   address it reports, else its name. Your own are beside them. "Connect" asks for the password. What you change of a machine
   (its name, address, protocol or user) is yours alone, and "Delete" gives it back its own.
 
-ScadBuddy never saves a password. An RDP computer's certificate is remembered at the first connect; if it
-changes, the page asks before it goes on, and the password is not sent until you agree. "More options"
-has a Windows domain and, for RDP, the screen size (this window's by default). A VNC server shows the size it
-has.
+ScadBuddy saves no password (`tools/go/core/fleet_desktops_test.go` `TestNoPasswordIsKept`).
+A saved RDP connection keeps the computer's certificate from the first connect; if it changes, the page asks
+before it goes on, and the password is not sent until you agree. "More options" has a Windows domain and, for
+RDP, the screen size (this window's by default). A VNC server shows the size it has.
 
 ## Use it
 
