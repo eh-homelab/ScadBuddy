@@ -461,6 +461,43 @@ async def test_a_read_that_stalls_is_killed_and_tried_again(
     assert time.monotonic() - began < 30
 
 
+async def test_a_make_heartbeats_after_each_decoded_segment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One layer change can take several segments, and each decode takes a while (#11757)."""
+    log: list[str] = []
+
+    async def run(argv: list[str], what: str) -> bytes:
+        if what != "a segment's decode":
+            return b"jpeg"
+        log.append(argv[argv.index("-i") + 1])
+        return bytes(timelapse.THUMB_W * timelapse.THUMB_H)
+
+    monkeypatch.setattr(timelapse, "run_ffmpeg", run)
+    # The encoder: the frames it is given are the file.
+    encoder = tmp_path / "ffmpeg"
+    encoder.write_text("#!/bin/sh\nexec cat\n")
+    encoder.chmod(0o755)
+    made = bytearray()
+
+    async def sink(chunk: bytes) -> None:
+        made.extend(chunk)
+
+    third = timelapse.PARK_WINDOW_MS // 3
+    names = ["s0", "s1", "s2"]
+    await timelapse.build_timelapse(
+        [0],
+        [timelapse.Segment(name, i * third, third) for i, name in enumerate(names)],
+        lambda segment: segment.name,
+        ffmpeg=str(encoder),
+        fps=24,
+        sink=sink,
+        beat=lambda: log.append("beat"),
+    )
+    assert log[:6] == ["s0", "beat", "s1", "beat", "s2", "beat"]
+    assert made == b"jpeg"
+
+
 async def test_a_timelapse_of_no_footage_fails(
     moto: RecorderSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
