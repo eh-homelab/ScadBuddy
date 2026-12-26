@@ -1079,6 +1079,6 @@ async def test_waiting_runs_start_in_the_order_a_person_gave_them(
         await store.update_result("c", "demo", waiting.model_copy(update=held))
         assert not await store.moved_ahead(one, "a")
 
-    # A run left out goes back to its age, after the ordered ones.
-    await store.order_waiting(one, ["new"])
-    assert await order() == ["new", "a", "b", "c"]
+    # The runs left out keep the order they had, after the named one.
+    await store.order_waiting(one, ["b"])
+    assert await order() == ["b", "c", "a", "new"]

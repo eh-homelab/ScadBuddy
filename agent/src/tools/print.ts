@@ -1389,7 +1389,7 @@ export const printTools: Tool[] = [
     label: 'Order the prints waiting on a printer',
     description:
       "Sets the order one printer's waiting prints over the LAN start in (list_waiting_prints). Name every " +
-      '`run_id` that waits on it, the first to start first: one left out comes last. It starts nothing: a print ' +
+      '`run_id` that waits on it, the first to start first: those left out follow in the order they had. It starts nothing: a print ' +
       'still waits for its spool, a clear plate or an answer about supports, and one that waits for a spool ' +
       'holds up none behind it. Answers every waiting print in the new order.',
     input: z.object({ printer: z.uuid().describe("The printer's id, `printer` in list_waiting_prints."), run_ids: z.array(runId).min(1).max(500) }),

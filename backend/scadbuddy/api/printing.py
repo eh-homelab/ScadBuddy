@@ -950,7 +950,8 @@ def _run_control(run: PrintRun, fresh: object, state: object = None) -> LanRunCo
 async def _lan_controls(
     runs: PrintCommands, printers: Printers, cards: PrintersNow
 ) -> dict[str, LanRunControl]:
-    """Each card's oldest waiting native run (#4942), the first in its queue (#6871);
+    """Each card's first waiting native run (#4942), the first in its queue (#6871),
+    as a person ordered it (#11779) and then the oldest;
     none when the runs cannot be read, so a database blip costs the controls, never the
     strip. It only reads: a run whose sequence is gone is recorded stopped by the sweep
     (`end_gone_sequences`) or by a control sent to it (`_to_sequence`), so the next run's
@@ -1496,8 +1497,8 @@ async def put_waiting_order(
     printer's card then offers the first one's controls, so "the plate is clear" there
     starts it, and a run of several copies that starts its next with no one asked gives way
     to a run put before it. A run that waits for a spool holds up none behind it. An id that
-    waits no more is passed over, and a waiting run not named comes last. Answers the
-    waiting prints of every printer, as ``GET /print/runs/waiting`` does."""
+    waits no more is passed over, and the waiting runs not named follow in the order they had.
+    Answers the waiting prints of every printer, as ``GET /print/runs/waiting`` does."""
     await runs.store.order_waiting(str(body.printer), body.run_ids)
     return await get_waiting_prints(runs, printers)
 

@@ -1026,11 +1026,17 @@ class LanActivities:
         """Until no run a person put before ``run_id`` waits on ``printer`` (#11779), and
         the printer prints none of theirs; whether it waited at all. ``held`` is what an
         earlier attempt's heartbeat said: it waited already, so the printer is read before
-        this run goes on. An order that cannot be read holds up a run only while it waits
-        already."""
+        this run goes on. So it is on a retry whose heartbeat did not say so: a run put
+        before this one may have started its last print while no worker ran. An order that
+        cannot be read holds up a run only while it waits already."""
+        retried = activity.info().attempt > 1
         while True:
             ahead = await self._moved_ahead(printer, run_id, held)
-            waits = ahead is True or (held and (ahead is None or await self._prints(printer)))
+            waits = (
+                ahead is True
+                or (held and ahead is None)
+                or ((held or retried) and await self._prints(printer))
+            )
             if not waits:
                 return held
             held = True

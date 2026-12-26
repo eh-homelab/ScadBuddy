@@ -461,8 +461,8 @@ class PrintRunStore:
 
     async def order_waiting(self, printer: str, run_ids: list[str]) -> None:
         """Put ``printer``'s waiting native runs in the order of ``run_ids`` (#11779), and
-        announce each run it moved. A run of it that waits and is not named (one accepted
-        meanwhile) comes after them, by age. An id that names no waiting run of ``printer``
+        announce each run it moved. Its waiting runs not named follow in the order they
+        had: those ordered before, then by age. An id that names no waiting run of ``printer``
         is passed over: it started or was stopped meanwhile."""
         await asyncio.to_thread(self._order_waiting, printer, run_ids)
 
@@ -745,9 +745,14 @@ class PrintRunStore:
                 (printer,),
             ).fetchall()
             waiting = {row["id"] for row in rows}
+            named = [run_id for run_id in dict.fromkeys(run_ids) if run_id in waiting]
+            ordered = sorted(
+                (row for row in rows if row["lan_order"] is not None and row["id"] not in named),
+                key=lambda row: row["lan_order"],
+            )
             places = {
                 run_id: place
-                for place, run_id in enumerate((r for r in run_ids if r in waiting), start=1)
+                for place, run_id in enumerate([*named, *(row["id"] for row in ordered)], start=1)
             }
             for row in rows:
                 place = places.get(row["id"])
