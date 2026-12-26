@@ -258,18 +258,20 @@ describe('fleet session tools', () => {
   })
 
   it('shows a remote desktop while a look of the caller holds (#11901)', async () => {
-    const desktop = { id: DESKTOP, protocol: 'rdp', at: 'devbox:3389', width: 1280, height: 800 }
     let query: Record<string, string> = {}
     server.use(
       http.get(`${FLEET}/actions/${START}/picture`, ({ request }) => {
         query = Object.fromEntries(new URL(request.url).searchParams)
-        return query.desktop_id ? HttpResponse.json({ desktop, until: '2026-12-26T12:10:00Z', jpeg: 'SlBFRw==' }) : refuse(409, 'look-over')
+        if (!query.desktop_id) return refuse(409, 'look-over')
+        const about = new URLSearchParams({ id: DESKTOP, protocol: 'rdp', at: 'devbox:3389', width: '1280', height: '800', until: '2026-12-26T12:10:00Z' })
+        return new HttpResponse(new TextEncoder().encode('JPEG'), { headers: { 'content-type': 'image/jpeg', 'x-scadbuddy-desktop': String(about) } })
       }),
     )
     const got = await runTool(tool('fleet_desktop_picture'), { action_id: START, desktop_id: DESKTOP }, ctx())
     expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME, desktop_id: DESKTOP })
     expect(got.content).toContainEqual({ type: 'image', data: 'SlBFRw==', mimeType: 'image/jpeg' })
-    expect(text(got)).toContain('1280')
+    expect(text(got)).toContain('"width": 1280')
+    expect(text(got)).toContain('devbox:3389')
     const over = await runTool(tool('fleet_desktop_picture'), { action_id: START }, ctx())
     expect(over.isError).toBe(true)
     expect(text(over)).toContain('fleet_desktop_look')

@@ -54,7 +54,8 @@ An MCP client of ScadBuddy's can look at a desktop you have open, and type, pres
 ([#11901](https://github.com/eh-homelab/ScadBuddy/issues/11901)). You approve each step in ScadBuddy, where the
 pending action shows the machine's address and the whole text, keys or point. An approved look lets that one asker
 read the picture for ten minutes. They cannot open a desktop, and no tool takes a password. The setting
-`person_routes_also_allow` must name `delegated`, as for every fleet action of the assistant. An assistant session in
+`person_routes_also_allow` must name `delegated`, as for every fleet action of the assistant, and `fleet_desktops`
+must be on at each step. An assistant session in
 ScadBuddy gets none of this, as for a [shell](fleet-shell.md): another browser caller may have written its turn.
 
 The tools are `fleet_desktop_look`, `fleet_desktop_picture`, `fleet_desktop_type`, `fleet_desktop_press` and

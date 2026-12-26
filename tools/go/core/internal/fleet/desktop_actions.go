@@ -11,12 +11,12 @@ package fleet
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -173,7 +173,11 @@ func (d *Desktops) look(r *http.Request) (any, error) {
 	return map[string]any{"desktops": seen, "until": crud.Time(time.Now().Add(desktopLookFor))}, nil
 }
 
-// desktopPicture is a desktop as it is now, for the asker of a look that still holds. With no
+// desktopSeenHeader is what a picture shows, beside its bytes: seenDesktop's fields and the look's until, as
+// a query string.
+const desktopSeenHeader = "X-ScadBuddy-Desktop"
+
+// desktopPicture is a desktop as it is now, a JPEG, for the asker of a look that still holds. With no
 // desktop_id it is the look's only one.
 func (s *AssistantActions) desktopPicture(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
@@ -243,7 +247,10 @@ func (s *AssistantActions) desktopPicture(r *http.Request, p crud.Params) (any, 
 	if len(jpeg) > desktopStillMax {
 		return nil, httpx.WithReason(http.StatusConflict, "the picture is too large: choose the picture quality Light on the desktop's page", "picture-too-large")
 	}
-	return map[string]any{"desktop": look.Desktops[i], "until": look.Until, "jpeg": base64.StdEncoding.EncodeToString(jpeg)}, nil
+	seen := look.Desktops[i]
+	about := url.Values{"id": {seen.ID}, "protocol": {seen.Protocol}, "at": {seen.At}, "until": {look.Until},
+		"width": {strconv.Itoa(seen.Width)}, "height": {strconv.Itoa(seen.Height)}}
+	return &crud.Reply{Status: http.StatusOK, MediaType: "image/jpeg", Headers: map[string]string{desktopSeenHeader: about.Encode()}, Body: jpeg}, nil
 }
 
 func (d *Desktops) typeText(r *http.Request) (any, error) {

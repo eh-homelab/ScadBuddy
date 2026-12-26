@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"net/url"
 	"strings"
 	"testing"
@@ -45,8 +44,9 @@ func TestTheAssistantSeesADesktopOnceItsPersonApproved(t *testing.T) {
 	expect(t, []any{open["id"], open["at"], open["width"], open["height"]}, []any{desktop, "devbox:3389", 1280.0, 800.0})
 
 	picture := d.seen(id, "agent-1", "")
-	jpeg, _ := base64.StdEncoding.DecodeString(picture.body["jpeg"].(string))
-	expect(t, []any{picture.status, string(jpeg), picture.body["desktop"].(map[string]any)["id"]}, []any{200, "JPEG", desktop})
+	shown, _ := url.ParseQuery(picture.header.Get("X-ScadBuddy-Desktop"))
+	expect(t, []any{picture.status, picture.raw, picture.header.Get("Content-Type"), shown.Get("id"), shown.Get("at"), shown.Get("width"), shown.Get("until") != ""},
+		[]any{200, "JPEG", "image/jpeg", desktop, "devbox:3389", "1280", true})
 	expect(t, d.seen(id, "agent-1", "&desktop_id="+desktop).status, 200)
 	expect(t, d.seen(id, "agent-1", "&desktop_id=0-desktop9").status, 404)
 	// It is that asker's look only, for its time, with the settings on.

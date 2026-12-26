@@ -62,16 +62,6 @@ export interface ActionInput {
   clicks?: number
 }
 
-/** A remote desktop as an approved look shows it (core `desktop_actions.go` `seenDesktop`). */
-export interface FleetDesktop {
-  id: string
-  protocol: string
-  /** The host and the port it is at. */
-  at: string
-  width: number
-  height: number
-}
-
 export type ActionBody = ActionInput & { tool: string; asked_by: { kind: string; id: string; label: string } }
 
 interface Json<T> {
@@ -107,8 +97,8 @@ interface FleetPaths {
   '/api/v1/internal/crud/agent/fleet/actions/{id}/picture': {
     get: {
       parameters: { path: { id: string }; query: { asked_by_kind: string; asked_by_id: string; desktop_id?: string } }
-      /** `jpeg` is base64. */
-      responses: { 200: Json<{ desktop: FleetDesktop; until: string; jpeg: string }>; default: Json<unknown> }
+      /** The header `X-ScadBuddy-Desktop` says what it shows, as a query string. */
+      responses: { 200: { headers: Record<string, unknown>; content: { 'image/jpeg': string } }; default: Json<unknown> }
     }
   }
   '/api/v1/internal/crud/agent/fleet/actions/{id}/confirm': {

@@ -1066,8 +1066,8 @@ setting); a read of an action already asked for needs no setting, but a read of 
   `approver-signed-out`; an action whose page route sets no `PersonAlso` (the shells, the summary) never takes it.
 - `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=&approval=&no_output=` (another name is a 422): the asker's own action: the approval's state, then
   `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
-- `GET /fleet/actions/{id}/picture?desktop_id=&asked_by_kind=&asked_by_id=`: `{desktop, until, jpeg}`, a remote
-  desktop as it is now, base64, for the asker of an approved `fleet_desktop_look` until its `until`
+- `GET /fleet/actions/{id}/picture?desktop_id=&asked_by_kind=&asked_by_id=`: a remote desktop as it is now, an
+  `image/jpeg` with what it shows in `X-ScadBuddy-Desktop` (`desktopSeenHeader`), for the asker of an approved `fleet_desktop_look` until its `until`
   (`desktopLookFor`), else 409 `look-over`.
 
 The actions on a remote desktop (#11901, `internal/fleet/desktop_actions.go`) are the desktop service's own input, not

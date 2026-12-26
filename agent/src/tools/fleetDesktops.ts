@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { ownerOf } from '../approvals/mcp.js'
 import { fleetClient } from '../api/fleetSessions.js'
 import { action, chars, DIRECT, direct, fleetOk, NEEDS, text } from './fleetSessions.js'
-import { defineTool, json } from './registry.js'
+import { defineTool, image, json, ToolError } from './registry.js'
 
 // #11901: a remote desktop that a person has open (`/fleet/desktops`), as tools, through Go core
 // (`tools/go/core/internal/fleet/desktop_actions.go`). Each act is a fleet action that a person
@@ -45,13 +45,16 @@ export const fleetDesktopTools = [
     handler: async ({ action_id, desktop_id }, ctx) => {
       direct(ctx)
       const { kind, id } = ownerOf(ctx.principal)
-      const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/actions/{id}/picture', {
+      const read = await fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/actions/{id}/picture', {
         params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id, ...(desktop_id === undefined ? {} : { desktop_id }) } },
+        parseAs: 'arrayBuffer',
         signal: ctx.signal,
       })
-      const { jpeg, ...about } = await fleetOk(read, 'read the picture')
-      const said = json(about)
-      return { ...said, content: [...said.content, { type: 'image' as const, data: jpeg, mimeType: 'image/jpeg' }] }
+      const jpeg: unknown = await fleetOk(Promise.resolve(read), 'read the picture')
+      if (!(jpeg instanceof ArrayBuffer)) throw new ToolError('read the picture failed: no body')
+      const { until, width, height, ...desktop } = Object.fromEntries(new URLSearchParams(read.response.headers.get('x-scadbuddy-desktop') ?? ''))
+      const said = json({ desktop: { ...desktop, width: Number(width), height: Number(height) }, until })
+      return { ...said, content: [...said.content, ...image(jpeg, 'image/jpeg').content] }
     },
   }),
   action({
