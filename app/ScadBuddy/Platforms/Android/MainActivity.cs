@@ -16,6 +16,7 @@ public class MainActivity : MauiAppCompatActivity
 		base.OnCreate(savedInstanceState);
 		DeepLink.Raise(LinkOf(Intent));
 		DeepLink.RaiseTask(TaskOf(Intent));
+		DeepLink.RaisePage(PageOf(Intent));
 	}
 
 	protected override void OnNewIntent(Intent? intent)
@@ -23,6 +24,7 @@ public class MainActivity : MauiAppCompatActivity
 		base.OnNewIntent(intent);
 		DeepLink.Raise(LinkOf(intent));
 		DeepLink.RaiseTask(TaskOf(intent));
+		DeepLink.RaisePage(PageOf(intent));
 	}
 
 	/// <summary>Whether this activity is resumed: the permission request is made only then.</summary>
@@ -50,4 +52,7 @@ public class MainActivity : MauiAppCompatActivity
 
 	// A notification's tap (TaskNotifications): the task to open.
 	static string? TaskOf(Intent? intent) => intent?.GetStringExtra(TaskNotifications.TaskExtra);
+
+	// A printer's notification (PrintNotifications): the web page to open.
+	static Uri? PageOf(Intent? intent) => PrintNotice.PageOf(intent?.GetStringExtra(PrintNotifications.PathExtra));
 }

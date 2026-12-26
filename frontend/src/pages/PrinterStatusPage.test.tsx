@@ -6,6 +6,7 @@ import { OPEN_PRINTER, PRINTERS_NEWS } from '../gooey/events'
 import type { RealtimeSignal } from '../lib/realtime'
 import type * as Realtime from '../lib/realtime'
 import { renderPage } from '../test/utils'
+import { PrintNotices } from '../gooey/PrintNotices'
 import { PrinterStatusPage } from './PrinterStatusPage'
 
 /** What the page listens to, held here: the socket has tests of its own (`realtime.test.ts`). */
@@ -21,8 +22,8 @@ vi.mock('../lib/realtime', async (importOriginal) => ({
 vi.mock('../gooey/program', () => ({ program: {} }))
 vi.mock('@wonderforgelabs/gooey-react', async (importOriginal) => ({
   ...(await importOriginal<typeof GooeyReact>()),
-  wasmTransport: ({ surface }: { surface: string }) => surface,
-  Gooey: ({ transport }: { transport: unknown }) => <div data-testid="gooey">{String(transport)}</div>,
+  wasmTransport: ({ surface }: { surface: string }) => ({ surface, control: {} }),
+  Gooey: ({ transport }: { transport: { surface: string } }) => <div data-testid="gooey">{transport.surface}</div>,
 }))
 
 function Where() {
@@ -67,4 +68,20 @@ it('goes to the printer that the program opens', () => {
   show()
   act(() => void window.dispatchEvent(new CustomEvent(OPEN_PRINTER, { detail: 'a/b' })))
   expect(screen.getByTestId('where')).toHaveTextContent('/printers/a%2Fb')
+})
+
+it('goes there once with the bell’s notices beside it, which close', () => {
+  const onLeave = vi.fn()
+  renderPage(
+    <>
+      <PrinterStatusPage />
+      <PrintNotices onLeave={onLeave} />
+      <Where />
+    </>,
+    { route: '/printers/status' },
+  )
+  expect(screen.getAllByTestId('gooey').map((one) => one.textContent)).toEqual(['printers', 'print-notices'])
+  act(() => void window.dispatchEvent(new CustomEvent(OPEN_PRINTER, { detail: 'p1' })))
+  expect(screen.getByTestId('where')).toHaveTextContent('/printers/p1')
+  expect(onLeave).toHaveBeenCalledTimes(1)
 })

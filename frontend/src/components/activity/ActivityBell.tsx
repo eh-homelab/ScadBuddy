@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useContext, useEffect, useRef, useState, type ComponentType } from 'react'
 import { BellIcon, BellRingIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
@@ -14,6 +14,16 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { principalLabel } from './labels'
 import { StatusBadge } from './StatusBadge'
+
+// The bell is in the app's shell: Gooey, and the program it runs, load as it first opens. A
+// bell whose notices do not load still has the rest of its list.
+const PrintNotices = lazy(async (): Promise<{ default: ComponentType<{ onLeave: () => void }> }> => {
+  try {
+    return { default: (await import('../../gooey/PrintNotices')).PrintNotices }
+  } catch {
+    return { default: () => null }
+  }
+})
 
 const SEEN_KEY = 'scadbuddy.activity.seen'
 const DEBOUNCE_MS = 500
@@ -315,7 +325,7 @@ export function ActivityBell() {
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className={cn('max-w-[calc(100vw-2rem)] gap-1 p-1.5', waiting > 0 ? 'w-[26rem]' : 'w-80')}
+        className={cn('max-w-[calc(100vw-2rem)] gap-1 p-1.5', waiting > 0 ? 'w-[26rem]' : 'w-96')}
       >
         {waiting > 0 && (
           <section aria-labelledby="bell-needs-you" className="flex flex-col gap-1 pb-1">
@@ -330,6 +340,10 @@ export function ActivityBell() {
             </div>
           </section>
         )}
+        {/* #11910 — what the printers have to say: nothing when they have nothing. */}
+        <Suspense fallback={null}>
+          <PrintNotices onLeave={close} />
+        </Suspense>
         <p className={cn('px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground', waiting > 0 && 'border-t pt-1.5')}>
           Finished since you last looked
         </p>

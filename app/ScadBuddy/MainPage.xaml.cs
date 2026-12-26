@@ -49,6 +49,7 @@ public partial class MainPage : ContentPage
 		// Subscribed for the page's life: a tap while a task screen is in front still opens its task.
 		TaskInbox.Instance.Changed += () => Dispatcher.Dispatch(ShowCount);
 		DeepLink.TaskOpened += OpenTask;
+		DeepLink.PageOpened += OpenLink;
 #endif
 		// A cold start's link was raised after the handler took it (MAUI builds the page inside
 		// base.OnCreate, before MainActivity raises it), so take it again once subscribed.
@@ -60,6 +61,7 @@ public partial class MainPage : ContentPage
 			if (DeepLink.TakeSpool() is { } spool) OpenSpool(spool);
 #if ANDROID
 			if (DeepLink.TakeTask() is { } task) OpenTask(task);
+			if (DeepLink.TakePage() is { } page) OpenLink(page);
 			ShowCount();
 #endif
 		};

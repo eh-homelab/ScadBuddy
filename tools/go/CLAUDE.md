@@ -152,15 +152,15 @@ within `--update-interval`.
   `Dockerfile`'s `camera-edge` image (stage `camera-mjpeg-build`), not an image of its own;
   core's `internal/cameralive` is its browser route (`docs/features/printer-cameras.md`,
   "MJPEG"). Its real-ffmpeg test skips without `ffmpeg` on `PATH`.
-  `gooeypages/` is ScadBuddy's Gooey pages that run in the browser (#11784): one Go program,
+  `gooeypages/` is ScadBuddy's Gooey pages that run in the browser (#11784), and the printers' notices that core's `internal/devices` also runs for the phone (`GET /api/v1/devices/notices`, #11911): one Go program for the browser,
   `cmd/gooeypages`, compiled for `GOOS=js GOARCH=wasm` by `frontend/scripts/gen-gooey.mjs`
   (in the image, by the root `Dockerfile`'s `gooey-pages` stage), not an image of its own.
-  Each page is a package that knows no browser (`printers/`: the markup in `printers.gooey`,
+  Each page is a package that knows no browser (`printers/`: the status page in `printers.gooey`, the printers' notices for the web's bell and the phone in `notice.go`,
   the values from the API's JSON, and when it reads), so its tests run on Linux with
-  `serve.Open`; only `cmd/gooeypages` touches `syscall/js`. A page has the signed-in person's
+  `serve.Open`; only `cmd/gooeypages` touches `syscall/js` (`notice.go` has the JSON of a snapshot from `serve/browser`, which builds everywhere). A page has the signed-in person's
   own rights: it calls the API as the web page does and holds no credential. Its gooey and
   the frontend's `@wonderforgelabs/gooey-react` speak one contract, so move both in one
-  change. Why these pages are not served from core: the served UI spec, §11.
+  change. Why these pages are not served from core, and why the phone's notices are: the served UI spec, §11.
   `telemetry/` is the OpenTelemetry setup every module uses (#7667): traces, metrics and
   logs over OTLP from the `OTEL_*` variables (off, at no cost, with no endpoint), the
   server and client HTTP wrappers, the slog bridge, the runtime and process metrics, and

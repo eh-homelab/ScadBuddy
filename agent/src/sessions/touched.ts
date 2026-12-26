@@ -942,6 +942,9 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'browser_open_print_dialog',
   'browser_replace_range',
   'browser_set_field',
+  'browser_set_gooey_value',
+  'browser_change_gooey_page',
+  'browser_reset_gooey_page',
 ])
 
 /**
