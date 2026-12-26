@@ -1,5 +1,5 @@
 import { WasmProgram } from '@wonderforgelabs/gooey-react'
-import { gunzipped } from './gunzipped'
+import { download } from './gunzipped'
 import pages from './generated/pages.wasm.gz?url'
 
 /**
@@ -8,10 +8,6 @@ import pages from './generated/pages.wasm.gz?url'
  * test mocks this module.
  */
 export const program = new WasmProgram({
-  wasm: async () => {
-    const answer = await fetch(pages)
-    if (!answer.ok) throw new Error(`the Gooey pages answered ${answer.status}`)
-    return gunzipped(await answer.arrayBuffer())
-  },
+  wasm: () => download(pages),
   exec: () => import('./generated/wasm_exec.js'),
 })

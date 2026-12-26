@@ -2,7 +2,7 @@
 
 Each open issue on the ScadBuddy board (eh-homelab org project 1) carries one
 Priority. Issue intake sets it on a new issue
-(`.github/workflows/issue-intake.yml`, step "Set the issue's Priority"); it
+(`.github/workflows/issue-intake.yml`, step "Put the issue on the project board"); it
 never changes a Priority that is already set. The owner agreed these rules on
 2026-12-02.
 
