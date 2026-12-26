@@ -4746,6 +4746,20 @@ describe("a native run's prints still to start (#4942, #4939)", () => {
     expect(firstText(await runTool(tool('list_waiting_prints'), {}, ctx()))).toEqual({ items: waiting, next_cursor: null, total: 1 })
   })
 
+  it('order_waiting_prints sends the whole order, and asks first', async () => {
+    const body = { printer: '00000000-0000-4000-8000-000000000001', run_ids: ['b'.repeat(32), RUN] }
+    let sent: unknown
+    server.use(
+      http.put(`${BACKEND}/api/v1/print/runs/waiting/order`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json([])
+      }),
+    )
+    expect(tool('order_waiting_prints').risk).toBe('outward')
+    await runTool({ ...tool('order_waiting_prints'), gated: false }, body, ctx())
+    expect(sent).toEqual(body)
+  })
+
   it('are outward: stopping them and saying the plate is clear each act on the printer', () => {
     expect([tool('stop_print_run').risk, tool('confirm_plate_clear').risk, tool('confirm_print_without_supports').risk]).toEqual([
       'outward',

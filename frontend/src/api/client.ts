@@ -3604,6 +3604,14 @@ export const api = {
   /** #11777 — every print ScadBuddy has still to start, with what each waits for. */
   listWaitingPrints: () => request<WaitingPrint[]>('/print/runs/waiting'),
 
+  /** #11779 — the order one printer's waiting prints start in; answers as `listWaitingPrints`. */
+  orderWaitingPrints: (printer: string, runIds: string[]) =>
+    request<WaitingPrint[]>('/print/runs/waiting/order', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ printer, run_ids: runIds }),
+    }),
+
   /** #4942 — stops the prints a native run has not started yet; the one printing carries on. */
   stopPrintRun: (runId: string) => request<PrintRun>(`/print/runs/${seg(runId)}/stop`, { method: 'POST' }),
 

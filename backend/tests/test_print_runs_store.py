@@ -1029,3 +1029,56 @@ async def test_temporal_down_stops_the_pass_once(
     assert len(client.timeouts) == 1 and client.timeouts[0] is not None
     records = [r for r in caplog.records if r.name == client_module.__name__]
     assert [r.levelno for r in records] == [level]
+
+
+async def test_waiting_runs_start_in_the_order_a_person_gave_them(
+    store: PrintRunStore, jobs: JobProjection
+) -> None:
+    """#11779: the card's run, the places and the list follow the order; a run nobody
+    ordered comes last, and an id that waits on another printer or not at all is passed
+    over. A run gives way only to one that was moved ahead and can start."""
+    printers = PrinterStore(jobs.pool, KEK)
+    one = printers.create(PrinterCreate(serial="01P00A000000001", name="One")).id
+    two = printers.create(PrinterCreate(serial="01P00A000000002", name="Two")).id
+    waiting = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
+
+    async def add(run_id: str, printer: str) -> None:
+        await store.insert_accepted(
+            run_id,
+            subject=PrintSubject.output(OUTPUT),
+            key=run_id,
+            slug="demo",
+            workflow_id=f"print-{run_id}",
+            workflow_run_id="w",
+            retention=None,
+            printer=printer,
+        )
+        await store.succeed(run_id, "demo", waiting)
+
+    async def order() -> list[str]:
+        return [row.run.id for row in await store.waiting_prints() if row.run.printer == one]
+
+    for run_id, printer in [("a", one), ("b", one), ("c", one), ("other", two)]:
+        await add(run_id, printer)
+    assert await order() == ["a", "b", "c"]
+    # Age puts "a" first, and "c" gives way to no one for it.
+    assert not await store.moved_ahead(one, "c")
+
+    await store.order_waiting(one, ["c", "other", "gone", "a", "b"])
+    await add("new", one)
+    assert await order() == ["c", "a", "b", "new"]
+    assert [await store.queue_place(one, r) for r in ("c", "a", "b", "new")] == [1, 2, 3, 4]
+    assert (await store.lan_waiting([one]))[one].id == "c"
+    assert await store.queue_place(two, "other") == 1
+    assert await store.moved_ahead(one, "a") and await store.moved_ahead(one, "new")
+    assert not await store.moved_ahead(one, "c")
+
+    # One that waits for a spool, or for an answer about supports, holds up no run.
+    spool = AwaitedSpool(slot_id=1, sb_number=7, label="S-7")
+    for held in ({"lan_awaiting_spools": [spool]}, {"lan_awaiting_supports": True}):
+        await store.update_result("c", "demo", waiting.model_copy(update=held))
+        assert not await store.moved_ahead(one, "a")
+
+    # The runs left out keep the order they had, after the named one.
+    await store.order_waiting(one, ["b"])
+    assert await order() == ["b", "c", "a", "new"]
