@@ -49,7 +49,7 @@ from scadbuddy.core.tracing import use_traceparent
 from scadbuddy.crud import render as crud_render_module
 from scadbuddy.crud.client import CrudSyncClient, CrudUnavailableError
 from scadbuddy.crud.guard import CRUD_HEADERS
-from scadbuddy.crud.render import RemoteJobProjection
+from scadbuddy.crud.render import ACCEPT_BUDGET, RemoteJobProjection
 from scadbuddy.library.assets import AssetStore
 from scadbuddy.render import submit as submit_module
 from scadbuddy.render.job_models import (
@@ -107,6 +107,7 @@ from scadbuddy.workflows.pipelines import (
     KIND,
     MIGRATE_EXECUTION_TIMEOUT,
     PREVIEW_TRANSFER,
+    SHORT,
     STATUS,
     SUBJECT,
     RenderPiece,
@@ -287,9 +288,16 @@ def clock() -> _Clock:
 #: The try and outage bound of `deps` (#10697). The test's render CRUD server runs on a
 #: thread that shares the GIL with the test: on a loaded runner one accept took past the
 #: client's default try timeout, the activity ran again, and the test counted two
-#: accepts. The accept names its own 2 s try, so it takes this bound too. It stays under
-#: the accept's own `pipelines.SHORT`.
+#: accepts. The accept names its own try (`crud/render.py` `ACCEPT_TIMEOUT`), so it takes
+#: this bound too. A try that waits this long for its answer, and the budget in which a
+#: later one may start (`ACCEPT_BUDGET`), end within the accept activity's
+#: `pipelines.SHORT` (`test_a_patient_accept_ends_within_its_activity`).
 PATIENT_BOUND = 50.0
+
+
+def test_a_patient_accept_ends_within_its_activity() -> None:
+    """Past that, Temporal runs the accept again, and a test counts two."""
+    assert SHORT.total_seconds() > PATIENT_BOUND + ACCEPT_BUDGET
 
 
 @asynccontextmanager
