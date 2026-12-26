@@ -32,9 +32,11 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  // ubuntu-latest has 4 CPUs. The mocked suite shares nothing but a static server: msw
-  // answers inside each page. A real backend's data is shared, so its specs run one by one.
-  workers: process.env.CI ? (realBackend ? 1 : 4) : undefined,
+  // The mocked suite shares nothing but a static server: msw answers inside each page. Two
+  // workers and not one per CPU: a page with the 3D view draws on several CPUs, and with
+  // four at once it missed the 5 s limit of `expect` (#11952). A real backend's data is
+  // shared, so its specs run one by one.
+  workers: process.env.CI ? (realBackend ? 1 : 2) : undefined,
   reporter: process.env.CI ? [['github'], ['list']] : 'list',
   use: {
     baseURL: realBackend ?? `http://127.0.0.1:${previewPort}`,
