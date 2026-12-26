@@ -338,7 +338,13 @@ func TestASessionFileIsOneObjectWithItsType(t *testing.T) {
 	content := f.read("content", "?path=uploads/0deb3e38-image.png", cookie(f.cookie))
 	expect(t, content.raw, string(changed))
 	expect(t, content.header.Get("Content-Type"), "image/png")
-	for _, bad := range []string{"uploads/../x", "file-history/x", "scratchpad/a\x01b", "/etc/passwd"} {
+	// What Claude Code keeps beside a session (#11879).
+	for _, dir := range []string{"tool-results", "images", "plans", "task-lists", "mcp-tasks", "set-aside", "memory", "remote-control"} {
+		path := dir + "/toolu_01.txt"
+		expect(t, f.upload(path, 0, 0, []byte(dir), "text/plain").status, 200)
+		expect(t, f.read("content", "?path="+path, cookie(f.cookie)).raw, dir)
+	}
+	for _, bad := range []string{"uploads/../x", "file-history/x", "scratchpad/a\x01b", "/etc/passwd", "memory", "plans/", "images/../x", "xplans/a"} {
 		expect(t, f.upload(bad, 0, 0, png, "image/png").status, 422)
 	}
 }
