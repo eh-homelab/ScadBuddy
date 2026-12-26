@@ -20,6 +20,7 @@ from pydantic import SecretStr
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+from scadbuddy.camera import recorder
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.presign import PresignRefusedError, presign_gets
 from scadbuddy.camera.presign_seal import (
@@ -260,8 +261,10 @@ def test_one_activitys_envelope_does_not_open_as_the_others() -> None:
 class _Worker:
     """A worker that runs until it is shut down, as temporalio's does."""
 
-    def __init__(self) -> None:
+    def __init__(self, _client: Any = None, **options: Any) -> None:
         self.ended = asyncio.Event()
+        self.options = options
+        self.task_queue = options.get("task_queue", "camera")
 
     async def run(self) -> None:
         await self.ended.wait()
@@ -294,6 +297,39 @@ async def test_the_camera_queue_never_stops_the_recording() -> None:
     stop.set()
     await asyncio.wait_for(serving, 1)
     assert made[1].ended.is_set()
+
+
+async def test_a_recorder_takes_one_timelapse_at_a_time_from_their_own_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorder that makes a timelapse leaves the next one to a free recorder, and still signs
+    and exports (#11758). Core starts them on this queue (`timelapse_test.go`)."""
+    made: list[_Worker] = []
+
+    def worker(client: Any, **options: Any) -> _Worker:
+        made.append(_Worker(client, **options))
+        return made[-1]
+
+    async def client(_settings: Any) -> None:
+        return None
+
+    monkeypatch.setattr(recorder, "Worker", worker)
+    monkeypatch.setattr(recorder, "_temporal_client", client)
+    stop = asyncio.Event()
+    serving = asyncio.create_task(serve_camera_queue(recorder_settings(), stop))
+    for _ in range(200):
+        if len(made) == 2:
+            break
+        await asyncio.sleep(0.01)
+    stop.set()
+    await asyncio.wait_for(serving, 1)
+    queues = {w.task_queue: w.options for w in made}
+    assert set(queues) == {"camera", "camera-timelapse"}
+    assert queues["camera-timelapse"]["max_concurrent_activities"] == 1
+    names = {q: [a.__name__ for a in o["activities"]] for q, o in queues.items()}
+    assert names["camera-timelapse"] == ["timelapse"]
+    assert "timelapse" not in names["camera"]
+    assert all(w.ended.is_set() for w in made)
 
 
 def test_the_camera_queue_needs_an_address_and_a_long_enough_key(

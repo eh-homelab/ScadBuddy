@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 )
@@ -634,6 +635,40 @@ func TestAMakeFailsOnlyOnTheRecordersOwnAnswer(t *testing.T) {
 	answer = errors.New("activity heartbeat timeout")
 	if got := try(); got.NonRetryable() || runs != 1 {
 		t.Fatal(got, runs)
+	}
+}
+
+// A request no recorder started in time is sealed again, however often: it uses up no try, and
+// a recorder never sees one past its skew (#11758).
+func TestAMakeSealsAFreshRequestWhileNoRecorderIsFree(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
+	waits := recorderTries + exportTries + 1
+	sealed := map[any]bool{}
+	a := &TimelapseActivities{Pool: pool, Key: key, pause: time.Millisecond,
+		execute: func(_ context.Context, _ string, input map[string]any, _ any) error {
+			sealed[input["sealed"]] = true
+			if len(sealed) <= waits {
+				return fmt.Errorf("camera_timelapse: %w", temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_SCHEDULE_TO_START, nil))
+			}
+			return errors.New("the recorder stopped")
+		}}
+	pending(t, a, done, run1)
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions(a.Make, activityOptions(MakeActivity))
+	_, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: run1})
+	if err == nil || !strings.Contains(err.Error(), "the recorder stopped") || len(sealed) != waits+1 {
+		t.Fatal(err, len(sealed))
+	}
+	start := timelapseStart("id", "camera")
+	// The recorders' queue (test_presign.py) and their skew (presign_seal.py MAX_SKEW_S, 300 s).
+	if start.TaskQueue != "camera-timelapse" || start.ScheduleToStartTimeout <= 0 || start.ScheduleToStartTimeout >= 300*time.Second {
+		t.Fatal(start.TaskQueue, start.ScheduleToStartTimeout)
 	}
 }
 

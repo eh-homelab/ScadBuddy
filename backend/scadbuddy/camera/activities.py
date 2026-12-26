@@ -7,7 +7,7 @@ Standalone Activity on this queue (`tools/go/core/internal/printrecordings`).
   and signs a GET of it (`export.py`).
 - `camera_timelapse` (#7331): one frame per layer change into an H.264 MP4 in the bucket,
   once per `timelapse_id`, and a GET of it signed (`timelapse.py`); core copies it into the
-  blob store.
+  blob store. It has a queue of its own (`TIMELAPSE_QUEUE_SUFFIX`).
 - `camera_still` (#9925): the first frame of one segment as a JPEG in the bucket, once per
   `still_id`, and a GET of it signed (`still.py`); core keeps it as a blob.
 
@@ -71,6 +71,9 @@ logger = logging.getLogger(__name__)
 
 #: The task queue: `SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA` on the recorders and in core.
 DEFAULT_QUEUE = "camera"
+#: The timelapses' own queue is the camera queue's name with this after it (core's
+#: `timelapseQueue`), so that a recorder takes one only when it can start it.
+TIMELAPSE_QUEUE_SUFFIX: Final = "-timelapse"
 #: The longest a signed URL holds: core asks for 6 h (`signer.go` `urlLife`, spec §6.4).
 MAX_URL_LIFE_S: Final = 6 * 3600
 #: A segment's object key below the prefix: `uploads.object_key`.
@@ -125,7 +128,8 @@ class ExportInput(BaseModel):
 MAX_LAYERS: Final = 20000
 #: The largest timelapse kept: core's blob uploads' limit (blobstore `uploadMax`).
 MAX_TIMELAPSE_BYTES: Final = 256 * 1024 * 1024
-#: The timelapses one recorder makes at once; another waits, heartbeating.
+#: The timelapses one recorder makes at once (`recorder.py` `timelapse_worker`); another waits
+#: in the queue, where any recorder can take it.
 TIMELAPSES_AT_ONCE: Final = 1
 
 
@@ -181,7 +185,6 @@ class CameraActivities:
         self._ffmpeg = ffmpeg
         self._uploader = Uploader(settings)
         self._building = asyncio.Semaphore(EXPORTS_AT_ONCE)
-        self._timelapses = asyncio.Semaphore(TIMELAPSES_AT_ONCE)
 
     async def client(self) -> S3Client:
         return await self._uploader.client()
@@ -268,12 +271,11 @@ class CameraActivities:
         answer = {"url": url, "expires_at": expires_at, "bytes": size, "built": built}
         return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=EXPORT)}
 
-    async def _turn(self, slots: asyncio.Semaphore | None = None) -> None:
-        """Wait for one of ``slots`` (`EXPORTS_AT_ONCE` by default), heartbeating."""
-        slots = slots or self._building
+    async def _turn(self) -> None:
+        """Wait for one of the `EXPORTS_AT_ONCE` builds, heartbeating."""
         while True:
             try:
-                await asyncio.wait_for(slots.acquire(), WAIT_BEAT_S)
+                await asyncio.wait_for(self._building.acquire(), WAIT_BEAT_S)
                 return
             except TimeoutError:
                 activity.heartbeat("waiting")
@@ -335,12 +337,8 @@ class CameraActivities:
         made = await _made(client, bucket, target)
         built = False
         if made is None:
-            await self._turn(self._timelapses)
-            try:
-                made = await self._make_timelapse(client, target, folder, ask)
-                built = True
-            finally:
-                self._timelapses.release()
+            made = await self._make_timelapse(client, target, folder, ask)
+            built = True
         url, expires_at = await self._signed_get(target, ask.filename, ask.expires_s)
         answer = {"url": url, "expires_at": expires_at, "built": built, **made}
         return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=TIMELAPSE)}

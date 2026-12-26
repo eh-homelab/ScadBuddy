@@ -76,7 +76,11 @@ from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Worker
 
 from scadbuddy.auth.service_auth import ServiceAuth, exchange_source
-from scadbuddy.camera.activities import CameraActivities
+from scadbuddy.camera.activities import (
+    TIMELAPSE_QUEUE_SUFFIX,
+    TIMELAPSES_AT_ONCE,
+    CameraActivities,
+)
 from scadbuddy.camera.feed import RETRY_MAX, RETRY_MIN, FeedSender
 from scadbuddy.camera.follow import ChangeFollower
 from scadbuddy.camera.footage import FootageActivities
@@ -1280,16 +1284,24 @@ async def serve_camera_queue(
     worker_of: Callable[[RecorderSettings], Awaitable[Worker]] | None = None,
     retry_s: float = CAMERA_QUEUE_RETRY_S,
 ) -> None:
-    """Serve the `camera` queue until `stop` (#7329). The recording never waits on it: a
-    Temporal that does not answer, or a worker that stops, is logged and tried again after
-    `retry_s`, while the recorder goes on recording."""
-    shared = CameraActivities(settings) if worker_of is None else None
-    make = worker_of or functools.partial(camera_worker, activities=shared)
+    """Serve the `camera` queue and the timelapses' own until `stop` (#7329, #11758). The
+    recording never waits on them: a Temporal that does not answer, or a worker that stops, is
+    logged and tried again after `retry_s`, while the recorder goes on recording."""
+    if worker_of is not None:
+        await _serve_camera_queue(settings, stop, worker_of, retry_s)
+        return
+    shared = CameraActivities(settings)
     try:
-        await _serve_camera_queue(settings, stop, make, retry_s)
+        await asyncio.gather(
+            *(
+                _serve_camera_queue(
+                    settings, stop, functools.partial(make, activities=shared), retry_s
+                )
+                for make in (camera_worker, timelapse_worker)
+            )
+        )
     finally:
-        if shared is not None:
-            await shared.aclose()
+        await shared.aclose()
 
 
 async def _serve_camera_queue(
@@ -1301,7 +1313,7 @@ async def _serve_camera_queue(
     while not stop.is_set():
         try:
             worker = await make(settings)
-            logger.info("camera recorder polling %s", settings.temporal_task_queue_camera)
+            logger.info("camera recorder polling %s", worker.task_queue)
             running = asyncio.create_task(worker.run())
             stopping = asyncio.create_task(stop.wait())
             await asyncio.wait({running, stopping}, return_when=asyncio.FIRST_COMPLETED)
@@ -1324,27 +1336,43 @@ async def camera_worker(
 ) -> Worker:
     """The `camera` queue's worker (#7329): the activities that need the bucket's keys.
     ``activities`` keeps its bucket client across the worker's reconnects."""
-    assert settings.temporal_address is not None
     activities = activities or CameraActivities(settings)
-    client = await Client.connect(
+    footage = FootageActivities(settings)
+    return Worker(
+        await _temporal_client(settings),
+        task_queue=settings.temporal_task_queue_camera,
+        activities=[
+            activities.presign,
+            activities.export,
+            activities.still,
+            footage.delete,
+            footage.list,
+        ],
+    )
+
+
+async def timelapse_worker(
+    settings: RecorderSettings, activities: CameraActivities | None = None
+) -> Worker:
+    """The timelapses' worker (#11758), on a queue of its own: it asks for a task only while it
+    makes fewer than `TIMELAPSES_AT_ONCE`, so a free recorder takes the next one."""
+    activities = activities or CameraActivities(settings)
+    return Worker(
+        await _temporal_client(settings),
+        task_queue=settings.temporal_task_queue_camera + TIMELAPSE_QUEUE_SUFFIX,
+        activities=[activities.timelapse],
+        max_concurrent_activities=TIMELAPSES_AT_ONCE,
+    )
+
+
+async def _temporal_client(settings: RecorderSettings) -> Client:
+    assert settings.temporal_address is not None
+    return await Client.connect(
         settings.temporal_address,
         namespace=settings.temporal_namespace,
         data_converter=pydantic_data_converter,
         interceptors=[TracingInterceptor()],
         runtime=worker_runtime("scadbuddy-camera-recorder"),
-    )
-    footage = FootageActivities(settings)
-    return Worker(
-        client,
-        task_queue=settings.temporal_task_queue_camera,
-        activities=[
-            activities.presign,
-            activities.export,
-            activities.timelapse,
-            activities.still,
-            footage.delete,
-            footage.list,
-        ],
     )
 
 

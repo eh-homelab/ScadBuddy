@@ -20,7 +20,7 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
   changes" draws the Edit, MultiEdit, Write and NotebookEdit changes of a file as a line diff,
   built from the calls' input. An open row reads the changes again when the file's counts
   change.
-- **Files**: the session's side files (scratchpad, task output, uploads). A text file shows as
+- **Files**: the session's side files (scratchpad, task output, uploads, large tool outputs, pasted pictures, plans, task lists and the project's memory). A text file shows as
   text (its first `TEXT_SHOWN_MAX` bytes; the rest is not downloaded) and a picture as a
   picture; every file has a download link. A shown text file is read again when fleetd uploads
   more of it.
@@ -104,6 +104,10 @@ list has the ended sessions of the person's machines after the running ones, wit
 the archived ones when they are asked for ([#11662](https://github.com/eh-homelab/ScadBuddy/issues/11662)). The mark is ScadBuddy's own, per machine: it
 stops and deletes nothing, and it does not archive the session on claude.ai. An archived session
 stays readable, and it is no longer archived once it runs again.
+
+Core archives a session by itself a day after it ended
+([#11820](https://github.com/eh-homelab/ScadBuddy/issues/11820)), and asks its machine for any file it
+lacks. One that a person unarchives stays with the ended ones until it runs again.
 
 Archiving asks the machine's fleetd to send the session's unsent files before the other ended
 sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
