@@ -32,7 +32,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  // ubuntu-latest has 4 CPUs. The mocked suite shares nothing but a static server: msw
+  // answers inside each page. A real backend's data is shared, so its specs run one by one.
+  workers: process.env.CI ? (realBackend ? 1 : 4) : undefined,
   reporter: process.env.CI ? [['github'], ['list']] : 'list',
   use: {
     baseURL: realBackend ?? `http://127.0.0.1:${previewPort}`,
