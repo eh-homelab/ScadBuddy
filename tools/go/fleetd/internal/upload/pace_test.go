@@ -361,7 +361,7 @@ func TestAPassPastItsTurnOpensNoEndedFile(t *testing.T) {
 	u := newUploader(core)
 	at, slept := clocked(u, core)
 	u.o.BackfillTurn = time.Minute
-	// Each read of the clock moves it past the turn the pass set at its start.
+	// Each read of the clock moves it past the turn the pass set when it reached the ended files.
 	u.now = func() time.Time {
 		now := *at
 		*at = at.Add(2 * time.Minute)
@@ -408,6 +408,41 @@ func TestSlowLiveUploadsLeaveTheBackfillItsTurn(t *testing.T) {
 	}
 	if core.states["ended.txt"] == nil {
 		t.Fatal("the ended session's file was not sent after 80 s of live uploads")
+	}
+}
+
+// The backfill's turn ends BackfillTurn after the pass reached the ended sessions: not sooner for the
+// live uploads before it, and not later for the ended files that are left.
+func TestTheBackfillsTurnEndsAfterItsFirstFile(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	clocked(u, core)
+	core.slow = 100 * time.Millisecond // under slowAnswer, so no wait holds the backfill back
+	u.o.BackfillTurn = 10 * time.Second
+	dir := t.TempDir()
+	var list []discover.File
+	for i := range 100 { // a begin and a commit each: 20 s
+		n := fmt.Sprintf("live-%03d.txt", i)
+		list = append(list, file(t, dir, n, n, true, 0))
+	}
+	for i := range 100 { // 20 s too
+		n := fmt.Sprintf("ended-%03d.txt", i)
+		list = append(list, file(t, dir, n, n, false, time.Hour))
+	}
+	var ended []time.Time
+	u.sent = func(f discover.File) {
+		if !f.Live {
+			ended = append(ended, u.now())
+		}
+	}
+	if err := u.Pass(context.Background(), list); err != nil {
+		t.Fatal(err)
+	}
+	if want := 50; len(ended) != want {
+		t.Fatalf("%d ended files were sent, want the %d of one turn", len(ended), want)
+	}
+	if d := ended[len(ended)-1].Sub(ended[0]); d >= u.o.BackfillTurn {
+		t.Fatalf("an ended file was sent %v after the first", d)
 	}
 }
 
