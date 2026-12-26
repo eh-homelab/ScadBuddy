@@ -1545,7 +1545,7 @@ are in area `fleet-logins` and take only a person signed in themselves: they set
   hostname.
 - `POST /api/v1/fleet/desktops {protocol, host, port, username?, domain?, password?, certificate?, width?,
   height?, quality?, save?}` opens one and answers `{desktop, connection}`. `save` (`{id}`, `{machine_id}`
-  or `{name}`) keeps the connection once the desktop is open. A refusal's `reason` is `desktops-off`,
+  or `{name}`) keeps the connection once the desktop is open; a `name` you have for the same place is that connection. A refusal's `reason` is `desktops-off`,
   `desktops-unset`, `desktops-unreachable`, or the service's own (`login-failed`, `unreachable`, …).
   `certificate-changed` carries the machine's new `certificate`: the open with it accepts it. With no
   `certificate`, the one of a saved connection to the same place counts.
