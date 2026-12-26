@@ -88,7 +88,7 @@ func (d *dir) Unlink(ctx context.Context, name string) (errno syscall.Errno) {
 	ctx, op := telemetry.StartOp(ctx, "unlink", telemetry.FolderID(d.id))
 	defer func() {
 		if errno == 0 {
-			d.markRemoved(name)
+			markRemoved(d.GetChild(name))
 		}
 		op.End(errno)
 	}()
@@ -258,7 +258,16 @@ func (d *dir) Rename(ctx context.Context, name string, newParent fs.InodeEmbedde
 		return syscall.ENOENT
 	case dstDir:
 		return syscall.EISDIR
-	case srcIsFile:
+	}
+	// A lookup in flight can put another node under newName, so its node is read before the rename.
+	if replaced, moved := to.GetChild(newName), d.GetChild(name); replaced != nil && replaced != moved {
+		defer func() {
+			if errno == 0 {
+				markRemoved(replaced)
+			}
+		}()
+	}
+	if srcIsFile {
 		return d.renameStored(ctx, name, srcFile, to, newName, dstFile, dstIsFile, dstQ)
 	}
 	return d.renameUnsent(ctx, srcN, srcE, to, newName, dstFile, dstIsFile, dstQ)

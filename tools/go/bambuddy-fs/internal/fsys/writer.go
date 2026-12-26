@@ -91,14 +91,16 @@ func (n *file) attach(write, created bool) (*pendingHandle, syscall.Errno) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if write && (n.file.ID != 0 || held != nil) {
+		// Opened anew, so the file is shown again: a stored one restored from the library's trash,
+		// or a queued one whose replacement was refused. An older handle may still hold the write
+		// that this one joins.
+		n.removed = false
+	}
 	p := n.pending
 	if p == nil {
 		if !write {
 			return nil, 0
-		}
-		if n.file.ID != 0 {
-			// Opened anew, so the library shows the file again, restored from its trash.
-			n.removed = false
 		}
 		p = &pending{node: n, base: n.file, seed: !created, dirty: created}
 		p.size.Store(n.file.Size)
