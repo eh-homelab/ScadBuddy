@@ -783,6 +783,54 @@ def test_every_waiting_print_is_listed_with_what_it_needs(
     assert [second[k] for k in named] == [None, None, 41, None, printer, "Garage"]
 
 
+def test_each_waiting_print_of_an_idle_printer_offers_its_own_start(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#11872: "Plate is clear" names one run, so a print behind the first offers it too, and
+    the clear starts that print: the first one keeps its own offer."""
+    printer = _printer(client)
+    printers: Printers = _state(client).components.get(PRINTERS)
+    printers.reports.put(printer, {"gcode_state": "IDLE"}, datetime.now(UTC))
+    queued = WAITING.model_copy(
+        update={
+            "lan": [],
+            "lan_awaiting_clear": True,
+            "lan_queued": LanQueued(state="RUNNING", job=STARTED, place=1),
+        }
+    )
+    first, second = (_run(client, workflow_reaper, queued, printer=printer) for _ in range(2))
+    controls = [one["control"] for one in client.get(RUNS_WAITING).json()]
+    shown = ("run_id", "queue_place", "awaiting_clear", "printer_idle", "queued_for_print")
+    assert [[control[k] for k in shown] for control in controls] == [
+        [first, 1, True, True, False],
+        [second, 2, True, True, False],
+    ]
+
+    _sequence(workflow_reaper, second, sequences)
+    assert client.post(f"/api/v1/print/runs/{second}/plate-cleared").status_code == 202
+    said = {
+        one["control"]["run_id"]: (one["control"]["awaiting_clear"], one["control"]["clear_said"])
+        for one in client.get(RUNS_WAITING).json()
+    }
+    assert said == {first: (True, False), second: (False, True)}
+
+
+def test_a_waiting_print_with_no_fresh_report_reads_its_run_alone(
+    client: TestClient, workflow_reaper: WorkflowReaper
+) -> None:
+    """#11872: the list asks neither Bambuddy nor the printer, so with only a report past
+    `MAX_AGE` it says what the run recorded: the print it was queued behind."""
+    printer = _printer(client)
+    printers: Printers = _state(client).components.get(PRINTERS)
+    printers.reports.put(printer, {"gcode_state": "IDLE"}, datetime.now(UTC) - MAX_AGE * 2)
+    queued = LanQueued(state="RUNNING", job=STARTED, place=1)
+    result = WAITING.model_copy(update={"lan": [], "lan_queued": queued})
+    _run(client, workflow_reaper, result, printer=printer)
+    (waiting,) = client.get(RUNS_WAITING).json()
+    control = waiting["control"]
+    assert (control["queued_for_print"], control["printer_idle"]) == (True, False)
+
+
 def test_a_waiting_print_whose_printer_was_deleted_is_still_listed(
     client: TestClient, workflow_reaper: WorkflowReaper, monkeypatch: pytest.MonkeyPatch
 ) -> None:

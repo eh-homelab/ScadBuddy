@@ -462,7 +462,8 @@ GIVE_WAY_BOUND = timedelta(days=30)
 #: print that no one is asked about. A sequence recorded before it starts that print at once.
 GIVE_WAY_PATCH = "print-lan-give-way"
 #: ``workflow.patched`` id of a LAN run that waits for a cleared plate before each later
-#: copy (#4939). Only a run planned with ``plate_clear`` asks, and no recorded run was.
+#: copy (#4939). A run planned with ``plate_clear`` asks, and so does one that gave way to
+#: a run put before it (#11779, behind ``GIVE_WAY_PATCH`` too); no recorded run was either.
 PLATE_CLEAR_PATCH = "print-lan-plate-clear"
 #: ``workflow.patched`` id of a LAN run's hold on its sliced files (#6122): ``slice_run``
 #: is sent the run's id and holds the file for it (`bambuddy/runs.py` `hold_run_file`),

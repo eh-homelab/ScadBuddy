@@ -799,7 +799,8 @@ class PrintRunResult(BaseModel):
     lan_stopped: LanStopped | None = None
     #: The printer has ended the print before the next of ``lan_waiting``, and the run
     #: waits for someone to say its plate is clear before it starts it (#4939,
-    #: ``lan_require_plate_clear``): ``POST /print/runs/{id}/plate-cleared``.
+    #: ``lan_require_plate_clear``, or after it gave way to a run put before it, #11779):
+    #: ``POST /print/runs/{id}/plate-cleared``.
     lan_awaiting_clear: bool = False
     #: Someone said the plate is clear (#9155, ``POST /print/runs/{id}/plate-cleared``),
     #: and the run starts its next print: recorded by the route at once, so a read before
