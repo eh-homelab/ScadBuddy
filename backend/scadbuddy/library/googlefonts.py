@@ -290,9 +290,8 @@ class GoogleFontsClient:
                 response = await client.get(url, **kwargs)
         except httpx.HTTPError as exc:
             # A timeout's own text is empty.
-            raise GoogleFontsRequestError(
-                f"{url} is unreachable: {exc or type(exc).__name__}"
-            ) from exc
+            reason = str(exc) or type(exc).__name__
+            raise GoogleFontsRequestError(f"{url} is unreachable: {reason}") from exc
         if response.status_code >= 400:
             raise GoogleFontsRequestError(
                 f"{url} answered {response.status_code}", status=response.status_code
