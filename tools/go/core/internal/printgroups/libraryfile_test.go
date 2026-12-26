@@ -265,6 +265,9 @@ func TestTheAgentsLinkNamesTheAgent(t *testing.T) {
 			if code, body := a.put("373", `{"library_file_id": 1000000001}`); code != 400 || body["reason"] != "invalid_author" {
 				t.Errorf("%s, malformed %s: %d %v", who, name, code, body)
 			}
+			if code, body := a.call("GET", "/api/v1/prints/373/library-file", ""); code != 400 || body["reason"] != "invalid_author" {
+				t.Errorf("%s's GET, malformed %s: %d %v", who, name, code, body)
+			}
 		}
 	}
 	if n := a.count(`SELECT count(*) FROM library_file_associations`); n != 0 {
