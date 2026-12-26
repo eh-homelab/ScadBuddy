@@ -38,9 +38,9 @@ so there, run it yourself before the first command:
 .claude/cloud-setup.sh
 ```
 
-It names what it could not install, and does nothing on any other machine. It holds no
-version: it reads `ci.yml`, `workers/rust/rust-toolchain.toml` and the lockfiles, so move a
-pin there. It leaves these out:
+It names what it could not install, and does nothing on any other machine
+(`.claude/cloud-setup.test.sh` checks both). It holds no version: it reads `ci.yml`,
+`workers/rust/rust-toolchain.toml`, `go.work` and the lockfiles, so move a pin there. It leaves these out:
 - Postgres: start Docker with `(dockerd >/tmp/dockerd.log 2>&1 &)`, then the container that
   `backend/CLAUDE.md` "Commands" names. Without it most of the API's tests skip.
 - The MakerWorld fixtures (Git LFS): `backend/CLAUDE.md` says when to pull them.

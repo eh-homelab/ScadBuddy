@@ -71,9 +71,17 @@ done
 cp "$serve/\$name.tgz" "\$out"
 STUB
 stub uv <<STUB
+[ ! -e "$tmp/hang" ] || exec sleep 60
 [ ! -e "$tmp/no-uv" ] || { echo "the index is out of reach" >&2; exit 1; }
 STUB
-for t in go cargo rustup pnpm protoc fusermount3 apt-get; do stub "$t" </dev/null; done
+for t in go rustup pnpm; do stub "$t" <<<"[ ! -e '$tmp/hang' ] || exec sleep 60"; done
+# With the toolchain missing, cargo is rustup's: it downloads one unless told not to.
+stub cargo <<STUB
+[ -e "$tmp/hang" ] || exit 0
+[ "\${RUSTUP_AUTO_INSTALL:-}" != 0 ] || exit 1
+exec sleep 60
+STUB
+for t in protoc fusermount3 apt-get; do stub "$t" </dev/null; done
 printf '#!/bin/sh\necho v22.0.0\n' >"$stubs/node"; chmod +x "$stubs/node"
 printf '#!/bin/sh\necho v24.0.0\n' >"$opt/node24/bin/node"; chmod +x "$opt/node24/bin/node"
 
@@ -99,7 +107,11 @@ for remote in "" false; do
 done
 
 touch "$tmp/hang"
-says "downloads that hang end in time and are named" 'NOT complete\. Failed: kustomize temporal\.$' SCADBUDDY_CLOUD_SETUP_LIMIT=1
+began=$SECONDS
+says "downloads that hang are named" \
+  'NOT complete\. Failed: agent-durable-packages agent-packages backend-packages frontend-packages go kustomize rust rust-crates temporal\.$' \
+  SCADBUDDY_CLOUD_SETUP_LIMIT=1
+if [ "$((SECONDS - began))" -lt 40 ]; then ok "they end in time"; else bad "a download went on after the limit"; fi
 rm "$tmp/hang"
 
 mv "$serve/temporal.tgz" "$tmp/good.tgz"; echo "not the pinned file" >"$serve/temporal.tgz"

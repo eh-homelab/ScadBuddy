@@ -6,15 +6,15 @@
 # https://code.claude.com/docs/en/claude-projects#what-threads-pick-up-from-your-repositories
 #
 # It does nothing unless CLAUDE_CODE_REMOTE is `true`, which only a cloud session sets.
-# Your own machine is never touched.
+# Your own machine is not touched (cloud-setup.test.sh checks it).
 #
 # It holds no version. The Temporal CLI, kustomize (each with its sha256) and Node's
 # major come from ci.yml, Rust from workers/rust/rust-toolchain.toml, Go from go.work,
 # and every package from its lockfile.
 #
-# It is safe to run again: each step first checks whether its work is done. It always
-# exits 0, because only then does Claude Code show a hook's output to Claude: a step
-# that failed is named in that output, and the session starts.
+# It is safe to run again: each step first checks whether its work is done. It exits 0
+# when a step fails too (cloud-setup.test.sh checks it), because only then does Claude
+# Code show a hook's output to Claude: the step is named there, and the session starts.
 #
 #   cloud-setup.sh          set the session up
 #   cloud-setup.sh --pins   print what ci.yml pins (name version sha256) and stop
@@ -121,7 +121,9 @@ rust_toolchain() {
 rust_crates() {
   cd workers/rust || return 1
   local target=x86_64-unknown-linux-gnu
-  cargo fetch --locked --offline --target "$target" || in_time cargo fetch --locked --target "$target"
+  # rustup would download a missing toolchain for the offline look too, with no time limit.
+  RUSTUP_AUTO_INSTALL=0 cargo fetch --locked --offline --target "$target" ||
+    in_time cargo fetch --locked --target "$target"
 }
 
 python_packages() { cd "$1" && in_time uv sync --frozen; }
