@@ -85,14 +85,27 @@ func (f *serviceFiles) serve(handler http.Handler) *httptest.Server {
 func TestCoreSendsAPasswordOnlyToItsOwnDesktopService(t *testing.T) {
 	files, other := newServiceFiles(t), newServiceFiles(t)
 	pod := newDesktopPod(t, files)
-	for name, dir := range map[string]string{
-		"a service of another CA": other.dir(x509.ExtKeyUsageClientAuth),
-		"no files":                t.TempDir(),
-	} {
+	late := t.TempDir()
+	at := func(dir string) *desktops {
 		d := &desktops{logins: newLogins(t, withDesktopURLs(pod.URL, dir)), pod: pod}
 		d.settingOn(fleet.DesktopsSetting)
-		got := d.as(d.cookie, "POST", "", rdpTo())
-		want := map[string]any{"a service of another CA": "desktops-unreachable", "no files": "desktops-unset"}[name]
-		expect(t, []any{got.body["reason"], len(pod.opens)}, []any{want, 0})
+		return d
 	}
+	refused := func(d *desktops, reason string) {
+		t.Helper()
+		expect(t, []any{d.as(d.cookie, "POST", "", rdpTo()).body["reason"], len(pod.opens)}, []any{reason, 0})
+	}
+	refused(at(""), "desktops-unset")
+	refused(at(other.dir(x509.ExtKeyUsageClientAuth)), "desktops-unreachable")
+	d := at(late)
+	refused(d, "desktops-unreachable")
+	// Files that come after the start count.
+	from := files.dir(x509.ExtKeyUsageClientAuth)
+	for _, name := range []string{"tls.crt", "tls.key", "ca.crt"} {
+		data, _ := os.ReadFile(filepath.Join(from, name))
+		if err := os.WriteFile(filepath.Join(late, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.opened()
 }

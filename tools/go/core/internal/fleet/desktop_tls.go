@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,18 +19,21 @@ import (
 const DesktopsTLSVariable = "SCADBUDDY_FLEET_DESKTOP_TLS_DIR"
 
 // Reach sets where the desktop service is: urls as DesktopsVariable has them, and dir as
-// DesktopsTLSVariable. With no usable files in dir there is no service to reach.
+// DesktopsTLSVariable. With no dir there is no service to reach. Files that are not in it yet may still
+// come: a connection reads them.
 func (d *Desktops) Reach(urls, dir string) {
 	if d.Pods = DesktopPods(urls); len(d.Pods) == 0 {
 		return
 	}
-	client, err := DesktopClient(dir)
-	if err != nil {
-		slog.Error("the remote desktops are off: "+DesktopsTLSVariable, "error", err.Error())
+	if dir == "" {
+		slog.Error("the remote desktops are off: " + DesktopsTLSVariable + " names no directory")
 		d.Pods = nil
 		return
 	}
-	d.Client = client
+	if _, err := desktopProof(dir); err != nil {
+		slog.Error("no remote desktop opens: "+DesktopsTLSVariable, "error", err.Error())
+	}
+	d.Client = desktopClient(dir)
 }
 
 // desktopProof reads dir's files.
@@ -51,13 +53,10 @@ func desktopProof(dir string) (*tls.Config, error) {
 	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{own}, RootCAs: service}, nil
 }
 
-// DesktopClient reaches the desktop service with dir's files, which it reads again for each connection,
+// desktopClient reaches the desktop service with dir's files, which it reads again for each connection,
 // so a renewed certificate needs no restart. It follows no redirect, which could carry a password
 // elsewhere, and uses no proxy.
-func DesktopClient(dir string) (*http.Client, error) {
-	if _, err := desktopProof(dir); err != nil {
-		return nil, fmt.Errorf("the TLS files in %q: %w", dir, err)
-	}
+func desktopClient(dir string) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(context.Context, string, string) (net.Conn, error) {
@@ -76,5 +75,5 @@ func DesktopClient(dir string) (*http.Client, error) {
 			DisableCompression:    true,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, nil
+	}
 }

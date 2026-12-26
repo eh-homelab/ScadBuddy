@@ -1531,7 +1531,8 @@ saved and passes the picture and their input on. `SCADBUDDY_FLEET_DESKTOP_URL` n
 pods, a comma list of `https` base URLs in a fixed order: a desktop's id starts with its pod's place in it.
 `SCADBUDDY_FLEET_DESKTOP_TLS_DIR` is a directory with core's client certificate (`tls.crt`, `tls.key`), by which
 the service knows core, and the CA of the service's (`ca.crt`), by which core knows the service before it
-sends a password (`desktop_tls.go`). With no usable files there the routes answer `desktops-unset`.
+sends a password (`desktop_tls.go`). Core reads them for each connection. Unset, the routes
+answer `desktops-unset`.
 The stored setting `fleet_desktops` gates it, off by default and changed only by a person. The routes
 are in area `fleet-logins` and take only a person signed in themselves: they set no `PersonAlso`.
 
