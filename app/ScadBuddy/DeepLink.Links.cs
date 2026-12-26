@@ -53,8 +53,14 @@ public static partial class DeepLink
 	/// <summary>The origin with its host in ASCII (punycode), so a look-alike host never reads as another.</summary>
 	public static string OriginOf(Uri address) => $"{address.Scheme}://{address.IdnHost}{(address.IsDefaultPort ? "" : $":{address.Port}")}";
 
+	const string PrintersPath = "/printers/status";
+
 	/// <summary>The printer status page (#11785) on the origin of <paramref name="address"/>, the page the app opens.</summary>
-	public static string PrintersPage(string address) => OriginOf(new Uri(address)) + "/printers/status";
+	public static string PrintersPage(string address) => OriginOf(new Uri(address)) + PrintersPath;
+
+	/// <summary>Whether <paramref name="shown"/>, the web view's current address, is <see cref="PrintersPage"/> of <paramref name="address"/>.</summary>
+	public static bool IsPrintersPage(string? shown, string address) =>
+		Uri.TryCreate(shown, UriKind.Absolute, out var page) && page.AbsolutePath == PrintersPath && OpensInApp(page, OriginOf(new Uri(address)));
 
 	/// <summary>
 	/// Whether an http or https link opens in the app's web view: only on the web view's own

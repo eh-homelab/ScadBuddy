@@ -40,7 +40,8 @@ The app logs each read under the logcat tag `ScadBuddyNfc`.
 ## Phone checks
 
 The toolbar (#11785): "Printers" shows each printer's state, its "Open" goes to that printer's
-page, and Back returns, in the end to the scan page.
+page, and Back returns, in the end to the scan page. "Printers" tapped again while it shows
+reloads it, and one Back still leaves it (#11875).
 
 With the app installed and paired, and the app behind:
 

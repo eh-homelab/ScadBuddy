@@ -78,6 +78,28 @@ public class DeepLinkTests
 		Assert.True(DeepLink.OpensInApp(new Uri(page), DeepLink.OriginOf(new Uri(address))));
 	}
 
+	[Theory]
+	[InlineData("https://sb.example/printers/status", "https://sb.example/scan")]
+	[InlineData("https://sb.example/printers/status?x=1#y", "https://sb.example/scan")]
+	[InlineData("https://xn--scdbuddy-1za.example/printers/status", "https://scädbuddy.example/scan")]
+	public void ThePrintersPageIsKnownWhenItShows(string shown, string address)
+	{
+		Assert.True(DeepLink.IsPrintersPage(shown, address));
+		Assert.True(DeepLink.IsPrintersPage(DeepLink.PrintersPage(address), address));
+	}
+
+	[Theory]
+	[InlineData(null)]
+	[InlineData("")]
+	[InlineData("about:blank")]
+	[InlineData("https://sb.example/scan")]
+	[InlineData("https://sb.example/printers")]
+	[InlineData("https://sb.example/printers/00000000-0000-4000-8000-000000000001")]
+	[InlineData("https://sb.example:8443/printers/status")]
+	[InlineData("https://other.example/printers/status")]
+	public void AnotherPageIsNotThePrintersPage(string? shown) =>
+		Assert.False(DeepLink.IsPrintersPage(shown, "https://sb.example/scan"));
+
 	[Fact]
 	public void TheQuestionNamesTheServerInPunycode()
 	{
