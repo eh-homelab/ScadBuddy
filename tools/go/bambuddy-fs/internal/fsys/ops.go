@@ -86,7 +86,12 @@ func (d *dir) Unlink(ctx context.Context, name string) (errno syscall.Errno) {
 		return syscall.EROFS
 	}
 	ctx, op := telemetry.StartOp(ctx, "unlink", telemetry.FolderID(d.id))
-	defer func() { op.End(errno) }()
+	defer func() {
+		if errno == 0 {
+			d.markRemoved(name)
+		}
+		op.End(errno)
+	}()
 	l, errno := d.tree.view(ctx, d.id, current)
 	if errno != 0 {
 		return errno
@@ -108,7 +113,7 @@ func (d *dir) Unlink(ctx context.Context, name string) (errno syscall.Errno) {
 			return d.tree.unqueue(ctx, e)
 		}
 		if child != nil {
-			// Never uploaded: its writer finds it unlinked and sends nothing. What a
+			// Never uploaded: its writer finds it removed and sends nothing. What a
 			// rename landed it on goes with it.
 			n.mu.Lock()
 			var shadowed []base
