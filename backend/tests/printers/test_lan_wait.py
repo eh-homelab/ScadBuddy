@@ -140,44 +140,106 @@ class Order:
         return answer
 
 
+class Watched:
+    """The report the printer's watch keeps: each of ``states`` once, then the last, seen
+    ``age`` ago."""
+
+    def __init__(self, *states: str, age: timedelta = timedelta(0)) -> None:
+        self.states = list(states)
+        self.age = age
+
+    def get(self, printer_id: str) -> tuple[dict[str, Any], datetime] | None:
+        if not self.states:
+            return None
+        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        return {"gcode_state": state}, datetime.now(UTC) - self.age
+
+
+def _giving_way(
+    monkeypatch: pytest.MonkeyPatch, order: Order, probes: list[bool], reports: Watched
+) -> LanActivities:
+    """Activities whose printer answers each question of whether it prints with the next of
+    ``probes``; one asked past the last fails."""
+    lan = _wait()
+    lan.d.runs = order
+    lan.d.reports = cast(PrinterReportStore, reports)
+
+    async def printing(printer: str) -> bool:
+        return probes.pop(0)
+
+    monkeypatch.setattr(lan, "_prints", printing)
+    return lan
+
+
 @pytest.mark.parametrize(
-    ("answers", "prints", "attempt", "gave_way", "asked"),
+    ("answers", "probes", "stored", "attempt", "gave_way", "asked"),
     [
-        ([False], [], 1, False, 1),
-        ([True, False], [False], 1, True, 2),
-        # The run put before it has started: its print is waited out.
-        ([True, False], [True, False], 1, True, 3),
+        ([False], [], [], 1, False, 1),
+        ([True, False], [False], [], 1, True, 2),
+        # The run put before it has started: its print is waited out by the stored report,
+        # and the printer is asked once (#11924).
+        ([True, False], [True], ["RUNNING", "PAUSE", "FINISH"], 1, True, 5),
+        # Another run put before it meanwhile: the printer is asked again after it.
+        ([True, False, True, False], [True, False], ["FINISH"], 1, True, 4),
         # An order that cannot be read holds a run that waits already, and no other.
-        ([True, OSError("down"), False], [False], 1, True, 3),
-        ([OSError("down")], [], 1, False, 1),
+        ([True, OSError("down"), False], [False], [], 1, True, 3),
+        ([OSError("down")], [], [], 1, False, 1),
         # A retry that no heartbeat told of a wait reads the printer too.
-        ([False], [True, False], 2, True, 2),
-        ([False], [False], 2, False, 1),
+        ([False], [True], ["FINISH"], 2, True, 2),
+        ([False], [False], [], 2, False, 1),
     ],
-    ids=["none", "ahead", "prints", "unread-held", "unread", "retried-busy", "retried-idle"],
+    ids=[
+        "none",
+        "ahead",
+        "prints",
+        "ahead-again",
+        "unread-held",
+        "unread",
+        "retried-busy",
+        "retried-idle",
+    ],
 )
 async def test_a_run_gives_way_to_one_put_before_it(
     monkeypatch: pytest.MonkeyPatch,
     answers: list[bool | Exception],
-    prints: list[bool],
+    probes: list[bool],
+    stored: list[str],
     attempt: int,
     gave_way: bool,
     asked: int,
 ) -> None:
     """#11779: it waits while a run put before it waits or prints, and says that it did."""
-    lan, order = _wait(), Order(*answers)
-    lan.d.runs = order
-
-    async def printing(printer: str) -> bool:
-        return prints.pop(0)
-
-    monkeypatch.setattr(lan, "_prints", printing)
+    order = Order(*answers)
+    lan = _giving_way(monkeypatch, order, probes, Watched(*stored))
     env = ActivityEnvironment()
     env.info = dataclasses.replace(env.info, attempt=attempt)
     async with asyncio.timeout(5):
         answer = await env.run(lan.lan_give_way, LanGiveWayInput(printer="p", run_id="a" * 32))
     assert answer is gave_way
-    assert (order.asked, prints) == (asked, [])
+    assert (order.asked, probes) == (asked, [])
+
+
+@pytest.mark.parametrize("states", [["FINISH"], []], ids=["older", "none"])
+async def test_a_stored_report_older_than_the_printers_answer_ends_no_wait(
+    monkeypatch: pytest.MonkeyPatch, states: list[str]
+) -> None:
+    """#11924: the printer said that it prints, and no report since says otherwise: the
+    run goes on giving way, and asks the printer again only once that answer is stale."""
+    order, reports = Order(True, False), Watched(*states, age=timedelta(minutes=1))
+    probes = [True]
+    lan = _giving_way(monkeypatch, order, probes, reports)
+    env, wait = ActivityEnvironment(), LanGiveWayInput(printer="p", run_id="a" * 32)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):
+            await env.run(lan.lan_give_way, wait)
+    assert probes == [] and order.asked > 2
+
+    monkeypatch.setattr("scadbuddy.printers.print_activities.STALE_AFTER", timedelta(0))
+    probes = [True, True, False]
+    lan = _giving_way(monkeypatch, Order(True, False), probes, reports)
+    async with asyncio.timeout(5):
+        assert await ActivityEnvironment().run(lan.lan_give_way, wait) is True
+    assert probes == []
 
 
 async def test_a_retry_that_was_giving_way_reads_the_printer_and_says_so(

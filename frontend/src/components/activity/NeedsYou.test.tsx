@@ -11,6 +11,7 @@ import { changeFlowTrigger } from '../../mocks/features/flowTriggers'
 import { resetMockState } from '../../mocks/handlers'
 import { NeedsYouHarness } from '../../test/needsYou'
 import { renderPage } from '../../test/utils'
+import { getSpool } from '../../api/filament'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { seedHomeReturn, setMockAwaitedTrays } from '../../mocks/features/filament'
@@ -133,6 +134,23 @@ describe('NeedsYouSection (#6399)', () => {
     )
     expect(row).toHaveTextContent('asked 5 min')
     expect(within(row).getByRole('link', { name: 'Show the print' })).toHaveAttribute('href', '/history')
+  })
+
+  it.each([
+    ['one print', ['r1'], 'waits for S-11 to be loaded', 'Load it into a tray of the printer and the print starts.'],
+    [
+      'prints on several printers (#11836)',
+      ['r1', 'r2'],
+      'and 1 more print wait for S-11 to be loaded',
+      'Load it into a tray of a printer that waits for it, and the prints there start.',
+    ],
+  ])('says where to load a spool that is awaited by %s', async (_, runs, title, load) => {
+    const spool = await getSpool(spoolId(11))
+    const awaited_by = runs.map((run_id) => ({ run_id, print_name: 'Name tag', printer_name: `Printer ${run_id}` }))
+    renderPage(<NeedsYouRow item={{ kind: 'spool-wait', key: 'spool-wait:s', spool: { ...spool, awaited_by } }} now={Date.now()} />)
+    const row = screen.getByTestId('needs-you-item')
+    expect(row).toHaveTextContent(title)
+    expect(row).toHaveTextContent(load)
   })
 
   it('lists the rest when the tray-wait route is a 404', async () => {

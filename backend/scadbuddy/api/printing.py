@@ -1438,9 +1438,12 @@ async def get_waiting_prints(runs: PrintRunsDep, printers: PrintersDep) -> list[
     """Every native run with prints still to start (#11777): it waits for a spool, for a
     busy printer, for a clear plate, or to be told it may print without supports. By
     printer, each printer's in the order ``PUT /print/runs/waiting/order`` set, then
-    the oldest first; one that waits for a spool holds up none behind it. Read from
+    the oldest first; one that waits for a spool or for an answer about supports holds up
+    none behind it. Read from
     ScadBuddy's own records and the printers' stored reports: neither Bambuddy nor a
-    printer is asked. Bambuddy's queue
+    printer is asked. So with no fresh report of its printer, what a queued run waits for
+    is what the run recorded, where the printer's card (``GET /print/printers/now``), which
+    asks Bambuddy, may say more. Bambuddy's queue
     is ``/farm/queue``. Stop a run's waiting prints with
     ``POST /print/runs/{run_id}/stop``."""
     rows = await runs.store.waiting_prints()
@@ -1496,8 +1499,9 @@ async def put_waiting_order(
     """Put one printer's waiting native runs in the order of ``run_ids`` (#11779). The
     printer's card then offers the first one's controls, so "the plate is clear" there
     starts it, and a run of several copies that starts its next with no one asked gives way
-    to a run put before it. A run that waits for a spool holds up none behind it. An id that
-    waits no more is passed over, and the waiting runs not named follow in the order they had.
+    to a run put before it. A run that waits for a spool or for an answer about supports
+    holds up none behind it. An id that waits no more is passed over, and the waiting runs
+    not named follow in the order they had.
     Answers the waiting prints of every printer, as ``GET /print/runs/waiting`` does."""
     await runs.store.order_waiting(str(body.printer), body.run_ids)
     return await get_waiting_prints(runs, printers)

@@ -86,26 +86,24 @@ function WaitingPrintItem({ print, view, order }: { print: WaitingPrint; view: P
 interface OrderProps {
   first: boolean
   last: boolean
+  /** A move is on its way: another one's order would be built from the list before it. */
+  moving: boolean
   move: (by: -1 | 1) => Promise<void>
 }
 
 /** #11779 — one place earlier or later among the prints that wait on the same printer. */
-function OrderButtons({ first, last, move, name }: OrderProps & { name: string }) {
-  const [busy, setBusy] = useState(false)
+function OrderButtons({ first, last, moving, move, name }: OrderProps & { name: string }) {
   const [error, setError] = useState<string | null>(null)
   const send = (by: -1 | 1) => {
-    setBusy(true)
     setError(null)
-    move(by)
-      .catch((cause: unknown) => setError(cause instanceof ApiError ? cause.detail : 'the request failed'))
-      .finally(() => setBusy(false))
+    move(by).catch((cause: unknown) => setError(cause instanceof ApiError ? cause.detail : 'the request failed'))
   }
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-      <Button size="sm" variant="outline" disabled={busy || first} aria-label={`Start ${name} earlier`} onClick={() => send(-1)}>
+      <Button size="sm" variant="outline" disabled={moving || first} aria-label={`Start ${name} earlier`} onClick={() => send(-1)}>
         <ArrowUpIcon aria-hidden /> Earlier
       </Button>
-      <Button size="sm" variant="outline" disabled={busy || last} aria-label={`Start ${name} later`} onClick={() => send(1)}>
+      <Button size="sm" variant="outline" disabled={moving || last} aria-label={`Start ${name} later`} onClick={() => send(1)}>
         <ArrowDownIcon aria-hidden /> Later
       </Button>
       {error !== null && (
@@ -121,8 +119,15 @@ function OrderButtons({ first, last, move, name }: OrderProps & { name: string }
  * ScadBuddy's waiting prints as rows, in the order the server gives: by printer, in the order a
  * person set, then the oldest first. With `move` (#11779) a print whose printer has others waiting can change place;
  * a list that leaves some out passes none, because a step past a hidden print shows nothing.
+ * One change at a time: each sends its printer's whole order, so a second one sent before the
+ * first is answered would undo it (#11924).
  */
 export function WaitingPrintItems({ prints, view, move }: { prints: readonly WaitingPrint[]; view: PrintsView; move?: MoveWaiting }) {
+  const [moving, setMoving] = useState(false)
+  const send = (print: WaitingPrint, by: -1 | 1, how: MoveWaiting) => {
+    setMoving(true)
+    return how(print, by).finally(() => setMoving(false))
+  }
   return prints.map((print) => {
     const mates = print.printer === null ? [] : prints.filter((one) => one.printer === print.printer)
     const at = mates.indexOf(print)
@@ -133,7 +138,7 @@ export function WaitingPrintItems({ prints, view, move }: { prints: readonly Wai
         view={view}
         order={
           move && mates.length > 1
-            ? { first: at === 0, last: at === mates.length - 1, move: (by) => move(print, by) }
+            ? { first: at === 0, last: at === mates.length - 1, moving, move: (by) => send(print, by, move) }
             : undefined
         }
       />

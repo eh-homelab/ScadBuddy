@@ -111,7 +111,12 @@ from scadbuddy.printers.nozzle_mapping import choose_nozzles, read_rack_plan
 from scadbuddy.printers.progress import lan_ended, shows
 from scadbuddy.printers.reports import PrinterReportStore, report_status
 from scadbuddy.printers.spool_wait import TrayReads, spools_now, unread_spools
-from scadbuddy.printers.status import RUNNING, print_error_text, status_from_report
+from scadbuddy.printers.status import (
+    RUNNING,
+    STALE_AFTER,
+    print_error_text,
+    status_from_report,
+)
 from scadbuddy.printers.store import KekMissingError, NoAccessCodeError, PrinterStore
 from scadbuddy.printers.virtual_dispatch import (
     DISPATCH_MODES,
@@ -1026,15 +1031,22 @@ class LanActivities:
         info = activity.info()
         held = bool(info.heartbeat_details and info.heartbeat_details[0])
         retried = info.attempt > 1
+        # When the printer itself last said that it prints; ``None`` asks it.
+        asked: datetime | None = None
         while True:
             ahead = await self._moved_ahead(input.printer, input.run_id, held)
-            waits = (
-                ahead is True
-                or (held and ahead is None)
-                or ((held or retried) and await self._prints(input.printer))
-            )
-            if not waits:
+            if ahead is True or (held and ahead is None):
+                # Its print is still to start, so what the printer said before is old.
+                asked = None
+            elif not (held or retried):
                 return held
+            else:
+                prints = None if asked is None else await self._stored_prints(input.printer, asked)
+                if prints is None:
+                    prints = await self._prints(input.printer)
+                    asked = datetime.now(UTC)
+                if not prints:
+                    return held
             held = True
             activity.heartbeat(held)
             await asyncio.sleep(self.d.wait_poll)
@@ -1064,6 +1076,22 @@ class LanActivities:
         except (OSError, aiomqtt.MqttError, TimeoutError, ConnectionError):
             return True
         return busy_with(report.print, report.received_at, plate_clear=False) is not None
+
+    async def _stored_prints(self, printer: str, asked: datetime) -> bool | None:
+        """Whether ``printer``, which said at ``asked`` that it prints or gave no answer,
+        prints now: by the report its watch keeps, so a print of hours opens no connection at
+        each poll. Only a report newer than ``asked`` can say that the print ended. With none, it
+        prints until ``asked`` is `STALE_AFTER` old, then ``None``: ask the printer again."""
+        reports = self.d.reports
+        stored = (
+            None
+            if reports is None
+            else await heartbeating(asyncio.to_thread(reports.get, printer), details=(True,))
+        )
+        oldest = datetime.now(UTC) - STALE_AFTER
+        if stored is not None and stored[1] > max(asked, oldest):
+            return busy_with(*stored, plate_clear=False) is not None
+        return True if asked > oldest else None
 
     @activity.defn(name=LAN_HANDED_START_ACTIVITY)
     async def lan_handed_start(self, input: LanHandedStartInput) -> LanStarted:

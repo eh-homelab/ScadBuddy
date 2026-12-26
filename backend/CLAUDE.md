@@ -1086,7 +1086,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The plan carries at most `filament/models.py` `OTHER_SPOOLS_MAX` of the SB spools no
   tray holds (`read_sb_spools`, #8842), and every spool the plan names besides; the
   dialog's list (`route_trays`) is not bounded.
-  The card (`PrintRuns.lan_waiting`) puts such a run after the runs that can print, and
+  The card (`PrintRuns.lan_waiting`) puts such a run, and one that waits for an answer
+  about supports, after the runs that can print, and
   `queue_place` still counts it, as it may go back to the busy queue ahead of newer runs.
   A queued run's place is counted when it is shown (#8908, `printers/progress.py`
   `live_place`): every print route that answers a run to a client
@@ -1144,7 +1145,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   on a busy printer (#6871) starts all of them there, the first included; its controls
   (#4942, #4939) are `POST /print/runs/{id}/stop` (cancels the sequence, which records
   `lan_stopped`) and `…/plate-cleared` (the `plate_cleared` signal, for a run planned with
-  the stored setting `lan_require_plate_clear`, behind `PLATE_CLEAR_PATCH`, and for a run
+  the stored setting `lan_require_plate_clear`, behind `PLATE_CLEAR_PATCH`, for a run
+  without it that gave way to a run put before it (#11779, `lan_give_way`), behind
+  `GIVE_WAY_PATCH` and `PLATE_CLEAR_PATCH`, and for a run
   queued on a busy printer, whatever that setting says, behind `BUSY_PATCH`). The strip
   shows each printer's first waiting run (the order a person set,
   `PrintRunStore.order_waiting`, then the oldest) and only reads; a run whose sequence is gone is
