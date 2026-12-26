@@ -624,6 +624,7 @@ static void run_rdp(void)
 static struct {
 	rfbClient *client;
 	bool asked, no_login, unsupported;
+	bool painted; // the update that comes in holds pixels
 	int width, height;
 } vnc;
 
@@ -674,14 +675,22 @@ static rfbBool vnc_buffer(rfbClient *client)
 	client->frameBuffer = fresh;
 	vnc.width = client->width;
 	vnc.height = client->height;
-	view.dirty = true;
+	view.dirty = false; // until its first pixels the buffer is black
 	return TRUE;
 }
 
+static void vnc_pixels(rfbClient *client, int x, int y, int w, int h)
+{
+	(void)client, (void)x, (void)y, (void)w, (void)h;
+	vnc.painted = true;
+}
+
+// vnc_updated ends an update. A server's first ones may hold no pixels, only what it can do.
 static void vnc_updated(rfbClient *client)
 {
 	(void)client;
-	view.dirty = true;
+	view.dirty = view.dirty || vnc.painted;
+	vnc.painted = false;
 }
 
 static void vnc_pointer(int x, int y, int buttons)
@@ -706,6 +715,7 @@ static void run_vnc(void)
 	c->GetPassword = vnc_password;
 	c->GetCredential = vnc_credential;
 	c->MallocFrameBuffer = vnc_buffer;
+	c->GotFrameBufferUpdate = vnc_pixels;
 	c->FinishedFrameBufferUpdate = vnc_updated;
 	c->canHandleNewFBSize = TRUE;
 	c->appData.shareDesktop = TRUE;
@@ -724,7 +734,6 @@ static void run_vnc(void)
 	if (!rfbInitClient(c, NULL, NULL)) {
 		fail(vnc.unsupported ? "security-unsupported" : vnc.no_login ? "login-needed" : vnc.asked ? "login-failed" : "protocol-failed");
 	}
-	view.dirty = false; // until the first update, the buffer is black
 	connected(vnc.width, vnc.height, true, "");
 	handler = (input_handler){ vnc_pointer, vnc_key, NULL };
 	for (;;) {
