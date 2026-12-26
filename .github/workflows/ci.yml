@@ -655,8 +655,8 @@ jobs:
   # A job of its own, in three shards, rather than steps after the unit tests.
   # In one job the two took about 8 and 9 minutes on main (Unit tests 377-496 s,
   # Playwright smoke 444-533 s), so the job sat at 15.5-19.5 of its 20 minutes,
-  # and #3762's timed out in Playwright. Each shard keeps the config's one CI
-  # worker (`playwright.config.ts`), so a test sees the machine it always did.
+  # and #3762's timed out in Playwright. Each shard runs the config's CI worker
+  # count (`workers` in `playwright.config.ts`, which says why it is what it is).
   # `frontend-e2e-split` checks that the three shards ran the whole suite.
   frontend-e2e:
     name: Frontend Playwright (${{ matrix.shard }}/3)
