@@ -12,6 +12,7 @@ use (
 	./tools/go/fleet
 	./tools/go/fleetchat
 	./tools/go/fleetd
+	./tools/go/fleetdesktop
 	./tools/go/gooeypages
 	./tools/go/scadbuddy-client
 	./tools/go/telemetry

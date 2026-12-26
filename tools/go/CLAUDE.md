@@ -152,6 +152,11 @@ within `--update-interval`.
   `Dockerfile`'s `camera-edge` image (stage `camera-mjpeg-build`), not an image of its own;
   core's `internal/cameralive` is its browser route (`docs/features/printer-cameras.md`,
   "MJPEG"). Its real-ffmpeg test skips without `ffmpeg` on `PATH`.
+  `fleetdesktop/` is the Fleet's remote desktops (#11897): `scadbuddy-fleet-desktop`, which opens a
+  desktop at a host and port over RDP or VNC and serves it as MJPEG, and `helper/deskview.c`, its C
+  client over FreeRDP and libvncclient, one process per desktop. `tools/go/fleet/Dockerfile` builds
+  both into the fleet image, so it is no image of its own (its command is under `cmd/`); README
+  there. Its tests against real servers skip without a built `deskview` in `DESKVIEW`.
   `gooeypages/` is ScadBuddy's Gooey pages that run in the browser (#11784): one Go program,
   `cmd/gooeypages`, compiled for `GOOS=js GOARCH=wasm` by `frontend/scripts/gen-gooey.mjs`
   (in the image, by the root `Dockerfile`'s `gooey-pages` stage), not an image of its own.

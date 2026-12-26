@@ -31,6 +31,7 @@ backend is listed by `python -m scadbuddy.tools.settings_reference`. Paths under
 | [agent-durable](#agent-durable) | `scadbuddy-agent-durable` (`agent-durable`) | `python -m scadbuddy_durable` | 8082 (health) | yes, mounted (today's manifests) |
 | [Slicer worker](#slicer-worker) | `scadbuddy-slicer` (`slicer`) | `scadbuddy-slicer` | 9090 | no |
 | [Fleet chat server](#fleet-chat-server) | `ghcr.io/eh-homelab/scadbuddy-fleet` (`tools/go/fleet/Dockerfile`) | `scadbuddy-fleet` | 8080 | no |
+| [Remote desktops](#remote-desktops) | `ghcr.io/eh-homelab/scadbuddy-fleet` (`tools/go/fleet/Dockerfile`) | `scadbuddy-fleet-desktop` | 8085 | no |
 | [bambuddy-fs](#bambuddy-fs) | `scadbuddy-bambuddy-fs` (`tools/go/bambuddy-fs/Dockerfile`) | `bambuddy-fs mount` | none | no |
 | [Frontend](#frontend) | built into `scadbuddy` (`frontend` stage) | served by the API and the edge | | |
 
@@ -409,6 +410,13 @@ core's own queue `event-rules`, and each match is saved in `event_offers` as a s
 person. The first rule is the spool swap
 ([spools-and-filament](../features/spools-and-filament.md#offers-after-a-swap-11554)). How it works
 is in [`tools/go/core/README.md`](../../tools/go/core/README.md), "The event rules".
+
+## Remote desktops
+
+`scadbuddy-fleet-desktop` ([`tools/go/fleetdesktop/README.md`](../../tools/go/fleetdesktop/README.md),
+#11897) opens a remote desktop over RDP or VNC for a person, serves its picture as MJPEG and takes
+their input over a WebSocket. Core is its one caller. It is the fleet image with another command, in
+a pod of its own, because its client `deskview` parses what remote machines send.
 
 ## bambuddy-fs
 
