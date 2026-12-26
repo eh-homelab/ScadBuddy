@@ -516,7 +516,8 @@ describe("the task list's link into the session directory", () => {
     expect(await readFile(path.join(sessionDir, TASK_LIST_DIR, '1.json'), 'utf8')).toContain('kept')
   })
 
-  it('keeps the old list where it is when a file cannot be moved', async () => {
+  // root moves it all the same, and a Claude cloud session runs as root.
+  it.skipIf(process.getuid?.() === 0)('keeps the old list where it is when a file cannot be moved', async () => {
     const { paths, sessionDir, old } = await setup()
     await mkdir(path.join(sessionDir, TASK_LIST_DIR), { recursive: true })
     await chmod(path.join(sessionDir, TASK_LIST_DIR), 0o500)

@@ -26,6 +26,30 @@ CLAUDE.md of its own, which Claude Code reads when it works on files there:
 - `app/CLAUDE.md`: the phone app (.NET MAUI, Android): its build, layout and rules.
 - `docs/architecture/` (and `docs/features/`): the system map: processes, data, Temporal workflows, frontend, agent, CI and deploy, one page per feature, and where the code has drifted from the specs.
 
+## Cloud sessions
+A Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`) starts from a fresh clone, on a
+machine without the packages and tools the areas' commands need. `.claude/cloud-setup.sh`
+installs them, and `.claude/settings.json` runs it when a session starts or resumes. **A
+thread of a Claude project does not run a repo's hooks**
+([docs](https://code.claude.com/docs/en/claude-projects#what-threads-pick-up-from-your-repositories)),
+so there, run it yourself before the first command:
+
+```bash
+.claude/cloud-setup.sh
+```
+
+It names what it could not install, and does nothing on any other machine
+(`.claude/cloud-setup.test.sh` checks both). It holds no version: it reads `ci.yml`,
+`workers/rust/rust-toolchain.toml`, `go.work` and the lockfiles, so move a pin there. It leaves these out:
+- Postgres: start Docker with `(dockerd >/tmp/dockerd.log 2>&1 &)`, then the container that
+  `backend/CLAUDE.md` "Commands" names. Without it most of the API's tests skip.
+- The MakerWorld fixtures (Git LFS): `backend/CLAUDE.md` says when to pull them.
+- OpenSCAD, which is only in the image, Playwright's browsers, and the .NET SDK with the
+  Android workload (`app/CLAUDE.md`).
+- The Temporal test server that `agent/test/sessionGate.temporal.test.ts` downloads from
+  temporal.download. An environment's default network access did not reach that host
+  (measured in a cloud session, 2026-12, #11974), so there the file fails.
+
 ## Database access (#5295)
 
 Only the CRUD service (today's API process) gets SQL access. No untrusted code can ever

@@ -334,6 +334,11 @@ jobs:
       - name: Test the Bambu Studio bump script
         run: .github/scripts/bambu-studio-bump.test.sh
 
+      # The tools a Claude cloud session installs when it starts: the script reads its pins
+      # from this file, and must stay off other machines.
+      - name: Test the cloud session setup
+        run: .claude/cloud-setup.test.sh
+
       # Against a stub gh: rust-toolchain-pin.yml's weekly check (#4099).
       - name: Test the Rust toolchain action pin check
         run: .github/scripts/rust-toolchain-pin.test.sh
