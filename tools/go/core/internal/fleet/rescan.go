@@ -46,6 +46,9 @@ type rescan struct {
 	// RemoteFolders are the folders where fleetd keeps a Remote Control server (remote_folders.go), which only fleetd's read
 	// sets. Left out before their table exists.
 	RemoteFolders *[]wantedFolder `json:"remote_folders,omitempty"`
+	// ReopenSessions is TmuxSpawnSetting: fleetd may open the machine's sessions again after a reboot
+	// (#11817). `read`, fleetd's read, sets it.
+	ReopenSessions *bool `json:"reopen_sessions,omitempty"`
 }
 
 // loginSay is a machine's lock, the logins a locked machine still rotates among (#11548), its last
@@ -125,7 +128,7 @@ func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id s
 }
 
 // read answers fleetd its machine's rescan: {machine_id, hostname, seq, done_seq, requested_at,
-// ran_at, pending, commands, login, remote_folders}. Its one write clears the text of every expired send
+// ran_at, pending, commands, login, remote_folders, reopen_sessions}. Its one write clears the text of every expired send
 // (clearExpiredTexts), so fleetd's poll, and the Schedule of text_expiry.go, bound how long one stays.
 func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.Match("machine_id", machinePattern)
@@ -160,6 +163,11 @@ func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	if folders != nil {
 		out.RemoteFolders = &folders
 	}
+	reopen, err := SettingOn(r.Context(), s.Pool, TmuxSpawnSetting)
+	if err != nil {
+		return nil, err
+	}
+	out.ReopenSessions = &reopen
 	return out, nil
 }
 

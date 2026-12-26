@@ -1032,6 +1032,8 @@ The folders of a machine in which its fleetd keeps a `claude remote-control` ser
 - fleetd reads its machine's list with its rescan poll (`remote_folders: [{id, dir, mode, paused}]`; left
   out before the migration is applied). `paused` says that fleetd starts no server there and leaves the
   one that runs: `fleet_tmux_spawn` is off, or the person who set the folder no longer passes the person check.
+  The same poll carries `reopen_sessions`, which is `fleet_tmux_spawn`: whether fleetd may open the machine's
+  sessions again after a reboot (#11817, spec §5g).
 - `PUT …/fleet-rotator/machines/{machine_id}/remote-folders {folders: [{id, state, reason?}]}`: fleetd's
   report: `starting`, `connected`, `waiting-for-person`, `waiting-for-idle`, `other-server` or `failed`. An
   id that is not on the machine's list is left out.

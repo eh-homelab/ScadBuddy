@@ -45,7 +45,7 @@ var launchFlags = map[string]launchFlag{
 
 	"--dangerously-skip-permissions":       {},
 	"--allow-dangerously-skip-permissions": {},
-	"--permission-mode":                    {takes: takesOne}, // resumeFlags keeps only bypassPermissions
+	"--permission-mode":                    {takes: takesOne}, // ResumeFlags keeps only bypassPermissions
 	"--strict-mcp-config":                  {},
 	"--restricted":                         {},
 	"--safe-mode":                          {},
@@ -83,10 +83,16 @@ var launchFlags = map[string]launchFlag{
 	"--add-dir":                                {takes: takesMany, file: true},
 }
 
-// resumeFlags are the options to give `claude --resume` so the session reopens as it was started,
+// ResumeFlags are the options to give `claude --resume` so the session reopens as it was started,
 // from argv, its process's command line. ok is false when one is not known here, or names a file
 // that is not there from cwd: the session would come back without it, so it is not touched.
-func resumeFlags(argv []string, cwd string) (flags []string, ok bool) {
+func ResumeFlags(argv []string, cwd string) (flags []string, ok bool) {
+	return resumeFlags(argv, cwd, false)
+}
+
+// resumeFlags is ResumeFlags. With abs, the files it names get their full paths, so that the options
+// mean the same in another folder than cwd.
+func resumeFlags(argv []string, cwd string, abs bool) (flags []string, ok bool) {
 	if len(argv) == 0 {
 		return nil, false
 	}
@@ -129,14 +135,20 @@ func resumeFlags(argv []string, cwd string) (flags []string, ok bool) {
 		if f.drop || (name == "--permission-mode" && values[0] != "bypassPermissions") {
 			continue
 		}
-		for _, v := range values {
-			if f.file && !exists(v, cwd) {
+		for j, v := range values {
+			if !f.file {
+				break
+			}
+			if !exists(v, cwd) {
 				return nil, false
+			}
+			if abs && !filepath.IsAbs(v) {
+				values[j] = filepath.Join(cwd, v)
 			}
 		}
 		// As it was given: `--flag=value` keeps a value that starts with a dash one argument.
 		if hasInline {
-			flags = append(flags, arg)
+			flags = append(flags, name+"="+values[0])
 		} else {
 			flags = append(append(flags, name), values...)
 		}
@@ -150,4 +162,25 @@ func exists(path, cwd string) bool {
 	}
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// ServerFlags are the options to give `claude --resume` for a session that a `claude remote-control`
+// started with args ran. ok is false when one is not known here, such as --sandbox: the session would
+// come back with fewer restrictions. A session in a worktree does not run in the server's folder, so the
+// files have their full paths.
+func ServerFlags(args []string, cwd string) (flags []string, ok bool) {
+	rest := []string{"claude"}
+	for i := 0; i < len(args); i++ {
+		name, _, inline := strings.Cut(args[i], "=")
+		switch name {
+		case "--create-session-in-dir", "--no-create-session-in-dir":
+		case "--spawn", "--capacity", "--debug-file": // They only say how the server itself works.
+			if !inline {
+				i++
+			}
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	return resumeFlags(rest, cwd, true)
 }

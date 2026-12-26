@@ -52,8 +52,11 @@ func TestShellNameRefusesWhatIsNotALowerCaseUUID(t *testing.T) {
 func TestShellPaneStartsTheShellOnce(t *testing.T) {
 	home := t.TempDir()
 	repo := filepath.Join(home, "repo")
-	if err := os.Mkdir(repo, 0o755); err != nil {
-		t.Fatal(err)
+	hash := filepath.Join(home, "a#{session_name}")
+	for _, d := range []string{repo, hash} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	command := func(id string) []string { return []string{"/bin/fleetd", "shell", id} }
 	for _, tc := range []struct {
@@ -70,6 +73,7 @@ func TestShellPaneStartsTheShellOnce(t *testing.T) {
 		{name: "is there already", tmux: &shellTmux{there: true}, frame: shellFrame{Start: true}},
 		{name: "ended before", tmux: &shellTmux{}, reason: "shell-ended"},
 		{name: "ends at once", tmux: &shellTmux{endsAtOnce: true}, frame: shellFrame{Start: true}, reason: "shell-ended", made: true},
+		{name: "in a directory named as a tmux format", tmux: &shellTmux{}, frame: shellFrame{Start: true, Dir: hash}, made: true},
 		{name: "outside the home directory", tmux: &shellTmux{}, frame: shellFrame{Start: true, Dir: "/etc"}, reason: "outside-home"},
 		{name: "no tmux", tmux: &shellTmux{fail: tmux.ErrNoTmux}, frame: shellFrame{Start: true}, reason: "no-tmux"},
 		{name: "a bad id", tmux: &shellTmux{}, id: "x;y", frame: shellFrame{Start: true}, reason: "tmux-failed"},
@@ -96,7 +100,7 @@ func TestShellPaneStartsTheShellOnce(t *testing.T) {
 				if dir == "" {
 					dir = home
 				}
-				want := []string{"new-session", "-d", "-s", "fleet-shell-0a1b2c3d4e5f", "-x", "90", "-y", "20", "-c", dir, "--", "/bin/fleetd", "shell", testShell}
+				want := []string{"new-session", "-d", "-s", "fleet-shell-0a1b2c3d4e5f", "-x", "90", "-y", "20", "-c", strings.ReplaceAll(dir, "#", "##"), "--", "/bin/fleetd", "shell", testShell}
 				if !slices.Equal(tc.tmux.made, want) {
 					t.Errorf("made %q, want %q", tc.tmux.made, want)
 				}

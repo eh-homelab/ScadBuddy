@@ -3,6 +3,7 @@ package rotator
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/remotecontrol"
 )
 
 // A machine's rescan (#9297): a person asks that fleetd look at its config dirs' logins again,
@@ -169,6 +171,51 @@ func TestWatchRescansRunsEachRequestOnce(t *testing.T) {
 	})
 	if n := reads.Load(); n != 2 {
 		t.Fatalf("%d settings reads, want 2", n)
+	}
+}
+
+// Each read tells Reopen core's setting and folders, and tells an answer that has neither from "off" and "none".
+func TestWatchRescansPassesOnWhetherSessionsMayReopen(t *testing.T) {
+	for more, want := range map[string]string{
+		"": "unknown unknown",
+		`,"reopen_sessions":false,"remote_folders":[]`:                                                     "false 0",
+		`,"reopen_sessions":true,"remote_folders":[{"id":"f1","dir":"/home/elan/repo","mode":"same-dir"}]`: "true 1",
+	} {
+		e := newEnv(t, false)
+		got := make(chan string, 1)
+		e.opts.Reopen = func(_ context.Context, allowed *bool, folders *[]remotecontrol.Folder) {
+			a, n := "unknown", "unknown"
+			if allowed != nil {
+				a = strconv.FormatBool(*allowed)
+			}
+			if folders != nil {
+				n = strconv.Itoa(len(*folders))
+			}
+			select {
+			case got <- a + " " + n:
+			default:
+			}
+		}
+		r := e.rotator()
+		e.core.mu.Lock()
+		e.core.rescanMore = more
+		e.core.mu.Unlock()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.WatchRescans(ctx, e.opts.Core.(RescanCore), nil, 5*time.Millisecond)
+		}()
+		select {
+		case g := <-got:
+			if g != want {
+				t.Errorf("%s: %q, want %q", more, g, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: not called", more)
+		}
+		cancel()
+		<-done
 	}
 }
 

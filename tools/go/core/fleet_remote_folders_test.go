@@ -122,6 +122,16 @@ func TestAFolderIsPausedWhileItsPersonMayNotSpawn(t *testing.T) {
 	expect(t, paused(), true)
 }
 
+func TestFleetdReadsWhetherItMayReopenSessions(t *testing.T) {
+	l := folderLogins(t)
+	reopen := func() any {
+		return l.rotator("GET", "/machines/"+machineID+"/rescan", "", 200).body["reopen_sessions"]
+	}
+	expect(t, reopen(), true)
+	l.sql(`DELETE FROM settings WHERE name = 'fleet_tmux_spawn'`)
+	expect(t, reopen(), false)
+}
+
 func TestAMachineReportsOnlyItsOwnFolders(t *testing.T) {
 	l := folderLogins(t)
 	id := l.setFolder(l.cookie, "dir", knownDir).body["id"]
