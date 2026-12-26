@@ -86,7 +86,7 @@ EVENT_KINDS: list[EventKindSpec] = [
         SettingFacts,
         area=_AREA,
         about="A setting was written. The event names it and never holds its value. What the print"
-        " dialog remembers of a print, such as its project, raises none.",
+        " dialog remembers of a print, like its project, raises none.",
     ),
     row_event(
         "access_token.changed",
