@@ -81,6 +81,37 @@
         "scratchpad/repo/vendor/github.com/a/b/patched.go"
       ],
       "listed": ["scratchpad/check/modules.txt", "scratchpad/check/github.com/a/b/b.go"]
+    },
+    {
+      "name": "an unpacked Zig release, in a checkout too, but not Zig's source",
+      "files": {
+        "scratchpad/zig-0.17.1/zig": "binary",
+        "scratchpad/zig-0.17.1/lib/std/std.zig": "std",
+        "scratchpad/zig-0.17.1/LICENSE": "MIT",
+        "scratchpad/repo/.git/HEAD": "ref: refs/heads/main",
+        "scratchpad/repo/tools/zig/zig": "binary",
+        "scratchpad/repo/tools/zig/lib/std/std.zig": "std",
+        "scratchpad/zig-src/lib/std/std.zig": "std",
+        "scratchpad/zig-src/build.zig": "build",
+        "scratchpad/own/zig": "mine"
+      },
+      "uploaded": [
+        "scratchpad/repo/.git/HEAD",
+        "scratchpad/zig-src/lib/std/std.zig",
+        "scratchpad/zig-src/build.zig",
+        "scratchpad/own/zig"
+      ],
+      "listed": []
+    },
+    {
+      "name": "a Zig release unpacked in the scratchpad itself, beside the session's own files",
+      "files": {
+        "scratchpad/zig": "binary",
+        "scratchpad/lib/std/std.zig": "std",
+        "scratchpad/mine": "mine"
+      },
+      "uploaded": ["scratchpad/zig", "scratchpad/lib/std/std.zig", "scratchpad/mine"],
+      "listed": []
     }
   ]
 }

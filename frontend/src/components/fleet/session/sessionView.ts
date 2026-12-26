@@ -130,32 +130,29 @@ const PACKAGE_DIRS = new Set(['node_modules', 'site-packages', '__pycache__'])
 const WORK_DIRS = new Set(['scratchpad', 'tasks'])
 
 /**
- * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cargo `target`, or, outside a git
- * checkout, an unpacked Zig release (a `lib/std/std.zig`, as its binary may be too large to be here). It hides none that
- * fleetd uploads (`tools/go/fleetd/internal/discover/checkout.go`, #11595), so a dir that only a file's content tells from a
- * person's own stays: a cache by the signature in its `CACHEDIR.TAG`, and a Go vendor dir by the modules in its `modules.txt`.
- * The vectors that both tests read: `tools/go/fleetd/testdata/made-again-vectors.json`.
+ * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cargo `target` or an unpacked Zig release
+ * (its `zig` binary beside `lib/std/std.zig`). It hides none that fleetd uploads
+ * (`tools/go/fleetd/internal/discover/checkout.go`, #11595), so what the paths alone do not tell from a person's own files
+ * stays: a cache (fleetd reads the signature in its `CACHEDIR.TAG`), a Go vendor dir (the modules in its `modules.txt`) and a
+ * Zig release whose binary was too large to upload. The vectors that both tests read:
+ * `tools/go/fleetd/testdata/made-again-vectors.json`.
  */
 export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<string> {
-  const caches = new Set<string>()
-  const checkouts = new Set<string>()
-  for (const { path } of files) {
-    const git = /^(.+?)\/\.git(?:\/|$)/.exec(path)
-    if (git?.[1]) checkouts.add(git[1])
-  }
-  const inCheckout = (dir: string) => dir.split('/').some((_, i, names) => checkouts.has(names.slice(0, i + 1).join('/')))
-  for (const { path } of files) {
-    const dir = path.slice(0, path.lastIndexOf('/'))
-    if (dir.includes('/') && path.endsWith('/target/.rustc_info.json')) caches.add(dir)
-    const zig = path.endsWith('/lib/std/std.zig') ? path.slice(0, -'/lib/std/std.zig'.length) : ''
-    if (zig.includes('/') && !inCheckout(zig)) caches.add(zig)
+  const paths = new Set(files.map((file) => file.path))
+  // The cargo target dirs and Zig releases, but not one that is the whole scratchpad.
+  const built = new Set<string>()
+  for (const path of paths) {
+    const [, target] = /^(.+\/target)\/\.rustc_info\.json$/.exec(path) ?? []
+    if (target) built.add(target)
+    const [, zig] = /^(.+\/.+)\/lib\/std\/std\.zig$/.exec(path) ?? []
+    if (zig && paths.has(`${zig}/zig`)) built.add(zig)
   }
   const isMadeAgain = (path: string) => {
     const dirs = path.split('/').slice(0, -1)
     if (!WORK_DIRS.has(dirs[0] ?? '')) return dirs.includes('node_modules')
-    return dirs.some((name, i) => PACKAGE_DIRS.has(name) || caches.has(dirs.slice(0, i + 1).join('/')))
+    return dirs.some((name, i) => PACKAGE_DIRS.has(name) || built.has(dirs.slice(0, i + 1).join('/')))
   }
-  return new Set(files.map((file) => file.path).filter(isMadeAgain))
+  return new Set([...paths].filter(isMadeAgain))
 }
 
 /** A size in bytes, for people. */

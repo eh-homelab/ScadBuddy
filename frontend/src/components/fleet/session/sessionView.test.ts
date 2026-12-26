@@ -96,11 +96,4 @@ describe('madeAgain', () => {
     expect(kept(...all)).toEqual(all.filter((path) => uploaded.includes(path) || listed.includes(path)))
     expect(kept(...uploaded)).toEqual(uploaded)
   })
-
-  it('is a file in an unpacked Zig release, but not in a checkout of its repo', () => {
-    expect(kept('scratchpad/zig-0.17.1/lib/std/std.zig', 'scratchpad/zig-0.17.1/LICENSE', 'scratchpad/src/.git/HEAD', 'scratchpad/src/lib/std/std.zig')).toEqual([
-      'scratchpad/src/.git/HEAD',
-      'scratchpad/src/lib/std/std.zig',
-    ])
-  })
 })
