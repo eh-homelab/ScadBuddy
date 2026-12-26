@@ -3163,6 +3163,7 @@
     "relation.changed",
     "relation.ended",
     "relation_type.changed",
+    "remote_folder.changed",
     "render.finished",
     "rotation_target.changed",
     "service_caller.suspended",

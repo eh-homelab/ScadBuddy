@@ -71,6 +71,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "fleet_machines": ("fleet_machine.changed",),
     "fleet_members": ("fleet_channel.changed",),
     "fleet_messages": ("fleet.message",),
+    "fleet_remote_folders": ("remote_folder.changed",),
     "fleet_rotation_targets": ("rotation_target.changed",),
     "fleet_rotations": ("login_rotation.changed",),
     "fleet_session_files": ("fleet.session_files",),

@@ -1015,6 +1015,27 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
+#### Remote Control folders
+
+The folders of a machine in which its fleetd keeps a `claude remote-control` server running (#11803,
+`internal/fleet/remote_folders.go`, migration `20261225T2037Z_fleet_remote_control_folders.sql`, spec §5f).
+
+- `PUT /api/v1/fleet/machines/{machine_id}/remote-folders {dir, mode?}` (class `person`): adds a folder,
+  or changes the `mode` of one on the list: `same-dir` (default) or `worktree`, Remote Control's
+  `--spawn`. It takes a spawn's rules: `fleet_tmux_spawn` on, the person check, and one of the machine's
+  known directories (422 `unknown-dir`). At most `remoteFoldersMax` per machine (409 `too-many-folders`).
+  Audit `fleet.remote-folder-set`.
+- `DELETE /api/v1/fleet/machines/{machine_id}/remote-folders/{folder_id}` (class `person`): the person
+  check, and no setting. 404 `unknown-folder`. Audit `fleet.remote-folder-remove`.
+- `GET /api/v1/fleet/remote-folders` (class `person`): `{folders: [{id, machine_id, dir, mode, state,
+  reason, reported_at, created_at}]}`.
+- fleetd reads its machine's list with its rescan poll (`remote_folders: [{id, dir, mode, paused}]`; left
+  out before the migration is applied). `paused` says that fleetd starts no server there and leaves the
+  one that runs: `fleet_tmux_spawn` is off, or the person who set the folder no longer passes the person check.
+- `PUT …/fleet-rotator/machines/{machine_id}/remote-folders {folders: [{id, state, reason?}]}`: fleetd's
+  report: `starting`, `connected`, `waiting-for-person`, `waiting-for-idle`, `other-server` or `failed`. An
+  id that is not on the machine's list is left out.
+
 #### The assistant's actions
 
 The agent service passes no `person` route, so the assistant's fleet tools (#9454, #11773) have routes of

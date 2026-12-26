@@ -140,6 +140,7 @@ from scadbuddy.workflows.print_models import (
     LAN_CERT_CHANGED,
     LAN_CHECK_ACTIVITY,
     LAN_COMMAND_ACTIVITY,
+    LAN_GIVE_WAY_ACTIVITY,
     LAN_HAND_OVER_ACTIVITY,
     LAN_HAND_OVER_WAIT,
     LAN_HANDED_START_ACTIVITY,
@@ -157,6 +158,7 @@ from scadbuddy.workflows.print_models import (
     HandedWait,
     LanCheck,
     LanCheckInput,
+    LanGiveWayInput,
     LanHandedStartInput,
     LanHandOverInput,
     LanPrintInput,
@@ -305,6 +307,8 @@ class QueuePlaces(Protocol):
     (#6871): `PrintRunStore`, or the print worker's `RemotePrintRunStore`."""
 
     async def queue_place(self, printer: str, run_id: str) -> int: ...
+
+    async def moved_ahead(self, printer: str, run_id: str) -> bool: ...
 
 
 @dataclass
@@ -1011,6 +1015,56 @@ class LanActivities:
             activity.heartbeat(seen)
             await asyncio.sleep(self.d.wait_poll)
 
+    @activity.defn(name=LAN_GIVE_WAY_ACTIVITY)
+    async def lan_give_way(self, input: LanGiveWayInput) -> bool:
+        """Until no run a person put before ``input.run_id`` waits on the printer (#11779),
+        and the printer prints none of theirs; whether it waited at all. Each heartbeat
+        says that it waits, so a retry reads the printer before the run goes on. So does a
+        retry with no such heartbeat: a run put before this one may have started its last
+        print while no worker ran. An order that cannot be read holds up a run only while
+        it waits already. The workflow bounds the whole wait."""
+        info = activity.info()
+        held = bool(info.heartbeat_details and info.heartbeat_details[0])
+        retried = info.attempt > 1
+        while True:
+            ahead = await self._moved_ahead(input.printer, input.run_id, held)
+            waits = (
+                ahead is True
+                or (held and ahead is None)
+                or ((held or retried) and await self._prints(input.printer))
+            )
+            if not waits:
+                return held
+            held = True
+            activity.heartbeat(held)
+            await asyncio.sleep(self.d.wait_poll)
+
+    async def _moved_ahead(self, printer: str, run_id: str, held: bool) -> bool | None:
+        """`PrintRunStore.moved_ahead`; ``None`` when it cannot be read."""
+        if self.d.runs is None:
+            return False
+        try:
+            return await heartbeating(self.d.runs.moved_ahead(printer, run_id), details=(held,))
+        except Exception as error:
+            logger.warning(
+                "the order of a printer's waiting runs could not be read",
+                extra={"error": type(error).__name__},
+            )
+            return None
+
+    async def _prints(self, printer: str) -> bool:
+        """Whether ``printer`` runs a print now, read afresh: the stored report may not
+        show yet the start that ended a wait. One that cannot be reached counts as
+        printing: nothing could start on it."""
+        _, lan = await self._printer(printer)
+        try:
+            report = await heartbeating(lan.probe(timeout=LAN_PROBE_TIMEOUT), details=(True,))
+        except CertificateMismatchError as error:
+            raise _failed(str(error), status_code=status.HTTP_409_CONFLICT) from None
+        except (OSError, aiomqtt.MqttError, TimeoutError, ConnectionError):
+            return True
+        return busy_with(report.print, report.received_at, plate_clear=False) is not None
+
     @activity.defn(name=LAN_HANDED_START_ACTIVITY)
     async def lan_handed_start(self, input: LanHandedStartInput) -> LanStarted:
         """Until the target's report names a copy a queue virtual printer took (#9500),
@@ -1321,6 +1375,7 @@ class LanActivities:
             self.lan_spools,
             self.lan_print,
             self.lan_wait,
+            self.lan_give_way,
             self.lan_handed_start,
             self.lan_command,
         ]

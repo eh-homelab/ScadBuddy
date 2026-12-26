@@ -45,6 +45,10 @@ updates:
       actions:
         applies-to: version-updates
         patterns: ["actions/*"]
+      # Every part of ci-kit has the same version.
+      ci-kit:
+        applies-to: version-updates
+        patterns: ["WonderForgeLabs/ci-kit/*"]
 
   # Python. `uv` ecosystem, NOT `pip`: the backend is a uv project with a
   # uv.lock, and the `pip` ecosystem would edit pyproject.toml while leaving

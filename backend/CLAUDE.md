@@ -1146,7 +1146,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `lan_stopped`) and `…/plate-cleared` (the `plate_cleared` signal, for a run planned with
   the stored setting `lan_require_plate_clear`, behind `PLATE_CLEAR_PATCH`, and for a run
   queued on a busy printer, whatever that setting says, behind `BUSY_PATCH`). The strip
-  shows each printer's oldest waiting run and only reads; a run whose sequence is gone is
+  shows each printer's first waiting run (the order a person set,
+  `PrintRunStore.order_waiting`, then the oldest) and only reads; a run whose sequence is gone is
   recorded stopped (`end_gone_sequences`) by the run-holds sweep (`RUN_HOLDS_SWEEP`, on the
   prune Schedule, so within `PRUNE_INTERVAL`, 300 s, sweeps off too), by the native-copies
   sweep, or at once by a control sent to it. A queued run's `queued_for_print` is read
@@ -1642,7 +1643,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   machine or types into a session's pane through core's command queue (#9413, migration
   `20261201T1540Z_fleet_tmux_commands.sql`: `fleet_machine_commands`,
   `fleet_session_hosts.tmux_pane`, `fleet_rotations.remote_control`; `tools/go/core/README.md`
-  "tmux commands"). Python keeps only its stored settings, each off by default and changed
+  "tmux commands"). The folders where a machine keeps a Remote Control server (#11803, migration
+  `20261225T2037Z_fleet_remote_control_folders.sql`) are core's too ("Remote Control folders"). Python keeps only its stored settings, each off by default and changed
   only by a person (`api/settings.py` `FLEET_TMUX`, 403 `person_only`): `fleet_tmux_spawn`,
   `fleet_tmux_send`, `fleet_tmux_terminal`, `fleet_tmux_shell`, `fleet_tmux_any_person` and `fleet_remote_control_after_rotation`; test
   `tests/api/test_fleet_tmux_settings.py`.

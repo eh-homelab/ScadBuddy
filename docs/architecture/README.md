@@ -301,8 +301,8 @@ document's claim and the code. These specs and docs were not changed in this PR.
 **README, `CLAUDE.md` and the Dockerfile**
 
 - `Dockerfile:3`, `:15-16` "ONE image", the agent the one exception; root `CLAUDE.md`
-  "all three images" / `build-image.yml` publishes twelve
-  (one entry each in its `publish` matrix).
+  "all three images" / `build-image.yml` publishes one image
+  per entry in its `publish` matrix.
 - `README.md:2693-2698` four manifests pinned / every `MANIFEST*` file and `*_IMAGE`
   image in `deploy.reusable.yml`'s `env` (`.github/workflows/deploy.reusable.yml:116-158`;
   `playwright-mcp.yaml` and `scadbuddy-playwright-mcp` since #7546); the README never
