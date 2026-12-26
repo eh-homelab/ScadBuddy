@@ -45,6 +45,9 @@ pin there. It leaves these out:
 - The MakerWorld fixtures (Git LFS): `backend/CLAUDE.md` says when to pull them.
 - OpenSCAD, which is only in the image, Playwright's browsers, and the .NET SDK with the
   Android workload (`app/CLAUDE.md`).
+- The Temporal test server that `agent/test/sessionGate.temporal.test.ts` downloads from
+  temporal.download. An environment's default network access does not reach that host, so
+  there the file fails.
 
 ## Database access (#5295)
 
