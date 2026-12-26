@@ -112,6 +112,8 @@ type fakeCore struct {
 	// rescanSeq, rescanDone are the machine's rescan as core keeps it (#9297): the last seq a
 	// person asked for, and the last one fleetd said it ran.
 	rescanSeq, rescanDone int64
+	// rescanMore is more members of the rescan read, from their comma on.
+	rescanMore string
 	// commands is how many tmux commands the rescan read says wait (#9413).
 	commands int64
 }
@@ -283,8 +285,8 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"created"}`))
 	case key == "GET /machines/"+machineID+"/rescan":
 		say, _ := json.Marshal(f.say)
-		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t,"commands":%d,"login":%s}`, f.rescanSeq, f.rescanDone,
-			f.rescanSeq > f.rescanDone, f.commands, say)
+		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t,"commands":%d,"login":%s%s}`, f.rescanSeq, f.rescanDone,
+			f.rescanSeq > f.rescanDone, f.commands, say, f.rescanMore)
 	case key == "POST /machines/"+machineID+"/login-choice":
 		if f.say != nil && int64(body["seq"].(float64)) == f.say.Seq {
 			f.say = &LoginSay{Locked: f.say.Locked, LockTo: f.say.LockTo, Seq: f.say.Seq}

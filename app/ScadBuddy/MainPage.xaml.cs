@@ -230,9 +230,21 @@ public partial class MainPage : ContentPage
 	/// <summary>
 	/// The printer status page (#11785), a Gooey page that runs in the web view as it does in a
 	/// browser. It is on the loaded page's origin, so its sign-in, NFC bridge and links are the
-	/// scan page's, and Back returns to that page.
+	/// scan page's, and Back returns to that page. A tap while it shows reloads it: loaded as a new
+	/// address, it would be in the history again, and Back would stay on it (#11875).
 	/// </summary>
-	void OnPrintersClicked(object? sender, EventArgs e) => Web.Source = DeepLink.PrintersPage(url);
+	void OnPrintersClicked(object? sender, EventArgs e)
+	{
+#if ANDROID
+		// The platform view's address, which follows the web app's own navigation; Web.Source is what the app last set.
+		if (DeepLink.IsPrintersPage((Web.Handler?.PlatformView as Android.Webkit.WebView)?.Url, url))
+		{
+			Web.Reload();
+			return;
+		}
+#endif
+		Web.Source = DeepLink.PrintersPage(url);
+	}
 
 	void OnReloadClicked(object? sender, EventArgs e) => Web.Reload();
 

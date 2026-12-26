@@ -1409,7 +1409,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				break
 			}
 			transcriptsMounted = true
-			tr := &fleet.Files{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)}
+			tr := &fleet.Files{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Keys: keys}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
 			// The sessions the uploads' retention swept, which fleetd does not send again (#9617).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.SweptRoutes(pool)...)

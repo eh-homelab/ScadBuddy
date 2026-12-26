@@ -154,6 +154,8 @@ def render_worker(
             use_worker_versioning=True,
             default_versioning_behavior=VersioningBehavior.PINNED,
         ),
+        # Each stage heartbeats against a 30 s timeout (`pipelines.HEARTBEAT`, #6920).
+        max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
     )
 
 

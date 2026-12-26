@@ -77,7 +77,8 @@ const (
 
 	searchTableMigration = "20261225T2055Z_fleet_transcript_text_version"
 	// searchTextVersion is how TextsOf reads a chunk. 1 finds a credential that a character that does not
-	// show splits (#11811); renew looks for one in the texts of version 0.
+	// show splits (#11811); renew looks for one in the texts of version 0. A new value needs a migration that
+	// makes fleet_transcript_text_chunks_renew_idx for the versions below it, or renew reads the whole table.
 	searchTextVersion = 1
 	// renewBudget is how long one run renews, and renewBatch how many chunks one transaction looks through:
 	// the redaction reads about half a megabyte a second (measured 2026-12-26 on a text of 1.8 kB).
@@ -398,7 +399,6 @@ func (s *SearchIndex) renew(ctx context.Context) error {
 			return err
 		}
 		if behind {
-			slog.WarnContext(ctx, "a standby is behind: the fleet transcript texts of an older version wait to be renewed")
 			return nil
 		}
 		if err := s.renewChunks(ctx, file, generation, offsets); err != nil {
@@ -461,16 +461,29 @@ func maySplit(body string) bool {
 	return len(breaks) > 0 && credshape.RedactBroken(text, breaks) != text
 }
 
-// standbyBehind says whether a replication slot keeps more than KeptWAL.
+// standbyBehind says whether a replication slot keeps more than KeptWAL, and logs the one that keeps the
+// most. A slot with no consumer counts too: a standby that is away has one, and its WAL fills the volume
+// alike. When no standby comes back for it, the log names the slot to drop.
 func (s *SearchIndex) standbyBehind(ctx context.Context) (bool, error) {
 	most := s.KeptWAL
 	if most == 0 {
 		most = searchKeptWAL
 	}
-	var behind bool
-	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(max(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)), 0) > $1
-		FROM pg_replication_slots`, most).Scan(&behind)
-	return behind, err
+	var slot string
+	var active bool
+	var kept int64
+	err := s.Pool.QueryRow(ctx, `SELECT slot_name, active, kept FROM pg_replication_slots,
+			LATERAL (SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint AS kept) k
+		WHERE kept > $1 ORDER BY kept DESC LIMIT 1`, most).Scan(&slot, &active, &kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	slog.WarnContext(ctx, "a replication slot keeps much WAL: the backlog of the fleet's transcript index waits",
+		"slot", slot, "active", active, "kept_bytes", kept)
+	return true, nil
 }
 
 // beating calls Heartbeat every BeatEvery until the function it answers is called: one statement on a

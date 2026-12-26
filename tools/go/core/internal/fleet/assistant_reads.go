@@ -9,9 +9,10 @@ package fleet
 // text: a match on what the answer redacts would tell the asker what it holds. So a query parameter
 // that a read does not name here is refused.
 //
-// A read whose `approval` names an approval that its asker just used for that tool redacts and withholds
-// nothing (#11815), and covers only the sessions of the person who gave it (approvedBy, #11837): a person
-// can always see what their own sessions hold, and can show no other person's.
+// A read whose `approval` names an approval that its asker just used for that very call redacts and withholds
+// nothing (#11815), and covers the sessions of the person who gave it and no others (approvedBy, #11837;
+// TestOnlyTheOwnersOwnApprovalShowsCredentials): a person can show what their own sessions hold, and not
+// another person's.
 
 import (
 	"bytes"
@@ -20,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,6 +34,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 const (
@@ -83,23 +86,38 @@ func unredactable(read func(*http.Request) (any, error)) func(*http.Request) (an
 	}
 }
 
-// approvedBy is r with the person whose approval its `approval` names, when it names one. asker asked for
-// that approval, and used it up for tool within approvalFresh; a person signed in gave it. Core reads that
-// itself, so it takes no caller's word for it.
-func approvedBy(r *http.Request, q rowQuerier, tool, asker string) (*http.Request, error) {
+// approvedCall is a call of an agent's tool as a person approved it: the tool, who asked (the kind and the id
+// of the agent's principal) and the tool's whole input, `unredacted` included.
+type approvedCall struct {
+	tool, kind, asker string
+	input             map[string]any
+}
+
+// approvedBy is r with the person whose approval its `approval` names, when it names one. The asker asked for
+// that approval of this very call, and used it up within approvalFresh; a person signed in gave it. Core reads
+// that from the approval's row, not from this request; who decided is what the agent service recorded when the
+// person decided (approvals.settle). The same call may come again within approvalFresh, as after a lost answer.
+// Another session, file or page is another call with an approval of its own, as for the agent's confirm_action.
+func approvedBy(r *http.Request, q rowQuerier, keys *seal.Keys, call approvedCall) (*http.Request, error) {
 	id, err := crud.QueryUUID(r, "approval", true)
 	if err != nil || id == nil {
 		return r, err
 	}
-	var kind, who string
-	err = q.QueryRow(r.Context(), `SELECT coalesce(decided_by_kind, ''), coalesce(decided_by_id, '') FROM ai_approvals
-		WHERE id = $1::uuid AND tool = $2 AND requested_by_id = $3 AND session_id IS NULL AND decision = 'approved'
-			AND revoked_at IS NULL AND consumed_at > now() - $4::interval`, *id, tool, asker, seconds(approvalFresh)).Scan(&kind, &who)
+	var hash, kind, who string
+	err = q.QueryRow(r.Context(), `SELECT input_hash, coalesce(decided_by_kind, ''), coalesce(decided_by_id, '') FROM ai_approvals
+		WHERE id = $1::uuid AND tool = $2 AND requested_by_kind = $3 AND requested_by_id = $4 AND session_id IS NULL
+			AND decision = 'approved' AND revoked_at IS NULL AND consumed_at > now() - $5::interval`,
+		*id, call.tool, call.kind, call.asker, seconds(approvalFresh)).Scan(&hash, &kind, &who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, httpx.WithReason(http.StatusForbidden, "no approval of this call was just used: ask for a new one", "approval-not-used")
 	}
 	if err != nil {
 		return nil, err
+	}
+	// An input that is no JSON is none that the agent hashed.
+	if input, err := json.Marshal(call.input); err != nil || !hashedAs(keys, call.tool, string(input), hash) {
+		return nil, httpx.WithReason(http.StatusForbidden,
+			"that approval is for another call than this one, such as another session, file or page: ask for a new one", "approval-mismatch")
 	}
 	if kind != "browser" || !strings.HasPrefix(who, "user:") {
 		return nil, httpx.WithReason(http.StatusForbidden,
@@ -108,42 +126,103 @@ func approvedBy(r *http.Request, q rowQuerier, tool, asker string) (*http.Reques
 	return r.WithContext(context.WithValue(r.Context(), rawKey{}, who)), nil
 }
 
+// hashedAs is whether hash is an approval's of the tool and its input (a JSON text), under the KEK or the one
+// before it: a process that started before a rotation still hashes with that one.
+func hashedAs(keys *seal.Keys, tool, input, hash string) bool {
+	for _, kek := range []*seal.KEK{keys.Current, keys.Previous} {
+		if kek == nil {
+			continue
+		}
+		if got, err := seal.InputHash(seal.InputHashKey(kek), tool, input); err == nil && got == hash {
+			return true
+		}
+	}
+	return false
+}
+
 // notTheApprovers is the refusal of an approval by a person who may not read what it would show.
 func notTheApprovers() error {
 	return httpx.WithReason(http.StatusForbidden,
 		"the person who approved it may not read that themselves: its owner must approve it", "approver-not-owner")
 }
 
+// takes are the query parameters of an agent's read, each with whether its tool's input holds it as a text
+// (asText) or as a number or a boolean (asJSON). The names are the input's own, so that the read's query says
+// which call a person approved (approvedInput).
+type takes map[string]bool
+
+const (
+	asText = true
+	asJSON = false
+)
+
+// approvedInput is the tool's input that a read with these path values and query was made from.
+func (t takes) approvedInput(r *http.Request, p crud.Params) map[string]any {
+	input := map[string]any{"unredacted": true}
+	for name, v := range p {
+		input[name] = v
+	}
+	for name, how := range t {
+		switch sent := r.URL.Query()[name]; {
+		case len(sent) > 1:
+			input[name] = sent
+		case len(sent) == 1 && how == asText:
+			input[name] = sent[0]
+		case len(sent) == 1:
+			input[name] = json.RawMessage(sent[0])
+		}
+	}
+	return input
+}
+
+// askerKinds is the kind of the agent's principal by how its id starts (agent/src/auth/principal.ts), for the
+// ids that `on_behalf_of` takes (readerPattern).
+var askerKinds = map[string]string{"user": "browser", "token": "bearer", "oidc": "oidc"}
+
 // AssistantReads are the agent's reads, under /api/v1/internal/crud/agent. Each takes `on_behalf_of`
 // and `approval` beside the page route's query, and has its one tool.
 func (f *Files) AssistantReads() []crud.Route {
 	session := "/fleet/sessions/{session_id}/"
 	return []crud.Route{
-		{Method: "GET", Path: session + "events", Handle: f.let("fleet_session_events", f.events, "path", "after", "before", "limit")},
-		{Method: "GET", Path: session + "touches", Handle: f.let("fleet_session_touches", f.touchesNoLogin)},
-		{Method: "GET", Path: session + "edits", Handle: f.let("fleet_session_edits", f.edits, "file")},
-		{Method: "GET", Path: session + "files", Handle: f.let("fleet_session_files", f.sessionFiles)},
-		{Method: "GET", Path: session + "file", Handle: f.let("fleet_session_file_read", f.fileText, "path", "offset")},
-		{Method: "GET", Path: session + "chats", Handle: f.let("fleet_session_chats", f.sessionChats)},
-		{Method: "GET", Path: session + "chat", Handle: f.let("fleet_session_chat", f.sessionChat, "direct", "before", "limit")},
-		{Method: "GET", Path: "/fleet/ended-sessions", Handle: f.let("fleet_ended_sessions", f.endedOfEach, "archived", "machine_id", "limit")},
+		{Method: "GET", Path: session + "events", Handle: f.let("fleet_session_events", f.events,
+			takes{"path": asText, "after": asText, "before": asText, "limit": asJSON})},
+		{Method: "GET", Path: session + "touches", Handle: f.let("fleet_session_touches", f.touchesNoLogin, nil)},
+		{Method: "GET", Path: session + "edits", Handle: f.let("fleet_session_edits", f.edits, takes{"file": asText})},
+		{Method: "GET", Path: session + "files", Handle: f.let("fleet_session_files", f.sessionFiles, nil)},
+		{Method: "GET", Path: session + "file", Handle: f.let("fleet_session_file_read", f.fileText, takes{"path": asText, "offset": asJSON})},
+		{Method: "GET", Path: session + "chats", Handle: f.let("fleet_session_chats", f.sessionChats, nil)},
+		{Method: "GET", Path: session + "chat", Handle: f.let("fleet_session_chat", f.sessionChat,
+			takes{"direct": asJSON, "before": asJSON, "limit": asJSON})},
+		{Method: "GET", Path: "/fleet/ended-sessions", Handle: f.let("fleet_ended_sessions", f.endedOfEach,
+			takes{"archived": asJSON, "machine_id": asText, "limit": asJSON})},
 	}
+}
+
+// queryOnly refuses a query parameter whose name is not in names.
+func queryOnly(r *http.Request, names ...string) error {
+	for name := range r.URL.Query() {
+		if !slices.Contains(names, name) {
+			return badQuery(name, "Extra inputs are not permitted")
+		}
+	}
+	return nil
 }
 
 // let runs tool's read for the persons who let its asker, or for the one of them who approved that it
 // redacts nothing, with the query parameters it takes.
-func (f *Files) let(tool string, read func(*http.Request) (any, error), takes ...string) func(*http.Request, crud.Params) (any, error) {
+func (f *Files) let(tool string, read func(*http.Request) (any, error), query takes) func(*http.Request, crud.Params) (any, error) {
+	names := append(slices.Collect(maps.Keys(query)), "on_behalf_of", "approval")
 	return func(r *http.Request, p crud.Params) (any, error) {
 		persons, err := f.letBy(r)
 		if err != nil {
 			return nil, err
 		}
-		for name := range r.URL.Query() {
-			if name != "on_behalf_of" && name != "approval" && !slices.Contains(takes, name) {
-				return nil, badQuery(name, "Extra inputs are not permitted")
-			}
+		if err := queryOnly(r, names...); err != nil {
+			return nil, err
 		}
-		if r, err = approvedBy(r, f.Pool, tool, r.URL.Query().Get("on_behalf_of")); err != nil {
+		asker := r.URL.Query().Get("on_behalf_of")
+		scheme, _, _ := strings.Cut(asker, ":")
+		if r, err = approvedBy(r, f.Pool, f.Keys, approvedCall{tool: tool, kind: askerKinds[scheme], asker: asker, input: query.approvedInput(r, p)}); err != nil {
 			return nil, err
 		}
 		if who := unredactedFor(r.Context()); who != "" {

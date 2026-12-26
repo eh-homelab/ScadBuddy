@@ -51,6 +51,7 @@ from scadbuddy.bambuddy.print_run import (
     RecordedChoices,
     ResolvedProject,
     RunPath,
+    RunRoute,
     asked_path_problem,
     ensured_route,
     finish_run,
@@ -74,7 +75,7 @@ from scadbuddy.bambuddy.print_source import (
 from scadbuddy.bambuddy.progress import ProgressObserver
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunError, PrintRuns
 from scadbuddy.bambuddy.subject import PrintSubject, library_slug
-from scadbuddy.bambuddy.trays import held_tray_plan
+from scadbuddy.bambuddy.trays import held_tray_plan, seen_trays
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, DestinationKind
 from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.core.problems import ApiError
@@ -93,6 +94,7 @@ from scadbuddy.printers import spool_wait
 from scadbuddy.printers.hot_path import hot_path_native, native_backends
 from scadbuddy.printers.reports import PrinterReportStore, report_status
 from scadbuddy.printers.store import PrinterStore
+from scadbuddy.rack.direct import direct_unit
 from scadbuddy.rack.usage import RackUsage
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.start import NativeSliceStarter
@@ -242,8 +244,20 @@ def problem(error: ApiError) -> PrintRunError:
     )
 
 
-def raised_as(error: ApiError, kind: str, *, non_retryable: bool = True) -> ApplicationError:
-    return ApplicationError(error.detail, problem(error), type=kind, non_retryable=non_retryable)
+def raised_as(
+    error: ApiError,
+    kind: str,
+    *,
+    non_retryable: bool = True,
+    next_retry_delay: timedelta | None = None,
+) -> ApplicationError:
+    return ApplicationError(
+        error.detail,
+        problem(error),
+        type=kind,
+        non_retryable=non_retryable,
+        next_retry_delay=next_retry_delay,
+    )
 
 
 def plan_failed(error: ApiError) -> ApplicationError:
@@ -425,14 +439,14 @@ class PrintActivities:
                 if checked.path == "bambuddy" and not source.is_sliced:
                     refused = start_refusal(prepared.printer_model, prepared.printer_name)
                 elif not source.is_sliced:
-                    hotend = hotend_refusal(
-                        prepared.printer_status, request.filament_plan, request.choices
-                    )
+                    plan = await self._held_plan(route, request.filament_plan)
+                    hotend = hotend_refusal(prepared.printer_status, plan, request.choices)
                     # A file that cannot state the nozzles chosen is judged once sliced.
                     if hotend is not None and await source.states_nozzles(client):
                         refused = hotend
                 elif checked.path == "native":
-                    refused = sliced_hotend_refusal(source, prepared, request.filament_plan)
+                    plan = await self._held_plan(route, request.filament_plan)
+                    refused = sliced_hotend_refusal(source, prepared, plan)
                 if refused is not None:
                     raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, refused)
                 if checked.path == "native":
@@ -445,6 +459,27 @@ class PrintActivities:
         except ApiError as error:
             raise raised_as(error, REFUSED) from None
         return Checked(source=spec, prepared=checked)
+
+    async def _held_plan(self, route: RunRoute, plan: FilamentPlan) -> FilamentPlan:
+        """``plan`` with each SB spool that a tray of a native run's printer holds as that
+        tray, so the hotend refusals judge the slots the dialog's check judges
+        (`print_run._native_check`, #11972). ``plan`` itself on a printer whose AMS slots pick
+        no hotend, and with trays that cannot be read: the start judges the rest."""
+        reads, row, seen = self.d.sb_spools, route.row, route.status
+        if reads is None or row is None or seen is None or direct_unit(seen) is None:
+            return plan
+        if not any(slot.spool_id > 0 for slot in plan.slots):
+            return plan
+        try:
+            held = await reads.trays(uuid.UUID(row.id), seen_trays(seen))
+        except Exception as error:
+            # Its type only: on the print worker it is a CRUD call's error (spec §7).
+            logger.warning(
+                "the SB spools in the trays could not be read; judging the trays chosen",
+                extra={"printer": row.id, "error": type(error).__name__},
+            )
+            return plan
+        return held_tray_plan(plan, held)
 
     def _native_catalogue(self) -> Callable[[], Coroutine[Any, Any, Any]]:
         """The image's presets, which a native run resolves against (D5); a 503 where

@@ -38,7 +38,6 @@ from pydantic import BaseModel, Field, ValidationError
 from scadbuddy.core.fontconfig import env_for, fonts_dir, minimal_env, write_conf
 from scadbuddy.library.googlefonts import (
     CatalogueFont,
-    FamilyFiles,
     FontCatalogue,
     GoogleFontsClient,
     GoogleFontsError,
@@ -501,8 +500,17 @@ class FontService:
         if font is None:
             raise FontNotFoundError(family)
         sources = await self.client.fetch_family_files(font.family)
-        written = await self._download(font.family, sources)
-        licence = await self._write_licence(font.family, sources)
+        # All of it is fetched before any is written: a refused request would otherwise leave
+        # some of the faces, which fontconfig lists, and the next attempt would answer the
+        # family as installed.
+        faces = {
+            source.filename: await self.client.fetch_file(source.url) for source in sources.files
+        }
+        if not faces:
+            raise GoogleFontsError(f"no font files were downloaded for {font.family!r}")
+        text = await self.client.fetch_licence(sources)
+        written = self._write_faces(font.family, faces)
+        licence = self._write_licence(font.family, text)
         self._write_manifest(font, written, licence)
         # fc-cache walks the whole font tree and is slow enough to stall the loop.
         await asyncio.to_thread(self.refresh_cache)
@@ -522,23 +530,16 @@ class FontService:
             licence=licence,
         )
 
-    async def _download(self, family: str, sources: FamilyFiles) -> list[str]:
+    def _write_faces(self, family: str, faces: dict[str, bytes]) -> list[str]:
         directory = self.family_dir(family)
         directory.mkdir(parents=True, exist_ok=True)
-        written: list[str] = []
-        for source in sources.files:
-            (directory / source.filename).write_bytes(await self.client.fetch_file(source.url))
-            written.append(source.filename)
-        if not written:
-            raise GoogleFontsError(f"no font files were downloaded for {family!r}")
-        return written
+        for filename, data in faces.items():
+            (directory / filename).write_bytes(data)
+        return list(faces)
 
-    async def _write_licence(self, family: str, sources: FamilyFiles) -> str:
+    def _write_licence(self, family: str, fetched: tuple[str, str] | None) -> str:
+        """Writes the licence, or, when the repository carries none, where to read it."""
         directory = self.family_dir(family)
-        try:
-            fetched = await self.client.fetch_licence(sources)
-        except GoogleFontsError:
-            fetched = None
         if fetched is not None:
             filename, text = fetched
             (directory / filename).write_text(text, encoding="utf-8")

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
 
 from scadbuddy.core.tracing import span
 from scadbuddy.library.settings_store import S3Settings
@@ -54,6 +54,28 @@ async def test_each_request_is_a_client_span_with_its_kind_and_size(
     assert put.attributes is not None and put.attributes["scadbuddy.bytes"] == len(data)
     assert get.attributes is not None and get.attributes["scadbuddy.bytes"] == len(data)
     assert gone.attributes is not None and gone.attributes["scadbuddy.blob_found"] is False
+
+
+async def test_a_range_past_the_objects_end_is_no_failed_request(
+    s3: S3Settings, spans: InMemorySpanExporter
+) -> None:
+    """#11964: a file cut short in the store is read as a short file, so its reads' spans
+    are no errors."""
+    backend = S3ContentBackend(s3)
+    try:
+        key = await backend.upload("library", b"0123456789", name="a.3mf", scope=SCOPE)
+        spans.clear()
+        with span("request"):
+            assert await backend.download_range(key, 10, 3) == b""
+    finally:
+        await backend.aclose()
+    (request,) = _requests(spans)
+    assert request.name == "S3.GetObject"
+    assert request.status.status_code is StatusCode.UNSET
+    assert list(request.events) == []
+    assert request.attributes is not None
+    assert request.attributes["scadbuddy.past_the_end"] is True
+    assert "scadbuddy.failure_class" not in request.attributes
 
 
 async def test_a_listing_is_a_span_per_page(s3: S3Settings, spans: InMemorySpanExporter) -> None:

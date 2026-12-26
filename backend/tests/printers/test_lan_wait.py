@@ -141,18 +141,21 @@ class Order:
 
 
 class Watched:
-    """The report the printer's watch keeps: each of ``states`` once, then the last, seen
-    ``age`` ago."""
+    """The report the printer's watch keeps: each of ``states`` once, then the last. The
+    first was seen ``age`` ago (below zero: by a clock that runs ahead), and each other one a
+    second after the one before it."""
 
     def __init__(self, *states: str, age: timedelta = timedelta(0)) -> None:
-        self.states = list(states)
-        self.age = age
+        seen = datetime.now(UTC) - age
+        self.reports = [
+            ({"gcode_state": state}, seen + timedelta(seconds=number))
+            for number, state in enumerate(states)
+        ]
 
     def get(self, printer_id: str) -> tuple[dict[str, Any], datetime] | None:
-        if not self.states:
+        if not self.reports:
             return None
-        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        return {"gcode_state": state}, datetime.now(UTC) - self.age
+        return self.reports.pop(0) if len(self.reports) > 1 else self.reports[0]
 
 
 def _giving_way(
@@ -177,15 +180,16 @@ def _giving_way(
         ([False], [], [], 1, False, 1),
         ([True, False], [False], [], 1, True, 2),
         # The run put before it has started: its print is waited out by the stored report,
-        # and the printer is asked once (#11924).
-        ([True, False], [True], ["RUNNING", "PAUSE", "FINISH"], 1, True, 5),
+        # and the printer is asked once (#11924). The first report is the one kept as the
+        # printer answers, the print before's.
+        ([True, False], [True], ["FINISH", "RUNNING", "PAUSE", "FINISH"], 1, True, 5),
         # Another run put before it meanwhile: the printer is asked again after it.
         ([True, False, True, False], [True, False], ["FINISH"], 1, True, 4),
         # An order that cannot be read holds a run that waits already, and no other.
         ([True, OSError("down"), False], [False], [], 1, True, 3),
         ([OSError("down")], [], [], 1, False, 1),
         # A retry that no heartbeat told of a wait reads the printer too.
-        ([False], [True], ["FINISH"], 2, True, 2),
+        ([False], [True], ["RUNNING", "FINISH"], 2, True, 2),
         ([False], [False], [], 2, False, 1),
     ],
     ids=[
@@ -219,13 +223,22 @@ async def test_a_run_gives_way_to_one_put_before_it(
     assert (order.asked, probes) == (asked, [])
 
 
-@pytest.mark.parametrize("states", [["FINISH"], []], ids=["older", "none"])
+@pytest.mark.parametrize(
+    ("states", "age"),
+    [
+        (["FINISH"], timedelta(minutes=1)),
+        # #11969: seen before the answer too, by a watch whose host's clock runs ahead.
+        (["FINISH"], timedelta(seconds=-20)),
+        ([], timedelta(0)),
+    ],
+    ids=["older", "clock-ahead", "none"],
+)
 async def test_a_stored_report_older_than_the_printers_answer_ends_no_wait(
-    monkeypatch: pytest.MonkeyPatch, states: list[str]
+    monkeypatch: pytest.MonkeyPatch, states: list[str], age: timedelta
 ) -> None:
     """#11924: the printer said that it prints, and no report since says otherwise: the
     run goes on giving way, and asks the printer again only once that answer is stale."""
-    order, reports = Order(True, False), Watched(*states, age=timedelta(minutes=1))
+    order, reports = Order(True, False), Watched(*states, age=age)
     probes = [True]
     lan = _giving_way(monkeypatch, order, probes, reports)
     env, wait = ActivityEnvironment(), LanGiveWayInput(printer="p", run_id="a" * 32)

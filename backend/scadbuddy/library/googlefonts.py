@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
@@ -44,6 +44,12 @@ REPO_BASE_URL = "https://raw.githubusercontent.com/google/fonts/main"
 METADATA_PB = "METADATA.pb"
 XSSI_PREFIX = ")]}'"
 DEFAULT_TIMEOUT = 30.0
+#: How many seconds to leave a rate limit that names no delay, before another request: past
+#: one that is counted by the minute.
+RATE_LIMIT_WAIT = 60.0
+#: The longest ``Retry-After`` that is waited out, in seconds. An install waits between its
+#: attempts, which `library/font_operations.py` bounds together.
+RETRY_AFTER_MAX = 120.0
 
 CatalogueSource = Literal["developer-api", "google-fonts-metadata"]
 
@@ -79,11 +85,39 @@ class GoogleFontsError(RuntimeError):
 
 class GoogleFontsRequestError(GoogleFontsError):
     """A request that got no usable answer: ``status`` is the answer's, or None when there
-    was none (a timeout, a dropped connection)."""
+    was none (a timeout, a dropped connection).
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    ``passing`` is whether the same request may be answered later: no answer, a 408, a 5xx or
+    a rate limit. GitHub answers a rate limit with 429, or with a 403 whose headers say so
+    (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api); any
+    other 403 is final, as a rejected key is. ``wait`` is how many seconds to leave before
+    the next request: the answer's ``Retry-After`` in seconds, up to `RETRY_AFTER_MAX`, or
+    `RATE_LIMIT_WAIT` for a rate limit that names none. None when nothing says so.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        told = httpx.Headers(headers or {})
+        limited = status == httpx.codes.TOO_MANY_REQUESTS or (
+            status == httpx.codes.FORBIDDEN
+            and ("retry-after" in told or told.get("x-ratelimit-remaining") == "0")
+        )
+        self.passing = (
+            status is None or limited or status == httpx.codes.REQUEST_TIMEOUT or status >= 500
+        )
+        asked = told.get("retry-after", "").strip()
+        self.wait: float | None = None
+        if self.passing and asked.isascii() and asked.isdigit():
+            self.wait = min(float(asked), RETRY_AFTER_MAX)
+        elif limited:
+            self.wait = RATE_LIMIT_WAIT
 
     @property
     def missing(self) -> bool:
@@ -294,7 +328,9 @@ class GoogleFontsClient:
             raise GoogleFontsRequestError(f"{url} is unreachable: {reason}") from exc
         if response.status_code >= 400:
             raise GoogleFontsRequestError(
-                f"{url} answered {response.status_code}", status=response.status_code
+                f"{url} answered {response.status_code}",
+                status=response.status_code,
+                headers=response.headers,
             )
         return response
 
@@ -339,7 +375,9 @@ class GoogleFontsClient:
         return (await self._get(url)).content
 
     async def fetch_licence(self, files: FamilyFiles) -> tuple[str, str] | None:
-        """The family's licence text, or None when the repository does not carry one."""
+        """The family's licence text, or None when the repository does not carry one: every
+        name it may have answers a 404. Any other failure is raised, as in
+        `fetch_family_files`."""
         slug = licence_slug(files.family)
         named = LICENCE_FILENAMES.get(files.licence)
         candidates = (
@@ -348,7 +386,9 @@ class GoogleFontsClient:
         for filename in dict.fromkeys(filter(None, candidates)):
             try:
                 response = await self._get(f"{REPO_BASE_URL}/{files.directory}/{slug}/{filename}")
-            except GoogleFontsError:
+            except GoogleFontsRequestError as error:
+                if not error.missing:
+                    raise
                 continue
             return filename, response.text
         logger.info("no licence file found for %s", files.family)

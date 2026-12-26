@@ -184,13 +184,12 @@ async def install_run(family: str, force: bool, state: AppState) -> InstalledFam
     except FontNotFoundError as exc:
         raise ApiError(404, f"{family!r} is not in the Google Fonts catalogue") from exc
     except GoogleFontsError as exc:
-        # A source that refused or dropped the request may answer the next attempt (#11915).
-        passing = isinstance(exc, GoogleFontsRequestError) and not exc.missing
-        raise ApiError(
-            502,
-            f"{family!r} could not be downloaded: {exc}",
-            type_=FONT_SOURCE_PROBLEM if passing else "about:blank",
-        ) from exc
+        detail = f"{family!r} could not be downloaded: {exc}"
+        if not isinstance(exc, GoogleFontsRequestError) or not exc.passing:
+            raise ApiError(502, detail) from exc
+        # The source may answer the next attempt (#11915), after the wait it asks for.
+        wait: dict[str, str] = {} if exc.wait is None else {"Retry-After": str(round(exc.wait))}
+        raise ApiError(502, detail, type_=FONT_SOURCE_PROBLEM, headers=wait) from exc
     except FontNotResolvedError as exc:
         # Nothing to emit: fontconfig, and so every render, sees no new family.
         raise ApiError(

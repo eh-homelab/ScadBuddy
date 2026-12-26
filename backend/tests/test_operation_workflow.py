@@ -400,6 +400,33 @@ async def test_only_a_failure_that_may_pass_of_a_kind_that_may_run_again_is_retr
     assert problem_of(caught.value).status == error.status
 
 
+@pytest.mark.parametrize(
+    ("attempts", "headers", "delay"),
+    [
+        (3, {"Retry-After": "60"}, timedelta(seconds=60)),
+        (3, {}, None),
+        (1, {"Retry-After": "60"}, None),
+    ],
+)
+async def test_a_failure_that_names_its_wait_is_tried_again_after_it(
+    attempts: int, headers: dict[str, str], delay: timedelta | None
+) -> None:
+    """#11953: a rate limit outlasts the workflow's own backoff of a few seconds."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        raise ApiError(502, "answered 429", type_=FONT_SOURCE_PROBLEM, headers=headers)
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=attempts)
+    )
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(activity_run, RunOp(request={}, checked={}))
+    assert caught.value.next_retry_delay == delay
+
+
 async def test_a_final_failure_is_not_tried_again_whatever_its_type() -> None:
     """#8734: a kind that may run again still fails for good on an effect that nothing
     records, even when Bambuddy did not answer."""

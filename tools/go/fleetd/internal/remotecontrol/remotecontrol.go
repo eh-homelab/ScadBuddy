@@ -404,7 +404,8 @@ func (k *Keeper) end(ctx context.Context, dir string, s *server, procs []proc) {
 	k.save()
 }
 
-// stop is Ctrl+C, which leaves the server's sessions to be brought back.
+// stop sends the server the signal of Ctrl+C, which leaves its sessions to be brought back. It goes
+// to the server's pid, not to its process group.
 func (k *Keeper) stop(p proc) {
 	if !discover.Live(k.o.ProcRoot, p.pid, p.start) {
 		return
@@ -470,6 +471,26 @@ type proc struct {
 	pid   int
 	start string
 	cwd   string
+}
+
+// Server is a running `claude remote-control`, the folder it runs in and the options it was given.
+type Server struct {
+	PID  int
+	Dir  string
+	Args []string
+}
+
+// Servers are the running Remote Control servers, whoever started them.
+func Servers(procRoot string) []Server {
+	out := []Server{}
+	for _, p := range readServers(procRoot) {
+		argv := tmux.Argv(procRoot, p.pid)
+		if len(argv) < 2 {
+			continue // It ended.
+		}
+		out = append(out, Server{PID: p.pid, Dir: p.cwd, Args: argv[2:]})
+	}
+	return out
 }
 
 // readServers are the running Remote Control servers.
@@ -551,14 +572,16 @@ func (k *Keeper) sessionsOf(p proc) ([]conversation, bool) {
 }
 
 var (
-	connectedLine = regexp.MustCompile(`(?m)^[^A-Za-z\n]*Connected\b`)
+	// After the network dropped, Claude Code 2.1.358 shows "[16:12:09] Reconnected after 46s" and no
+	// "Connected" line, for as long as no session changes (seen 2026-12-26). The last of these lines counts.
+	linkLine = regexp.MustCompile(`(?m)^[^A-Za-z\n]*(Connected|Reconnected after|Reconnecting)\b`)
 	// Claude Code 2.1.358 asks "Trust this folder?" with a menu (measured 2026-12-25; its binary also has
 	// "Trust this repository?" and "Trust this repository and your home folder?"); its documentation
 	// names `Trust <directory>? [y/N]`.
 	trustPrompt = regexp.MustCompile(`Trust this [^?]*\?|Trust .*\? \[y/N\]`)
 )
 
-// shows reads the server's screen. Its text goes nowhere: only a state and a code leave the machine.
+// shows reads the server's screen. Its text is not logged or sent: the Status holds a state and a code.
 func (k *Keeper) shows(ctx context.Context, s *server, pane tmux.Pane) Status {
 	b, err := tmux.Capture(ctx, k.o.Tmux, pane)
 	if err != nil {
@@ -567,9 +590,13 @@ func (k *Keeper) shows(ctx context.Context, s *server, pane tmux.Pane) Status {
 	// A long folder name wraps in the pane.
 	text := escapes.ReplaceAllString(string(b), "")
 	flat := strings.Join(strings.Fields(text), " ")
-	switch {
-	case connectedLine.MatchString(text):
+	if links := linkLine.FindAllStringSubmatch(text, -1); len(links) > 0 {
+		if links[len(links)-1][1] == "Reconnecting" {
+			return Status{State: Starting}
+		}
 		return Status{State: Connected}
+	}
+	switch {
 	case trustPrompt.MatchString(flat):
 		return Status{State: NeedsPerson, Reason: "folder-trust"}
 	case strings.Contains(flat, "Enable Remote Control?"):

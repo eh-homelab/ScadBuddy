@@ -813,7 +813,7 @@ When fleetd runs as a systemd service, it starts new tmux sessions through `syst
 `tmux` (`internal/tmux` `ownScope`).
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
-read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
+read (it logs "the rotator is off", and then that tmux commands, Remote Control servers and opening sessions after a reboot are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
 
 **Remote Control servers.** (#11804, spec §5f, `internal/remotecontrol`.) core's rescan read also carries the
 folders a person listed for this machine (`remote_folders`). fleetd keeps one `claude remote-control --spawn
@@ -823,14 +823,14 @@ folders a person listed for this machine (`remote_folders`). fleetd keeps one `c
 - **Starts** a server where none runs, and again after it ended, 30 s after the first start and then twice as
   long each time, up to 5 minutes. Claude Code then brings the sessions back itself, for about four hours
   ([Remote Control](https://code.claude.com/docs/en/remote-control#resume-sessions-after-stopping-the-server)).
-  A folder where a `claude remote-control` runs that fleetd did not start gets none (`other-server`), and that
-  server is never stopped.
-- **Reads its screen** for `connected`, or for a prompt, which it never answers: `waiting-for-person` with
+  A folder where a `claude remote-control` runs that fleetd did not start gets none (`other-server`), and fleetd
+  does not stop that server (`TestAFolderTakenOffTheListLosesOnlyFleetdsServer`).
+- **Reads its screen** for `connected`, or for a prompt, which it does not answer (`TestAPromptIsReportedAndNotAnswered`): `waiting-for-person` with
   `folder-trust`, `first-use`, or `look-at-terminal` when a minute shows neither. Answer it with
-  `tmux attach -t <name>`. Only the state and the code leave the machine.
+  `tmux attach -t <name>`. The report to core holds the state and the code, not the screen's text.
 - **After a login change** (the config dir's account or organization; a login that does not name its account
   shows none) it waits until each session of the server is idle (`waiting-for-idle`), stops the server
-  as Ctrl+C does, starts one under the new account, and then opens each of the old one's conversations with
+  with SIGINT, Ctrl+C's signal, starts one under the new account, and then opens each of the old one's conversations with
   `claude --resume <id> --remote-control` in a tmux session of its own. The new account's server cannot bring them
   back. Each gets a new claude.ai link. One that a process runs is left to it. One that could not be opened is
   logged, and the state's reason is `sessions-not-reopened`.
@@ -840,6 +840,20 @@ folders a person listed for this machine (`remote_folders`). fleetd keeps one `c
 `remote-control.json` in `--state-dir` holds which servers are fleetd's and which conversations wait to be
 opened, so a restart of fleetd changes nothing. While it does not read, fleetd starts and stops none. All
 servers use the first `--config-dir`.
+
+**After a reboot.** (#11817, spec §5g, `internal/afterboot`.) Each scan writes the running sessions to
+`sessions-running.json` in `--state-dir`, with the kernel's boot id, their folder and the options to give them
+again. When fleetd starts under another boot id, it opens those sessions in tmux, a few on their way at
+a time (`atOnce`), once core says that `fleet_tmux_spawn` is on (`reopen_sessions` in the rescan read) and sends the
+machine's `remote_folders`: `claude --resume
+<id>` with those options, `claude attach <job>` for a background session, and `--remote-control` for a session
+of a Remote Control server in a folder that is not listed. The sessions of a listed folder are left to its server.
+A session that ended right before the reboot (`endedWithin`) counts as running. When fleetd's last scan was long before the
+machine went down (`seenWithin`, against the last entry of that boot in the journal, or else the start of this boot),
+none opens, and one that waited for a day (`waitsFor`) does not either. The journal names each session that was opened,
+and each one that fleetd gave up on, with why. One that runs already, has no conversation, or is left to its folder's
+server is dropped without a line. fleetd must have run before the reboot, and must start at
+boot: enable the unit and lingering ("Build and install").
 
 **Live terminals.** (#11247, spec `docs/superpowers/specs/2026-12-21-fleet-live-terminal-design.md`
 §7.) While core's setting `fleet_tmux_terminal` allows it, a person can type into a session's
@@ -926,6 +940,9 @@ In each config dir where fleetd holds a lease (never with `--no-rotate`):
 `.credentials.json`'s `claudeAiOauth` (the other keys keep their bytes), Claude Code's
 three lock directories while it writes, and `oauthAccount` and `approvedAccountMoves` in
 `.claude.json`.
+
+`sessions-running.json` (0600) in `--state-dir`: the sessions to open again after a reboot ("After a reboot"). It
+holds ids, folders and options, and no text of a conversation.
 
 `uploads-queue.db`, with SQLite's `-wal` and `-shm` beside it (0600), in `--state-dir`: the files that core
 does not hold yet, and copies of small tmp files from when core could not take them ("The queue"). Without

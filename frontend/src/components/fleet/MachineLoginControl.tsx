@@ -34,10 +34,10 @@ export function MachineLoginStatus({ machine, logins }: { machine: MachineLogin;
           ) : (
             <>
               Uses{' '}
-              {inUse.map((login, at) => {
+              {inUse.map(({ id, login }, at) => {
                 const account = login && accountText(login)
                 return (
-                  <span key={login?.id ?? 'removed'}>
+                  <span key={id}>
                     {at > 0 && ', '}
                     <span className="text-foreground">{loginText(login)}</span>
                     {account && <span className="break-all"> ({account})</span>}

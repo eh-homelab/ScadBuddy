@@ -664,7 +664,9 @@ message, a quote and so on. A line of a storefront cart that is not submitted fi
   failing. `bank_link.changed`: `changed` names `sync_error` or `login_required_at`.
 - `auth.signed_in` (`match`: `session_kind`), `auth.break_glass_code` and `auth.login_changed`
   (`match`: `step`), `access_token.changed`, `service_caller.suspended`, `device.changed`.
-- `setting.changed`: any setting, by its name, never with its value.
+- `setting.changed`: any setting, by its name, never with its value. A remembered choice
+  (`backend/scadbuddy/library/settings_store.py` `REMEMBERED_ROWS`), which the print dialog can
+  write with each print, raises none.
 - `flow_trigger.changed`. `flow_trigger.fired`, how a fire ended, is on the bus alone: were it a
   trigger kind, a flow could start itself for ever.
 
@@ -674,8 +676,9 @@ answer, a tool's input, a message or a login.
 - `chat.waiting` and `chat.settled`: a chat waits for a person, or its turn ended. `match` may
   name `status`. A chat's other steps are `session.*` events, which are not kept in the log and
   start no flow.
-- `approval.changed` (`match`: `decision`, `tier`) and `question.changed` (`match`: `outcome`).
-  A chat that runs as a workflow raises `input_request.made` and `input_request.answered`.
+- `approval.changed` (`match`: `decision`, `tier`) and `question.changed` (`match`: `outcome`,
+  `question_kind`). A chat that runs as a workflow raises `input_request.made` and
+  `input_request.answered`.
 - `background_task.changed`: a schedule, a wake-up, a monitor or a workflow of a chat.
 - `ai_credential.changed`: a login's `state` (`active`, `cooling_down`, `disabled`) or its machines
   changed. A refresh of its token raises none.

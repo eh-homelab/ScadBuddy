@@ -503,6 +503,7 @@ def test_the_grant_requests_are_listed_without_names_when_the_share_stalls(
 
     assert listed() == [(asked, "Nightly swap")]
     answers = threading.Event()
+    before = set(threading.enumerate())
 
     def stalled(_history: FlowHistory) -> None:
         assert answers.wait(30), "the route waited for the share"
@@ -516,7 +517,7 @@ def test_the_grant_requests_are_listed_without_names_when_the_share_stalls(
         answers.set()
         # The released reader reads on: let it end before the app's store closes under it.
         for thread in threading.enumerate():
-            if thread.name == "flow-names":
+            if thread not in before and thread.name == "flow-names":
                 thread.join(30)
 
 

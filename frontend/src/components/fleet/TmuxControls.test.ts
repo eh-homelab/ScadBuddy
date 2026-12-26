@@ -46,4 +46,12 @@ describe('a failed command', () => {
   ])('says %s in words', (reason, words) => {
     expect(commandText(failed(reason)).text).toBe(`3 characters: not done, ${words}`)
   })
+
+  it.each([
+    ['not-ended', 'Not opened: it had not closed after 15 seconds. If it closes later, run on the machine: claude --resume 3c9bebac-e652-4625-a8da-5b721515d93c'],
+    ['end-refused', 'Not opened: the machine did not let fleetd close it, so it was left as it is'],
+  ])('says of an adopt that ended with %s what became of the session', (reason, text) => {
+    const adopt = { ...failed(reason), kind: 'adopt', session_id: '3c9bebac-e652-4625-a8da-5b721515d93c', text_length: null } as const
+    expect(commandText(adopt)).toEqual({ text, tone: 'warn' })
+  })
 })

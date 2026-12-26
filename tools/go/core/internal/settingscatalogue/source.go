@@ -546,7 +546,8 @@ var (
 	loopOver   = regexp.MustCompile(`for\s*\(\s*(?:const\s+)?auto\s*&\s*(\w+)\s*:\s*(\w+)\s*\)`)
 	axisLoop   = regexp.MustCompile(`for\s*\(\s*const\s+AxisDefault\s*&\s*(\w+)\s*:\s*(\w+)\s*\)`)
 	assign     = regexp.MustCompile(`(?s)^def->(\w+)\s*=\s*(.+)$`)
-	pushBack   = regexp.MustCompile(`(?s)^def->(\w+)\.push_back\((.+)\)$`)
+	pushBack   = regexp.MustCompile(`(?s)^def->(\w+)\.(?:push|emplace)_back\((.+)\)$`)
+	keptField  = regexp.MustCompile(`^def->(?:label|full_label|tooltip|sidetext|enum_values|enum_labels|min|max|mode)\b`)
 	appendFrom = regexp.MustCompile(`^append\(\s*def->(\w+)\s*,\s*(\w+)->(\w+)\s*\)$`)
 	copyFrom   = regexp.MustCompile(`^(\w+)->(\w+)$`)
 	rawCopy    = regexp.MustCompile(`^it_opt->second\.(\w+)$`)
@@ -778,8 +779,8 @@ func condition(cond string, in instance) (bool, error) {
 	return false, nil
 }
 
-// field applies one statement. Only the fields the catalogue keeps are read; every other
-// statement is passed over.
+// field applies one statement. A statement on a field the catalogue does not keep is passed
+// over; one on a field it keeps, in a form this cannot read, is an error.
 func (d *definitions) field(s *Setting, text string, in instance) error {
 	if m := appendFrom.FindStringSubmatch(text); m != nil {
 		from, err := d.copied(m[2], m[3])
@@ -811,6 +812,9 @@ func (d *definitions) field(s *Setting, text string, in instance) error {
 	}
 	m := assign.FindStringSubmatch(text)
 	if m == nil {
+		if keptField.MatchString(text) {
+			return fmt.Errorf("a statement the generator cannot read: %q", text)
+		}
 		return nil
 	}
 	name, expr := m[1], strings.TrimSpace(m[2])

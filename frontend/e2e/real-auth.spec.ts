@@ -124,7 +124,8 @@ test.describe('the login on a real stack', () => {
     }
   })
 
-  // `e2e-stack/auth.sh` then checks that the app logged the refusal `enforce` would give.
+  // That the app logs the refusal `enforce` would give, `e2e-stack/auth.sh` checks on a call
+  // of its own.
   test('observe serves a signed-out call', async ({ playwright, baseURL }) => {
     const anonymous = await playwright.request.newContext({ baseURL, ignoreHTTPSErrors: true })
     try {

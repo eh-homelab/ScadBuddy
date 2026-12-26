@@ -35,6 +35,9 @@ type RescanState struct {
 	// RemoteFolders are the folders where fleetd keeps a Remote Control server (#11804); nil from an
 	// older core, which reads as "not known", not as none.
 	RemoteFolders *[]remotecontrol.Folder `json:"remote_folders"`
+	// ReopenSessions is whether fleetd may open the machine's sessions again after a reboot (#11817);
+	// nil from an older core.
+	ReopenSessions *bool `json:"reopen_sessions"`
 }
 
 // RescanCore is core's rescan routes for one machine.
@@ -147,6 +150,9 @@ func (r *Rotator) WatchRescans(ctx context.Context, core RescanCore, capture fun
 		}
 		if r.o.RemoteFolders != nil {
 			r.o.RemoteFolders(ctx, st.RemoteFolders)
+		}
+		if r.o.Reopen != nil {
+			r.o.Reopen(ctx, st.ReopenSessions, st.RemoteFolders)
 		}
 		r.hear(ctx, core, st.Login)
 		if st.Seq <= st.DoneSeq {

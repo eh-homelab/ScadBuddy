@@ -79,7 +79,7 @@ func (r *Runner) move(ctx context.Context, row discover.Row, name, claude string
 	if discover.Piped(row.Entrypoint) || !tmux.HasTerminal(r.o.ProcRoot, row.PID) {
 		return failed("no-terminal")
 	}
-	flags, ok := resumeFlags(tmux.Argv(r.o.ProcRoot, row.PID), row.Cwd)
+	flags, ok := ResumeFlags(tmux.Argv(r.o.ProcRoot, row.PID), row.Cwd)
 	if !ok {
 		return failed("launch-flags")
 	}

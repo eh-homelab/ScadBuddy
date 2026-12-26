@@ -8,7 +8,7 @@ import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
-import { captureLoginsOnBuilder, limitLogin, machineLoginChanges, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
+import { captureLoginsOnBuilder, limitLogin, machineLoginChanges, planLogin, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addShell, shellAsks } from '../mocks/features/fleetShells'
 import { addIdleMachine, addKnownDir, paneLater, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
@@ -313,6 +313,17 @@ it('keeps a picked state pressed while the search leaves no session in it', asyn
   expect(rows(await sessionList()).map(heading)).toEqual(['clusters-ad'])
   await user.clear(search)
   expect(rows(await sessionList())).toHaveLength(4)
+})
+
+it('keeps a picked state pressed once no session is in it any more, and says so (#11479)', async () => {
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?state=busy' })
+  expect(rows(await sessionList()).map(heading)).toEqual(['9a8b7c6d', 'c8b24e1d'])
+  setFleetSessions(FLEET_SESSIONS.map((session) => ({ ...session, hosts: session.hosts.map((host) => (host.status === 'busy' ? { ...host, status: 'idle' } : host)) })))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  expect(await screen.findByText('No session here is under “Working” now.')).toBeInTheDocument()
+  const byState = screen.getByRole('group', { name: 'Show the sessions that are' })
+  expect(within(byState).getByRole('button', { name: 'Working 0' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByRole('list', { name: 'Sessions' })).not.toBeInTheDocument()
 })
 
 it('says the fleet is on the LAN host only where the path is absent, with no error', async () => {
@@ -1123,6 +1134,20 @@ it('chooses a machine\'s login, and says when fleetd moved it (#11537)', async (
   expect(within(row).queryByRole('status')).not.toBeInTheDocument()
 })
 
+it('leads a login that has a plan and no email with its name and the plan (#11585)', async () => {
+  planLogin('c3', 'max')
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+  const dropdown = within(await screen.findByRole('dialog')).getByRole('combobox', { name: 'Login' })
+  await user.click(dropdown)
+  // The whole option: its name stands once, with no second line under the heading.
+  const option = screen.getByRole('option', { name: /^Weekend/ })
+  expect(option).toHaveTextContent(/^Weekend …51de · Max$/)
+  await user.click(option)
+  expect(dropdown).toHaveTextContent(/^Weekend …51de · Max$/)
+})
+
 it('moves a machine to a login at its usage limit, and says what follows (#11623)', async () => {
   const { user } = renderPage(<FleetPage />)
   const row = await machineRow(LAPTOP.hostname)
@@ -1415,6 +1440,16 @@ it('types into a session in a tmux pane, and shows only its length (#9413)', asy
   ranTmuxCommand(tmuxCommands()[0]!.id, 'failed', 'pane-gone')
   await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByText('15 characters: not done, the tmux pane is gone')).toBeInTheDocument()
+})
+
+it('offers no "Type" on a session in a pane of a machine that the person may not command (#11569)', async () => {
+  setFleetTmux({ send: true })
+  refuseTmux()
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  // The row has read the tmux state: it says why the terminal does not open.
+  expect(await within(rowOf(list, '3c9bebac')).findByRole('link', { name: 'Not your machine: why session 3c9bebac shows no terminal' })).toBeInTheDocument()
+  expect(within(list).queryByRole('button', { name: /^Type into session/ })).not.toBeInTheDocument()
 })
 
 it('holds a text with a control character and says why (#9413)', async () => {

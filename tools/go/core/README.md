@@ -1033,6 +1033,8 @@ The folders of a machine in which its fleetd keeps a `claude remote-control` ser
 - fleetd reads its machine's list with its rescan poll (`remote_folders: [{id, dir, mode, paused}]`; left
   out before the migration is applied). `paused` says that fleetd starts no server there and leaves the
   one that runs: `fleet_tmux_spawn` is off, or the person who set the folder no longer passes the person check.
+  The same poll carries `reopen_sessions`, which is `fleet_tmux_spawn`: whether fleetd may open the machine's
+  sessions again after a reboot (#11817, spec §5g).
 - `PUT …/fleet-rotator/machines/{machine_id}/remote-folders {folders: [{id, state, reason?}]}`: fleetd's
   report: `starting`, `connected`, `waiting-for-person`, `waiting-for-idle`, `other-server` or `failed`. An
   id that is not on the machine's list is left out.
@@ -1062,7 +1064,7 @@ setting); a read of an action already asked for needs no setting, but a read of 
   `approval-mismatch`. An approval by another agent is 403 `approval-not-a-person`. One from a browser that is
   not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
   `approver-signed-out`; an action whose page route sets no `PersonAlso` (the shells, the summary) never takes it.
-- `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
+- `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=&approval=&no_output=` (another name is a 422): the asker's own action: the approval's state, then
   `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
 - `GET /fleet/actions/{id}/picture?desktop_id=&asked_by_kind=&asked_by_id=`: `{desktop, until, jpeg}`, a remote
   desktop as it is now, base64, for the asker of an approved `fleet_desktop_look` until its `until`
@@ -1602,8 +1604,10 @@ credential is redacted is not found by its real name, and two files shown alike 
 
 `unredacted=true` (#11815) on the page's `events` and `touches/edits` shows a session's reader the texts as they are. The
 agent's reads, and `GET /fleet/actions/{id}` for a command's output, do so for `approval=<id>` (#11837): an `ai_approvals` row
-that this asker used for this tool within `approvalFresh`, approved in the browser by a person signed in (403
-`approval-not-used`, `approver-signed-out`). A read then covers that person's sessions alone, and a command's output
+that this asker (its kind and id) used for this tool within `approvalFresh`, approved in the browser by a person signed in (403
+`approval-not-used`, `approver-signed-out`), for this very call: core makes the tool's input again from the path and the query
+(`approvedInput`) and compares its hash with the row's, so another session, action, file or page is 403 `approval-mismatch`,
+and the same call may come again. A read then covers that person's sessions alone, and a command's output
 needs a person who may read the shell on its page (403 `approver-not-owner`); its audit row is theirs. Nothing is
 withheld then, and `file` pages through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count
 bytes). The agent has such an approval only for a call that a person approved (`agent/src/tools/pinnedOutward.ts`).

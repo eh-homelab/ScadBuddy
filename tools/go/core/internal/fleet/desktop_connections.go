@@ -129,21 +129,21 @@ func unknownConnection() error {
 	return httpx.WithReason(http.StatusNotFound, "no saved connection of yours has that id", "unknown-connection")
 }
 
-// again gives a c with only a name the id of the owner's connection with that name to the same place, so
-// that a place typed again is that connection and not a second one.
+// again makes a c with only a name the owner's connection that has that name for the same place, with its
+// name as saved, so that a place typed again is no second connection.
 func (d *Desktops) again(ctx context.Context, owner string, c *connection) error {
 	if c.ID != nil || c.MachineID != nil {
 		return nil
 	}
-	var id string
-	err := d.Pool.QueryRow(ctx, `SELECT id::text FROM fleet_desktop_connections WHERE owner = $1 AND machine_id IS NULL
+	var id, name string
+	err := d.Pool.QueryRow(ctx, `SELECT id::text, name FROM fleet_desktop_connections WHERE owner = $1 AND machine_id IS NULL
 		AND lower(name) = lower($2) AND protocol = $3 AND lower(host) = lower($4) AND port = $5`,
-		owner, c.Name, c.Protocol, c.Host, c.Port).Scan(&id)
+		owner, c.Name, c.Protocol, c.Host, c.Port).Scan(&id, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err == nil {
-		c.ID = &id
+		c.ID, c.Name = &id, name
 	}
 	return err
 }

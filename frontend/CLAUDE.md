@@ -16,7 +16,7 @@ pnpm exec playwright test         # msw-mocked e2e against `pnpm preview` of the
 CI runs the lint, typecheck and build in the `frontend` job, the unit tests in three
 `frontend-unit` jobs (`pnpm test --shard=N/3`; in one job they took 11 to 16 minutes and
 cancelled it at 20, #6783), and Playwright
-in three `frontend-e2e` jobs of its own (`--shard=N/3`, one worker each);
+in three `frontend-e2e` jobs of its own (`--shard=N/3`, with the CI worker count of `workers` in `playwright.config.ts`);
 `frontend-e2e-split` checks that the three selections add up to the whole `--list` and
 that each shard ran what it selected, as `backend-pytest-split` does.
 `e2e/real-backend.spec.ts` skips unless `E2E_BASE_URL` points at a running container.

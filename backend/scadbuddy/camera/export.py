@@ -42,6 +42,9 @@ PART_BYTES: Final = 16 * 1024 * 1024
 READ_BYTES: Final = 1024 * 1024
 #: The most objects one sweep deletes, and one page of its listing holds.
 SWEEP_MAX: Final = 1000
+#: The most pages of its listing one sweep reads. It runs before a person's still, export or
+#: timelapse is made, and a folder with nothing old in it would else be listed to its end.
+SWEEP_PAGES: Final = 5
 
 
 class ExportFailedError(Exception):
@@ -210,16 +213,18 @@ async def sweep_exports(
 ) -> int:
     """Delete the files under ``folder_name`` older than `EXPORT_KEEP` plus `URL_LIFE`, and
     abort the uploads begun more than `EXPORT_KEEP` ago (a recorder stopped while it
-    uploaded); how many it removed. At most `SWEEP_MAX` files a call."""
+    uploaded); how many it removed. At most `SWEEP_MAX` files a call, among the first
+    `SWEEP_PAGES` pages of the listing. An old file past those is a later sweep's: the young
+    ones before it are swept as they grow old."""
     head = prefix.strip("/")
     folder = f"{head}/{folder_name}/" if head else f"{folder_name}/"
     before = now - EXPORT_KEEP
     removed = 0
     keep_from = before - URL_LIFE
     old: list[str] = []
-    # Every page, since the keys sort by name: young ones can fill the first (#11903).
+    # Past the first page too: the keys sort by name, so young ones can fill it (#11903).
     token: str | None = None
-    while len(old) < SWEEP_MAX:
+    for _ in range(SWEEP_PAGES):
         if token is None:
             listed = await client.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=SWEEP_MAX)
         else:
@@ -228,7 +233,7 @@ async def sweep_exports(
             )
         old += [o["Key"] for o in listed.get("Contents", []) if o["LastModified"] < keep_from]
         token = listed.get("NextContinuationToken")
-        if not listed.get("IsTruncated") or token is None:
+        if len(old) >= SWEEP_MAX or not listed.get("IsTruncated") or token is None:
             break
     # What is past the most is the next sweep's.
     old = old[:SWEEP_MAX]

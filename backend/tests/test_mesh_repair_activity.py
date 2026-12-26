@@ -5,6 +5,7 @@ print worker's client (`crud/print.py` `RemoteMeshRepairs`)."""
 from __future__ import annotations
 
 import hashlib
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,6 +16,7 @@ from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.bambuddy import print_run
+from scadbuddy.core.heartbeat import HEARTBEAT_EVERY
 from scadbuddy.crud.client import CrudClient, CrudRefusedError
 from scadbuddy.crud.print import (
     MeshRepairRunFailedError,
@@ -27,8 +29,11 @@ from scadbuddy.render import repair
 from scadbuddy.render.repair import RepairReport
 from scadbuddy.slicing.models import TransferUrl
 from scadbuddy.store.api_uploads import API_UPLOAD_KINDS, ApiUploads
+from scadbuddy.workflows import mesh_check
+from scadbuddy.workflows import mesh_repair as mesh_repair_module
 from scadbuddy.workflows.mesh_repair import (
     CHILD_STOPPED,
+    HEARTBEAT_TIMEOUT,
     KEEP_REFUSED,
     ChildFailedError,
     ChildStoppedError,
@@ -37,6 +42,7 @@ from scadbuddy.workflows.mesh_repair import (
     MeshRepairInput,
     TransferFailedError,
     UploadedRepairs,
+    mesh_repair_worker,
     repair_in_child,
 )
 from tests.support.blob_core import Core, problem
@@ -110,6 +116,19 @@ async def test_a_stopped_child_fails_the_activity_with_no_retry(tmp_path: Path) 
     with pytest.raises(ApplicationError) as stopped:
         await activities.run(_input())
     assert (stopped.value.type, stopped.value.non_retryable) == (CHILD_STOPPED, True)
+
+
+def test_several_heartbeats_land_in_each_timeout_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#6920: at the SDK's default one heartbeat lands in each window, near its end, and an
+    attempt whose worker is alive times out on one that Temporal records late."""
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        mesh_repair_module, "Worker", lambda _client, **options: asked.append(options)
+    )
+    mesh_repair_worker(cast(Client, None), "render", MeshRepairActivities(None))
+    throttle = asked[0]["max_heartbeat_throttle_interval"]
+    assert throttle * 3 <= min(HEARTBEAT_TIMEOUT, mesh_check.HEARTBEAT_TIMEOUT)
+    assert timedelta(seconds=HEARTBEAT_EVERY) <= throttle
 
 
 async def test_a_child_that_fails_is_an_error_to_try_again(tmp_path: Path) -> None:

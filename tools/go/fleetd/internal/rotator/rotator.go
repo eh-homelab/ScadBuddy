@@ -102,6 +102,9 @@ type Options struct {
 	// RemoteFolders keeps a Remote Control server in each folder core lists (#11804): WatchRescans calls
 	// it after each read of the machine's rescan. nil keeps none.
 	RemoteFolders func(ctx context.Context, folders *[]remotecontrol.Folder)
+	// Reopen opens the sessions of before a reboot (#11817), with core's setting and folders of each
+	// read, after RemoteFolders.
+	Reopen func(ctx context.Context, allowed *bool, folders *[]remotecontrol.Folder)
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }

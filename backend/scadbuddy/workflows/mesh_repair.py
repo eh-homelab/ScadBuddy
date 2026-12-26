@@ -53,6 +53,7 @@ from scadbuddy.slicing.models import TransferUrl
 from scadbuddy.store.api_uploads import ApiUploadDeclinedError, ApiUploadError, ApiUploads
 from scadbuddy.store.content import ContentStore
 from scadbuddy.store.content_models import BlobScope, StoreFullError
+from scadbuddy.workflows.operation_models import HEARTBEAT_THROTTLE
 
 logger = logging.getLogger(__name__)
 
@@ -351,4 +352,6 @@ def mesh_repair_worker(
         # The saved outputs' mesh_check (#10216) shares the queue and its slots.
         activities=[activities.mesh_repair, MeshCheckActivities().mesh_check],
         max_concurrent_activities=MAX_CONCURRENT,
+        # Both activities heartbeat against `HEARTBEAT_TIMEOUT` (#6920).
+        max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
     )
