@@ -1,18 +1,15 @@
 import { useEffect } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { Gooey, wasmTransport } from '@wonderforgelabs/gooey-react'
 import { printerCardPath } from '../components/printers/printerCardPath'
 import { OPEN_PRINTER, PRINTERS_NEWS } from '../gooey/events'
 import '../gooey/gooey.css'
-import { program } from '../gooey/program'
+import { GooeyPage } from '../gooey/GooeyPage'
 import { useSubscription } from '../lib/realtime'
-
-const transport = wasmTransport({ surface: 'printers', program })
 
 /**
  * #11784 — what each printer is doing, as ScadBuddy's first Gooey page. The page itself is
  * markup and Go (`tools/go/gooeypages/printers`): it runs in this tab as WebAssembly, reads
- * `GET /print/printers/now` by itself, and `Gooey` draws it. This component gives it the two
+ * `GET /print/printers/now` by itself, and `GooeyPage` draws it. This component gives it the two
  * things it cannot do there: the `printers` topic of the tab's one realtime socket, and the
  * way to a printer's own page.
  */
@@ -44,7 +41,7 @@ export function PrinterStatusPage() {
           </Link>
         </header>
         <div className="max-w-2xl">
-          <Gooey transport={transport} client="scadbuddy-web" />
+          <GooeyPage surface="printers" />
         </div>
       </div>
     </div>

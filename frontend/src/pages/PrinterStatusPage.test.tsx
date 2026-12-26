@@ -21,8 +21,8 @@ vi.mock('../lib/realtime', async (importOriginal) => ({
 vi.mock('../gooey/program', () => ({ program: {} }))
 vi.mock('@wonderforgelabs/gooey-react', async (importOriginal) => ({
   ...(await importOriginal<typeof GooeyReact>()),
-  wasmTransport: ({ surface }: { surface: string }) => surface,
-  Gooey: ({ transport }: { transport: unknown }) => <div data-testid="gooey">{String(transport)}</div>,
+  wasmTransport: ({ surface }: { surface: string }) => ({ surface, control: {} }),
+  Gooey: ({ transport }: { transport: { surface: string } }) => <div data-testid="gooey">{transport.surface}</div>,
 }))
 
 function Where() {

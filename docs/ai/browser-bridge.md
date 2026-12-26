@@ -58,6 +58,8 @@ spec §8.1.
 | | `replace_range` (not saved) | write |
 | settings (`/settings/…`) | `get_form`, `test_connection` | read |
 | | `set_field` (not saved; `SETTINGS_FIELDS` only, and never the API key) | write |
+| a Gooey page (`/printers/status`) | `get_gooey_page` | read |
+| | `set_gooey_value`, `change_gooey_page`, `reset_gooey_page` (nothing is saved) | write |
 
 Notes, each from the tool's own entry:
 
@@ -80,6 +82,39 @@ Notes, each from the tool's own entry:
   runs `GET /printers/` with the stored settings, and the handler refuses while the form
   has unsaved changes (comment in `catalog.ts`; `test_settings` in
   `backend/scadbuddy/api/settings.py`).
+
+### Changing a Gooey page while it is open (#11905)
+
+The `*_gooey_*` tools are Gooey's control plane (`gooey.control.v1`: `ListValues`,
+`SetProperty`, `PatchMarkup`, `SwapMarkup`) for a page whose engine runs in the tab. The page
+has no address that a control client could dial, so they come in through this bridge, and the
+bridge's rules say who may use them: the assistant of a chat the person started in this tab,
+or an agent that they [paired](#pairing-spec-85) with it by typing its code.
+[`GooeyPage`](../../frontend/src/gooey/GooeyPage.tsx) provides them for every page it draws.
+
+An agent on `/mcp` changes one element of the open page like this:
+
+```text
+browser_pair                                   → a code; the person types it in the tab
+browser_navigate         {"route": "/printers/status"}
+browser_get_gooey_page   {}                    → the markup, with each element's Name
+browser_change_gooey_page {
+  "element": "Activity",
+  "markup": "<Gooey xmlns=\"wonderforge.io/gooey/2026\"><Text Name=\"Activity\">Now: {{.Activity}}</Text></Gooey>"
+}
+browser_reset_gooey_page {}
+```
+
+- The program runs on, with its data and its commands. New markup passes what Gooey asks of the
+  page's own (the role set, the page's commands and no others). What it refuses changes nothing,
+  and the answer says why.
+- Nothing is saved. It changes this tab alone, and a reload brings the page back. To change a
+  page for everybody, change its markup in `tools/go/gooeypages`.
+- New markup can say anything to the person, and can put any command of the page on any button.
+  So the page says "An agent changed this page in this tab", outside of what the agent can
+  change, beside a button that puts it back. The printer status page's commands only open a
+  printer and read again. **A Gooey page with a command that sends, prints or deletes needs a
+  confirmation outside the Gooey page** (`{...USER_ONLY}`) before it is drawn by `GooeyPage`.
 
 **Stable tool list** (spec §5.2): the catalogue is the same on every route. A tool whose
 page is not mounted answers `unavailable` instead of disappearing (`call()` in
@@ -193,9 +228,9 @@ tools, so the two lists stay equal (`test/projections.test.ts`).
 |---|---|---|
 | `browser_status` | read | (the agent's own: attached or not, why not, the route and the live tools) |
 | `browser_pair` | write | (the agent's own: ask the user to pair, [Pairing](#pairing-spec-85)) |
-| `browser_snapshot`, `browser_screenshot`, `browser_highlight`, `browser_get_params`, `browser_render`, `browser_get_editor_text`, `browser_get_problems`, `browser_get_form`, `browser_search`, `browser_test_connection` | read | same tier |
+| `browser_snapshot`, `browser_screenshot`, `browser_highlight`, `browser_get_params`, `browser_render`, `browser_get_editor_text`, `browser_get_problems`, `browser_get_form`, `browser_search`, `browser_test_connection`, `browser_get_gooey_page` | read | same tier |
 | `browser_navigate`, `browser_open_model` | **write** | `read` in the tab |
-| `browser_click`, `browser_fill`, `browser_set_param`, `browser_set_params`, `browser_reset_param`, `browser_generate`, `browser_select_plate`, `browser_replace_range`, `browser_set_field` | write | same tier |
+| `browser_click`, `browser_fill`, `browser_set_param`, `browser_set_params`, `browser_reset_param`, `browser_generate`, `browser_select_plate`, `browser_replace_range`, `browser_set_field`, `browser_set_gooey_value`, `browser_change_gooey_page`, `browser_reset_gooey_page` | write | same tier |
 | `browser_open_print_dialog` | **outward** (gated) | same tier |
 
 - **Tiers.** A `browser_*` tool is never below the tab's tier. Anything that moves or

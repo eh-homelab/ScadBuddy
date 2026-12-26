@@ -463,12 +463,19 @@ service and agents, and still hold there.
 |---|---|---|
 | shows what the signed-in person can already read, and only starts what the web app can | the browser | no surface store, no round trip per tap, nothing new for core to hold |
 | is a notification, or updates while no page is open | core | something has to run when no browser does |
-| is read or changed by an agent, or belongs to a flow | core | the agent and the person must share one tree (G7) |
+| belongs to a flow, or is changed by an agent for more than one open tab | core | the agent and the person must share one tree (G7) |
 
 **Trust.** Everything in such a page is in the person's hands: the program, its values and its
 commands. It calls the API with their own session, as the rest of the page does, and the API
 decides. It holds no credential and grants nothing. The page's policy gains
 `'wasm-unsafe-eval'`, which allows WebAssembly and no JavaScript `eval`.
+
+**An agent and an open page (2026-12-26, #11905).** The owner asked to change the running page
+through Gooey's control API. The engine is in the tab, so the way in is the tab: the browser
+bridge's `get_gooey_page`, `set_gooey_value`, `change_gooey_page` and `reset_gooey_page`, for the
+assistant of a chat in that tab or an agent the person paired with it. The agent and the person
+then share the tree of that one tab, until it is closed. Nothing is stored
+([browser-bridge.md](../../ai/browser-bridge.md#changing-a-gooey-page-while-it-is-open-11905)).
 
 **The first page** is the printer status page (`/printers/status`, #11784), in
 `tools/go/gooeypages`. It reads `GET /api/v1/print/printers/now` itself. The React page around
