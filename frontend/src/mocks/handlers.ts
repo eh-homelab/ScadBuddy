@@ -43,6 +43,7 @@ import type {
   PrintProgress,
   PrintRunRequest,
   PrintRun,
+  WaitingPrint,
   PrintRunResult,
   PrintOptions,
   PrintOptionsState,
@@ -3747,6 +3748,42 @@ export const handlers = [
     state.printRuns.set(run.id, run)
     return HttpResponse.json(run, { status: 202 })
   }),
+
+  // #11777 — the runs with prints still to start, as `api/printing.py` `get_waiting_prints`.
+  http.get(`${base}/print/runs/waiting`, () =>
+    HttpResponse.json(
+      [...state.printRuns.values()].flatMap((run): WaitingPrint[] => {
+        const result = run.result
+        if (run.status !== 'succeeded' || result?.path !== 'native' || !result.lan_waiting?.length || result.lan_stopped) return []
+        const output = state.outputs.find((o) => o.id === run.output_id)
+        const file = /^library:(\d+)$/.exec(run.subject)
+        return [
+          {
+            control: {
+              run_id: run.id,
+              waiting: result.lan_waiting.length,
+              awaiting_clear: result.lan_awaiting_clear ?? false,
+              queued: result.lan_queued != null,
+              queued_for_print: result.lan_queued?.job != null,
+              printer_idle: false,
+              waiting_for_trays: false,
+              awaiting_spools: result.lan_awaiting_spools ?? [],
+              awaiting_supports: result.lan_awaiting_supports ?? false,
+              clear_said: result.lan_clear_said ?? false,
+            },
+            name: output?.name ?? null,
+            output_id: file ? null : run.output_id,
+            library_file_id: file ? Number(file[1]) : null,
+            slug: output?.slug ?? null,
+            picture: null,
+            printer: run.printer ?? null,
+            printer_name: null,
+            created_at: run.created_at,
+          },
+        ]
+      }),
+    ),
+  ),
 
   http.get(`${base}/print/runs/:id`, ({ params }) => {
     const run = state.printRuns.get(String(params['id']))

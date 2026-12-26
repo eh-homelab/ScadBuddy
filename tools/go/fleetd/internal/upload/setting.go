@@ -22,6 +22,7 @@ func (u *Uploader) allowed(ctx context.Context) bool {
 	}
 	if u.o.Settings == nil {
 		u.on = true
+		u.wants(true)
 		return true
 	}
 	s, err := u.o.Settings(ctx)
@@ -38,9 +39,10 @@ func (u *Uploader) allowed(ctx context.Context) bool {
 		why = "reading core's setting failed"
 	case !s.SessionFilesUpload:
 		why = "core's setting fleet_session_files_upload is off"
-		u.dropCopies()
+		u.wants(false)
 	default:
 		u.on, u.offFor = true, ""
+		u.wants(true)
 		slog.Info("fleetd: uploads are on: core's setting fleet_session_files_upload is on")
 		return true
 	}

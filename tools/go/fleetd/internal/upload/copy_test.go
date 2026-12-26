@@ -21,10 +21,11 @@ func volatile(t *testing.T, dir, name, body string, live bool) discover.File {
 	return f
 }
 
-// copying is restarted with the tmp root dir.
+// copying is restarted with the tmp root dir, after core's setting was on.
 func copying(api API, state, dir string, settings func(context.Context) (registry.Settings, error)) *Uploader {
 	u := restarted(api, state, settings)
 	u.o.CopyRoot = dir
+	u.wants(true)
 	return u
 }
 
@@ -133,6 +134,73 @@ func TestNoCopiesWhileTheSettingIsOff(t *testing.T) {
 	same(t, copies(u))
 	same(t, copies(restarted(core, state, nil)))
 	same(t, queued(state), "scratchpad/a.txt")
+}
+
+// Until a run has read that the setting is on, and after one read that it is off, a run that cannot read it
+// keeps no copy; after one that read it on, it does.
+func TestCopiesNeedTheSettingLastReadOn(t *testing.T) {
+	logs(t)
+	core, state, dir := newCore(), t.TempDir(), t.TempDir()
+	core.refuse = map[string]bool{"scratchpad/a.txt": true}
+	a := volatile(t, dir, "scratchpad/a.txt", "a", true)
+	run := func(setting func(context.Context) (registry.Settings, error)) []string {
+		u := restarted(core, state, setting)
+		u.o.CopyRoot = dir
+		runOnce(u, []discover.File{a})
+		defer u.Close()
+		return copies(u)
+	}
+	var calls int
+	same(t, run(down))
+	same(t, run(settings(&calls, on)))
+	same(t, run(down), "scratchpad/a.txt")
+	same(t, run(settings(&calls, off)))
+	same(t, run(down))
+}
+
+// Once the setting is off, no file of the queue holds what a copy held.
+func TestADroppedCopyLeavesNoBytes(t *testing.T) {
+	logs(t)
+	state, dir := t.TempDir(), t.TempDir()
+	u := copying(newCore(), state, dir, down)
+	files := []discover.File{volatile(t, dir, "scratchpad/a.txt", "SMALLSECRET", true),
+		volatile(t, dir, "scratchpad/b.txt", strings.Repeat("LARGESECRET", 4<<10), true)}
+	runOnce(u, files)
+	held := func() (n int) {
+		for _, name := range storeFiles(filepath.Join(state, "queue.db")) {
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += strings.Count(string(b), "SMALLSECRET") + strings.Count(string(b), "LARGESECRET")
+		}
+		return n
+	}
+	if held() == 0 {
+		t.Fatal("the queue holds no copy")
+	}
+	u.wants(false)
+	if n := held(); n != 0 {
+		t.Fatalf("the queue's files hold %d parts of the dropped copies", n)
+	}
+}
+
+// A file that became a symlink after it was copied goes from its copy, as one that is gone: what the link
+// names is not read.
+func TestAFileThatBecameASymlinkGoesFromItsCopy(t *testing.T) {
+	logs(t)
+	core, state, dir := newCore(), t.TempDir(), t.TempDir()
+	a := volatile(t, dir, "scratchpad/a.txt", "kept", true)
+	runOnce(copying(core, state, dir, down), []discover.File{a})
+	gone(t, a)
+	if err := os.Symlink(file(t, t.TempDir(), "id", "secret", true, 0).Abs, a.Abs); err != nil {
+		t.Fatal(err)
+	}
+	runOnce(copying(core, state, dir, nil), []discover.File{a})
+	same(t, core.begun, "scratchpad/a.txt")
+	if len(core.objects) != 1 || string(core.objects["up-"+sum([]byte("kept"))[:8]]) != "kept" {
+		t.Fatalf("core got %q", core.objects)
+	}
 }
 
 // A file over the cap, one that no longer fits the total, a transcript and a symlink have no copy; a file

@@ -36,6 +36,7 @@ import logging
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, LiteralString, Protocol
 
@@ -166,6 +167,19 @@ class PrintRun(BaseModel):
         """The subject as clients read it before #1750: an output's id, or
         ``library:<file id>``. Kept so they work unchanged; read ``subject``."""
         return PrintSubject.parse(self.subject).run_subject
+
+
+@dataclass(frozen=True)
+class WaitingRow:
+    """A run `PrintRunStore.waiting_prints` lists, with the names its row is shown by."""
+
+    run: PrintRun
+    #: The output's name or ScadBuddy's own library file's; ``None`` for a file of
+    #: Bambuddy's library, or a subject deleted since.
+    name: str | None
+    #: The output's template; ``None`` for a library file.
+    slug: str | None
+    printer_name: str | None
 
 
 LOST_DETAIL = (
@@ -483,6 +497,12 @@ class PrintRunStore:
         stopped, whatever its printer, as its id and its ``PrintRun`` workflow's id: the
         runs whose sequence may have closed without saying so (#4337)."""
         return await asyncio.to_thread(self._lan_waiting_runs)
+
+    async def waiting_prints(self) -> list[WaitingRow]:
+        """Every succeeded native run with prints still to start, neither all started nor
+        stopped, on whichever printer (#11777): what History lists as waiting. By printer,
+        each printer's oldest first, as `queue_place` counts them."""
+        return await asyncio.to_thread(self._waiting_prints)
 
     async def subjects_in_use(self) -> set[str]:
         """Every run subject (``PrintRun.output_id``) one of whose runs `running_for`
@@ -831,6 +851,31 @@ class PrintRunStore:
                 " AND result->>'lan_stopped' IS NULL ORDER BY created_at"
             ).fetchall()
         return [(row["id"], row["workflow_id"]) for row in rows]
+
+    def _waiting_prints(self) -> list[WaitingRow]:
+        # The run predicate is `print_runs_lan_waiting`'s, as `_lan_waiting`'s is.
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                f"WITH waiting AS (SELECT {_COLUMNS} FROM print_runs"
+                " WHERE status = 'succeeded' AND result->'lan_waiting' <> '[]'::jsonb"
+                " AND result->>'lan_stopped' IS NULL)"
+                " SELECT w.*, p.name AS printer_name, o.slug AS output_slug,"
+                " COALESCE(o.meta->>'name', f.name) AS print_name"
+                " FROM waiting w"
+                " LEFT JOIN printers p ON p.id::text = w.printer"
+                " LEFT JOIN outputs o ON o.output_id = w.output_id"
+                " LEFT JOIN library_files f ON 'library:' || f.id = w.output_id"
+                " ORDER BY p.name NULLS LAST, w.printer, w.created_at, w.id"
+            ).fetchall()
+        return [
+            WaitingRow(
+                printer_name=row.pop("printer_name"),
+                slug=row.pop("output_slug"),
+                name=row.pop("print_name"),
+                run=PrintRun.model_validate(row),
+            )
+            for row in rows
+        ]
 
     def _subjects_in_use(self) -> set[str]:
         with self._pool.connection() as conn:

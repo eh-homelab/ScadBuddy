@@ -151,6 +151,7 @@ import type {
   TraySpoolLink,
   FilamentSpool,
   PrintRun,
+  WaitingPrint,
   FlowDecided,
   FlowProposal,
   Task,
@@ -3599,6 +3600,9 @@ export const api = {
 
   /** #2672 — one run as it stands, for a batch's per-file result. */
   getPrintRun: (runId: string) => request<PrintRun>(`/print/runs/${seg(runId)}`),
+
+  /** #11777 — every print ScadBuddy has still to start, with what each waits for. */
+  listWaitingPrints: () => request<WaitingPrint[]>('/print/runs/waiting'),
 
   /** #4942 — stops the prints a native run has not started yet; the one printing carries on. */
   stopPrintRun: (runId: string) => request<PrintRun>(`/print/runs/${seg(runId)}/stop`, { method: 'POST' }),

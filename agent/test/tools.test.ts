@@ -4739,6 +4739,13 @@ describe("a native run's prints still to start (#4942, #4939)", () => {
     result: { library_file_id: 41, copies: 3, path: 'native', lan: [], lan_waiting: [1, 1], lan_awaiting_clear: true },
   }
 
+  it('list_waiting_prints names each run and what it waits for', async () => {
+    const waiting = [{ control: { run_id: RUN, waiting: 2, awaiting_clear: true }, name: 'Name tag', printer_name: 'Garage' }]
+    server.use(http.get(`${BACKEND}/api/v1/print/runs/waiting`, () => HttpResponse.json(waiting)))
+    expect(tool('list_waiting_prints').risk).toBe('read')
+    expect(firstText(await runTool(tool('list_waiting_prints'), {}, ctx()))).toEqual({ items: waiting, next_cursor: null, total: 1 })
+  })
+
   it('are outward: stopping them and saying the plate is clear each act on the printer', () => {
     expect([tool('stop_print_run').risk, tool('confirm_plate_clear').risk, tool('confirm_print_without_supports').risk]).toEqual([
       'outward',

@@ -225,6 +225,13 @@ public partial class MainPage : ContentPage
 		await DisplayAlertAsync("Saved", entered.Length == 0 ? "Close the app and open it again to stop telemetry." : "Close the app and open it again to use the new collector.", "OK");
 	}
 
+	/// <summary>
+	/// The printer status page (#11785), a Gooey page that runs in the web view as it does in a
+	/// browser. It is on the loaded page's origin, so its sign-in, NFC bridge and links are the
+	/// scan page's, and Back returns to that page.
+	/// </summary>
+	void OnPrintersClicked(object? sender, EventArgs e) => Web.Source = DeepLink.PrintersPage(url);
+
 	void OnReloadClicked(object? sender, EventArgs e) => Web.Reload();
 
 	protected override bool OnBackButtonPressed()

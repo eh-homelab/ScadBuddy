@@ -21,7 +21,7 @@ const LiveFor = 30 * time.Minute
 // EndStaleLive ends each live row not sent within LiveFor, as a send of an ended session does:
 // live false, no tmux pane, every other fact kept. It reads the database's clock, which wrote
 // last_seen. One that a person asked to archive when it ends is archived (archive_ask.go), with no
-// push of its files, since its machine does not answer. It answers how many it ended.
+// push of its files until its machine sends it as ended (askMissedPush). It answers how many it ended.
 func EndStaleLive(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
