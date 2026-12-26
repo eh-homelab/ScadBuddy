@@ -667,7 +667,10 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   `refusalPause` between them, that it cannot make the file (#11627, #11656). The recorder signs each segment's URL when it reads it and tries a failed
   read again (`timelapse.py` `READ_RETRY_S`,
   about 10 minutes when each read stalls), since a print of hundreds of layers takes hours
-  and thousands of reads. Core reads the file, checks its SHA-256, keeps it as the
+  and thousands of reads. The recorder keeps what it has done in the camera bucket, beside the
+  file it makes (`activities.py` `_KeptProgress`, `timelapse.py` `CHUNK_LAYERS` layer changes at
+  a time), so the next try goes on from there on any recorder (#11870); it deletes that when the
+  file is made. It heartbeats from its start, and stops after `STALL_S` with no progress. Core reads the file, checks its SHA-256, keeps it as the
   blob `attachment-<sha256>` and records it on the recording's row (`timelapse_sha256`,
   `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
   `print_timelapse_attach` (Python, `camera/timelapse_attach.py`) makes it the recording's
@@ -855,7 +858,7 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - MediaMTX configs: `deploy/camera/mediamtx-relay.yml`, `mediamtx-recorder.yml`,
   `mediamtx-edge.yml`.
 - Images: Dockerfile stages `mediamtx`, `camera-deps`, `camera`, `camera-relay`,
-  `camera-recorder`, `camera-mjpeg-build`, `camera-edge`; published by `build-image.yml` job `camera`, checked by `ci.yml` job
+  `camera-recorder`, `camera-mjpeg-build`, `camera-edge`; published by `build-image.yml`'s `camera-*` entries, checked by `ci.yml` job
   `camera-image`.
 
 ## Data

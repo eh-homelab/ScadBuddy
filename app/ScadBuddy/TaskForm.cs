@@ -677,6 +677,13 @@ public static class TaskForm
 	public const string PickNotLookedUp = "Press Enter to look this code up first.";
 
 	/// <summary>
+	/// What the pick step says for a code that names nothing. A field that takes no spool reaches
+	/// the step from its hit list (#11448), so there it does not speak of spools.
+	/// </summary>
+	public static string UnknownCode(JsonObject? expects) =>
+		$"{(TakesSpools(expects) ? "No spool" : "Nothing")} has that code. Check the label and type it again.";
+
+	/// <summary>
 	/// #8828 — a typed code as <c>task-scan</c> looks it up: a tag with one UTF-8 text record that
 	/// holds the code, and no UID (core's <c>tagDump</c>, the record in the API's NdefRecord shape, as
 	/// <see cref="DeviceProtocol.Dump"/> writes a read tag's records). The app calls no other device route that looks a code up.

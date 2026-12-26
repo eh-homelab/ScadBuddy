@@ -427,18 +427,21 @@ sealed class PhotoControl : TaskControl
 /// is not the field's answer (<see cref="TaskForm.TypedIsAnswer"/>), and a manual Send says to
 /// press Enter. "Back to the scan" clears it and sends nothing. A read that several things
 /// match, such as a box's EAN, lists them (<see cref="HitList"/>, #9505); a tap looks that one up
-/// in the same way.
+/// in the same way. The list is the pick step too (#11448): a code typed under it replaces the
+/// list with the step's panel, and needs Enter's lookup.
 /// </summary>
 sealed class ScanControl : TaskControl
 {
 	const string Misfit = "That is not one of the codes this question asks for.";
-	const string Unknown = "No spool has that code. Check the label and type it again.";
+	const string NoMatch = "No match. Type the spool's code from its label, then press Enter. Or read it again.";
+	const string NotListed = "Type the code from the label, then press Enter. Or read it again.";
 	readonly string taskId;
 	readonly Page page;
 	readonly Entry code;
 	readonly ContentView found = new();
 	readonly HitList hits = new();
 	readonly VerticalStackLayout picker = new() { Spacing = 8, IsVisible = false };
+	readonly Label lead = TaskTheme.Body(NoMatch, 15);
 	string? value;
 	// A code the pick step refused, and why: it is not the answer until the entry changes.
 	string? refused;
@@ -464,7 +467,12 @@ sealed class ScanControl : TaskControl
 			refused = null;
 			found.Content = null;
 			// A tapped hit's code (Choose) keeps the list, so a refused one leaves the others.
-			if (!choosing) hits.Clear();
+			if (!choosing)
+			{
+				hits.Clear();
+				// With the list gone, the pick step says that the code needs Enter (#11448).
+				picker.IsVisible = picking;
+			}
 			Show(null);
 			RaiseEdited();
 		};
@@ -500,7 +508,7 @@ sealed class ScanControl : TaskControl
 			value = null;
 			Show(null);
 		};
-		picker.Add(TaskTheme.Body("No match. Type the spool's code from its label, then press Enter. Or read it again.", 15));
+		picker.Add(lead);
 		picker.Add(back);
 		var tag = TaskTheme.Quiet("Hold a tag");
 		tag.Clicked += async (_, _) => await Read(tag, fromTag: true);
@@ -531,7 +539,7 @@ sealed class ScanControl : TaskControl
 		var typed = TaskForm.CanonicalCode(hit.Code);
 		await Pick(typed);
 		// Not filled: the pick step says why, and Enter looks the code up again. A read or an edit
-		// during the lookup changed the entry: the step stays as that left it.
+		// during the lookup changed the entry: the step stays as that left it (an edit shows it).
 		if (value is null && TaskForm.CanonicalCode(code.Text ?? "") == typed) picker.IsVisible = true;
 	}
 
@@ -545,6 +553,7 @@ sealed class ScanControl : TaskControl
 	void OpenPicker(string search, string why)
 	{
 		code.Text = search;
+		lead.Text = NoMatch;
 		picking = true;
 		picker.IsVisible = true;
 		Show(why);
@@ -593,9 +602,13 @@ sealed class ScanControl : TaskControl
 			switch (TaskForm.OutcomeOf(result, Expects))
 			{
 				case ReadOutcome.Hits:
-					// An earlier answer goes: this read is not it.
-					ClosePicker();
+					// An earlier answer goes: this read is not it. The list is the pick step (#11448):
+					// a code typed instead of a tap needs Enter's lookup, and holds another field's
+					// read. Its panel stays hidden until then (code.TextChanged).
 					code.Text = "";
+					lead.Text = NotListed;
+					picking = true;
+					picker.IsVisible = false;
 					hits.Draw(result.Groups!, "Tap the one you have.");
 					return;
 				case ReadOutcome.Picker:
@@ -654,7 +667,7 @@ sealed class ScanControl : TaskControl
 			}
 			value = null;
 			refused = typed;
-			refusedWhy = result.Code is not null ? Misfit : Unknown;
+			refusedWhy = result.Code is not null ? Misfit : TaskForm.UnknownCode(Expects);
 			Show(refusedWhy);
 		}
 		catch (Exception error)

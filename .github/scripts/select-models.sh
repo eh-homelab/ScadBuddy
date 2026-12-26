@@ -85,7 +85,7 @@ case "$mode" in
   changed)
     changed="$(cat)"
     for t in "${TOOLING[@]}"; do
-      if printf '%s\n' "$changed" | grep -qxF -- "$t"; then
+      if grep -qxF -- "$t" <<<"$changed"; then
         echo "select-models: $t changed, so every template runs" >&2
         all_models
         exit 0

@@ -16,7 +16,7 @@ fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
 fresh() {
   rm -rf "$work/repo" && mkdir -p "$work/repo/deploy"
-  cp -r "$repo/deploy/cups" "$work/repo/deploy/"
+  cp -R "$repo/deploy/cups" "$work/repo/deploy/"
   cp "$repo/Dockerfile" "$work/repo/"
 }
 hash() { (cd "$work/repo" && bash "$script" --inputs); }
@@ -50,7 +50,7 @@ fresh; sed -i 's/^EXPOSE 8631$/EXPOSE 8632/' "$work/repo/Dockerfile"
 [ "$(hash)" != "$base" ] || fail "an edit of a cups instruction does not move the hash"
 # A COPY over several lines, with a source on the second.
 fresh; sed -i 's#^COPY deploy/cups/start.sh .*#COPY deploy/cups/start.sh \\\n  deploy/cups/README.md /opt/#' "$work/repo/Dockerfile"
-(cd "$work/repo" && bash "$script" --files) | grep -qx deploy/cups/README.md || fail "a source on a continued COPY line is not an input"
+grep -qx deploy/cups/README.md < <(cd "$work/repo" && bash "$script" --files) || fail "a source on a continued COPY line is not an input"
 # The JSON form is refused, never hashed without its files.
 fresh; sed -i 's#^COPY deploy/cups/start.sh .*#COPY ["deploy/cups/start.sh", "/opt/"]#' "$work/repo/Dockerfile"
 hash >/dev/null 2>&1 && fail "a JSON-form COPY, but a hash"

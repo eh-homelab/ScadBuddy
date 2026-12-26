@@ -692,3 +692,14 @@ func TestARotationTypesNothingIntoTheDaemonsPaneOfABackgroundSession(t *testing.
 		t.Fatalf("typed into the daemon's pane: %q", got)
 	}
 }
+
+func TestServerOf(t *testing.T) {
+	for api, want := range map[string]string{
+		"https://scadbuddy.example/": "scadbuddy.example:443", "http://10.0.0.2": "10.0.0.2:80",
+		"http://localhost:8080/x": "localhost:8080", "https://[fd00::1]:8443": "[fd00::1]:8443", "nowhere": "", "::": "",
+	} {
+		if got := serverOf(api); got != want {
+			t.Errorf("%s: %q, want %q", api, got, want)
+		}
+	}
+}

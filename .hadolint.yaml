@@ -8,6 +8,9 @@ ignored:
   # against a base that is itself unpinned. Pinning the leaves of an unpinned
   # tree buys nothing and costs a recurring breakage.
   - DL3008
+  # SC2336 "cp -r is implementation-defined". Every image here is Debian or Ubuntu, so `cp` is
+  # GNU's, where -r and -R are the same.
+  - SC2336
 
 # The only registries this image is allowed to pull from. Docker Hub and GHCR
 # are both proxied by the estate's Nexus cache; anything else would be an

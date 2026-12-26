@@ -1456,6 +1456,8 @@ it('archives an ended session and unarchives it from the archived list (#11414)'
   const region = await endedRegion(user)
   const open = await sessionList()
   expect(endedRows(open).map(heading)).toEqual(['label-print', 'b0b5ca1e'])
+  // Core archives a session itself a day after it ended (#11820).
+  expect(within(region).getByText(/^A session is archived by itself a day after it ends/)).toBeInTheDocument()
   const first = endedRows(open)[0]!
   expect(within(first).getByText('Printed the large labels; the last plate still waits.')).toBeInTheDocument()
   expect(within(first).getByRole('link', { name: 'label-print' })).toHaveAttribute('href', '/fleet/sessions/e1a7c0de-1111-4000-8000-000000000001')
@@ -1664,6 +1666,24 @@ it('shows more ended sessions on demand (#11414)', async () => {
   await user.click(within(region).getByRole('button', { name: 'Show more ended sessions' }))
   await waitFor(() => expect(endedRows(list)).toHaveLength(ENDED_PAGE + 2))
   expect(within(region).queryByRole('button', { name: 'Show more ended sessions' })).not.toBeInTheDocument()
+})
+
+it('starts the list of another machine at one page, without the last archive’s status (#11416)', async () => {
+  const onBuilder = { machine_id: BUILDER.id, hostname: BUILDER.hostname }
+  for (let i = 0; i < ENDED_PAGE; i++) endFleetSession(endedSession(`f${String(i).padStart(7, '0')}-0000-4000-8000-000000000000`, onBuilder))
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion(user)
+  const list = await sessionList()
+  await user.click(within(region).getByRole('button', { name: 'Show more ended sessions' }))
+  await waitFor(() => expect(endedRows(list)).toHaveLength(ENDED_PAGE + 2))
+  await user.click(within(region).getByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
+  expect(await within(region).findByText('Session e1a7c0de is archived.')).toBeInTheDocument()
+
+  // The machine has one session more than a page.
+  await user.click(screen.getByRole('button', { name: new RegExp(`^${BUILDER.hostname}`) }))
+  expect(within(region).queryByText('Session e1a7c0de is archived.')).not.toBeInTheDocument()
+  expect(await within(region).findByRole('button', { name: 'Show more ended sessions' })).toBeInTheDocument()
+  expect(endedRows(await sessionList())).toHaveLength(ENDED_PAGE)
 })
 
 it('asks a caller that is no person to sign in for the ended sessions, and lists the running ones alone where core has no route (#11414)', async () => {

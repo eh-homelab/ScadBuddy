@@ -150,6 +150,10 @@ export interface TouchesPage {
   hosts: SessionHost[]
   /** Chunks the index has not counted yet: read again while this is not 0. */
   pending_chunks: number
+  /** #11881 — the session on claude.ai (`session_…`), when it had Remote Control. An older core sends neither this nor the cost. */
+  claude_session?: string | null
+  /** What Claude Code counted when its process last ended, in US dollars at API prices. */
+  cost_usd?: number | null
 }
 
 export function readSessionTouches(sessionId: string, signal?: AbortSignal): Promise<TouchesPage> {

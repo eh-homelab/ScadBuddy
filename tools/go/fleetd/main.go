@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"os/signal"
@@ -146,7 +147,7 @@ run sends the machine and its live sessions every --interval and on each change 
 (except a row core refused with 422, which waits until it changes). It also sends each
 ended session found under <config dir>/projects once. Uploads are off by default: only while core's setting fleet_session_files_upload is on, and
 --no-upload is not given, it uploads every session's transcripts and files (uploads,
-pastes, scratchpad and task outputs, never file-history) to ScadBuddy's blob store, where
+pastes, scratchpad, task and tool outputs, plans and more, never file-history) to ScadBuddy's blob store, where
 they are kept in plain text: the live sessions' first, then the rest at --backfill-rate
 and --backfill-commits, giving way to core when it answers slowly or is overloaded.
 run also replaces itself with the newest signed fleetd release, checked every
@@ -444,6 +445,7 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	var settings *settingsRead
 	rep := report.New(client, m, cfg.Refresh)
+	rep.Address = func() string { return discover.OutboundAddress(serverOf(cfg.API)) }
 	rep.Keep(filepath.Join(cfg.StateDir, "sessions-known.json"))
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
@@ -787,4 +789,20 @@ func newUpdater(cfg config) *updaterRun {
 		return nil
 	}
 	return &updaterRun{Updater: up, Exe: exe}
+}
+
+// serverOf is the host and port of api, a URL.
+func serverOf(api string) string {
+	u, err := url.Parse(api)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80"}[u.Scheme]
+	}
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
 }

@@ -196,7 +196,7 @@ check 'every problem is reported, not only the first' \
 own() {
   local r="$1"
   good "$r"
-  cp -r "$r/plugins/demo" "$r/plugins/scadbuddy"
+  cp -R "$r/plugins/demo" "$r/plugins/scadbuddy"
   printf '{"name": "scadbuddy", "version": "0.2.0", "description": "d"}\n' \
     >"$r/plugins/scadbuddy/.claude-plugin/plugin.json"
   mkdir -p "$r/agent/plugins/scadbuddy/.claude-plugin"
@@ -230,7 +230,7 @@ check 'an agent copy with an .mcp.json fails' \
 
 own "$r"
 rm "$r/agent/plugins/scadbuddy/skills"
-cp -r "$r/plugins/scadbuddy/skills" "$r/agent/plugins/scadbuddy/skills"
+cp -R "$r/plugins/scadbuddy/skills" "$r/agent/plugins/scadbuddy/skills"
 check 'an agent copy whose skills are copied, not linked, fails' \
   '1:agent/plugins/scadbuddy/skills: must be a symlink to ../../../plugins/scadbuddy/skills' "$(run "$r")"
 

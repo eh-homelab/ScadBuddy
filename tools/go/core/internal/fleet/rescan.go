@@ -43,6 +43,9 @@ type rescan struct {
 	// Login is a person's say over the machine's login (#11537, #11538), which only fleetd's read
 	// sets, so its one poll carries it too.
 	Login *loginSay `json:"login,omitempty"`
+	// RemoteFolders are the folders where fleetd keeps a Remote Control server (remote_folders.go), which only fleetd's read
+	// sets. Left out before their table exists.
+	RemoteFolders *[]wantedFolder `json:"remote_folders,omitempty"`
 }
 
 // loginSay is a machine's lock, the logins a locked machine still rotates among (#11548), its last
@@ -122,7 +125,7 @@ func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id s
 }
 
 // read answers fleetd its machine's rescan: {machine_id, hostname, seq, done_seq, requested_at,
-// ran_at, pending, commands, login}. Its one write clears the text of every expired send
+// ran_at, pending, commands, login, remote_folders}. Its one write clears the text of every expired send
 // (clearExpiredTexts), so fleetd's poll, and the Schedule of text_expiry.go, bound how long one stays.
 func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.Match("machine_id", machinePattern)
@@ -149,6 +152,13 @@ func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 		FROM fleet_machine_logins WHERE machine_id = $1`, id).Scan(&out.Login.Locked, &out.Login.LockTo, &out.Login.Seq, &out.Login.Chosen)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
+	}
+	folders, err := wantedFolders(r.Context(), s.Pool, id)
+	if err != nil {
+		return nil, err
+	}
+	if folders != nil {
+		out.RemoteFolders = &folders
 	}
 	return out, nil
 }

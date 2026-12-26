@@ -78,6 +78,9 @@ type Reporter struct {
 	// noTmuxPane is set when core refused a row's tmux_pane as an unknown field (a core older
 	// than #9413): rows go without it until the machine is sent again at the refresh.
 	noTmuxPane bool
+	// Address gives the machine's address for each machine PUT, since a laptop's changes; nil sends
+	// none.
+	Address func() string
 
 	logRouteMissing func()
 	logRefused      func(session string, reason error)
@@ -358,7 +361,7 @@ func (r *Reporter) putSession(ctx context.Context, row discover.Row) error {
 		row.TmuxPane = ""
 	}
 	err := r.reg.PutSession(ctx, r.machine.ID, row)
-	if row.TmuxPane == "" || !unknownTmuxPane(err) {
+	if row.TmuxPane == "" || !unknownField(err, "tmux_pane") {
 		return err
 	}
 	r.noTmuxPane = true
@@ -368,15 +371,15 @@ func (r *Reporter) putSession(ctx context.Context, row discover.Row) error {
 	return r.reg.PutSession(ctx, r.machine.ID, row)
 }
 
-// unknownTmuxPane is whether err is core's 422 naming tmux_pane as a field it does not take
-// (core's crud.ParseBody).
-func unknownTmuxPane(err error) bool {
+// unknownField is whether err is core's 422 naming field as one it does not take (core's
+// crud.ParseBody).
+func unknownField(err error, field string) bool {
 	var problem *registry.ProblemError
 	if !errors.As(err, &problem) || problem.Status != http.StatusUnprocessableEntity {
 		return false
 	}
 	for _, issue := range problem.Issues {
-		if len(issue.Loc) == 2 && issue.Loc[0] == "body" && issue.Loc[1] == "tmux_pane" &&
+		if len(issue.Loc) == 2 && issue.Loc[0] == "body" && issue.Loc[1] == field &&
 			issue.Msg == "Extra inputs are not permitted" {
 			return true
 		}
@@ -384,8 +387,18 @@ func unknownTmuxPane(err error) bool {
 	return false
 }
 
+// putMachine sends the machine, with no address to a core that does not know the field yet.
 func (r *Reporter) putMachine(ctx context.Context, now time.Time) error {
-	if err := r.reg.PutMachine(ctx, r.machine); err != nil {
+	m := r.machine
+	if r.Address != nil {
+		m.Address = r.Address()
+	}
+	err := r.reg.PutMachine(ctx, m)
+	if m.Address != "" && unknownField(err, "address") {
+		m.Address = ""
+		err = r.reg.PutMachine(ctx, m)
+	}
+	if err != nil {
 		r.machineAt = time.Time{}
 		return err
 	}

@@ -105,6 +105,10 @@ the archived ones when they are asked for ([#11662](https://github.com/eh-homela
 stops and deletes nothing, and it does not archive the session on claude.ai. An archived session
 stays readable, and it is no longer archived once it runs again.
 
+Core archives a session by itself a day after it ended
+([#11820](https://github.com/eh-homelab/ScadBuddy/issues/11820)), and asks its machine for any file it
+lacks. One that a person unarchives stays with the ended ones until it runs again.
+
 Archiving asks the machine's fleetd to send the session's unsent files before the other ended
 sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
 pages say where the files are (`frontend/src/components/fleet/PushNote.tsx`): all in ScadBuddy,
@@ -147,7 +151,9 @@ the pages say how many files wait, not which.
    `fleet_session_touches` and `fleet_session_refs`, once per blob key
    (`touches.go` `afterCommit`). A touches read first counts a few chunks that no count reached
    and answers `pending_chunks`; the page reads it again while that is above 0. That is the
-   backfill.
+   backfill. At the same moments it reads the session's claude.ai id and its cost from the
+   transcript (`facts.go`, `fleet_session_facts`, [#11881](https://github.com/eh-homelab/ScadBuddy/issues/11881)),
+   which the page shows above the references it named.
 4. The touches read also answers each host's context (`session.go` `touches`): the registry's
    row (`fleet_session_hosts`, with the machine's hostname), the login by a fleet credential's
    name, kind and last 4 characters only (never a secret; an agent-only credential is not named:

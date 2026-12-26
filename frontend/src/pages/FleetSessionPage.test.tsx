@@ -95,6 +95,9 @@ it('lists what the session touched, the references it named and where it ran, an
   const refs = screen.getByRole('list', { name: 'Issues and pull requests it named' })
   expect(within(refs).getByRole('link', { name: 'eh-homelab/ScadBuddy#9414' })).toHaveAttribute('href', 'https://github.com/eh-homelab/ScadBuddy/issues/9414')
   expect(screen.getByLabelText('On newoldboy')).toHaveTextContent('feat/9414-fleet-session-page')
+  // #11881 — what its transcript says of it.
+  expect(screen.getByRole('link', { name: 'Open on claude.ai' })).toHaveAttribute('href', 'https://claude.ai/code/session_01A1b2C3d4')
+  expect(screen.getByText('$3.43')).toBeInTheDocument()
 })
 
 /**

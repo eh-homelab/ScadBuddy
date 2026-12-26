@@ -60,6 +60,10 @@ const (
 	// of them are read from the store at once.
 	searchIndexBatch = 32
 	searchIndexReads = 4
+	// searchKeptWAL is the most WAL a replication slot may keep while a run works through the backlog.
+	// Postgres keeps it on the data volume until the standby has it, so a backlog the standby cannot
+	// follow fills that volume (#11894).
+	searchKeptWAL = 512 << 20
 	// searchRetryAfter is how long a chunk that could not be read waits.
 	searchRetryAfter = time.Hour
 
@@ -232,6 +236,9 @@ type SearchIndex struct {
 	Heartbeat func(context.Context, ...any)
 	// BeatEvery is the time between those calls; 0 is searchIndexBeat.
 	BeatEvery time.Duration
+	// KeptWAL is the most bytes of WAL a replication slot may keep for a run to go on after its first
+	// batch; 0 is searchKeptWAL.
+	KeptWAL int64
 }
 
 // Indexed is what one run did. More says that chunks wait for the next run.
@@ -265,8 +272,8 @@ type indexedText struct {
 }
 
 // Run drops the texts of files and generations that are gone, and of files with an indexed chunk whose
-// blob is gone, then indexes the chunks that wait, the newest first, until none is left or the budget
-// ends.
+// blob is gone, then indexes the chunks that wait, the newest first, until none is left, the budget
+// ends, or a standby is behind (standbyBehind) after the first batch: a new line is still found then.
 func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	var out Indexed
 	ready, err := searchTableReady(ctx, s.Pool)
@@ -306,6 +313,16 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			out.More = true
 			return out, nil
 		}
+		if out.Chunks+out.Failed > 0 {
+			behind, err := s.standbyBehind(ctx)
+			if err != nil {
+				return out, err
+			}
+			if behind {
+				out.More = true
+				return out, nil
+			}
+		}
 		turns := make(chan struct{}, searchIndexReads)
 		var reads sync.WaitGroup
 		for i := range todo {
@@ -340,6 +357,18 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			return out, nil
 		}
 	}
+}
+
+// standbyBehind says whether a replication slot keeps more than KeptWAL.
+func (s *SearchIndex) standbyBehind(ctx context.Context) (bool, error) {
+	most := s.KeptWAL
+	if most == 0 {
+		most = searchKeptWAL
+	}
+	var behind bool
+	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(max(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)), 0) > $1
+		FROM pg_replication_slots`, most).Scan(&behind)
+	return behind, err
 }
 
 // beating calls Heartbeat every BeatEvery until the function it answers is called: one statement on a

@@ -119,7 +119,7 @@ export const fleetReadTools = [
   read({
     name: 'fleet_session_files',
     label: "List a fleet session's files",
-    description: "The transcripts, uploads, pastes, scratchpad and task files of a session that ScadBuddy holds: each file's path, kind, type and size.",
+    description: "The transcripts and other files of a session that ScadBuddy holds (uploads, pastes, scratchpad, task and tool outputs, pictures, plans, task lists, memory): each file's path, kind, type and size.",
     input: SESSION,
     what: 'files',
   }),

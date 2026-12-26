@@ -526,6 +526,41 @@ func TestARowGoesWithoutTmuxPaneToACoreThatLacksIt(t *testing.T) {
 	}
 }
 
+// machines records the machine PUTs, and refuses an address as a core without the field does.
+type machines struct {
+	fakeRegistry
+	knowsAddress bool
+	addresses    []string
+}
+
+func (m *machines) PutMachine(_ context.Context, sent discover.Machine) error {
+	m.addresses = append(m.addresses, sent.Address)
+	if sent.Address != "" && !m.knowsAddress {
+		return &registry.ProblemError{Status: 422,
+			Issues: []registry.Issue{{Loc: []string{"body", "address"}, Msg: "Extra inputs are not permitted"}}}
+	}
+	return nil
+}
+
+// The machine goes with the address it has now (#11900), and without it to a core that lacks the field.
+func TestTheMachineGoesWithItsAddress(t *testing.T) {
+	core, c := &machines{}, &clock{time.Unix(1_800_000_000, 0)}
+	r := New(core, discover.Machine{ID: "m"}, 5*time.Minute)
+	r.now = c.now
+	at := "10.0.0.7"
+	r.Address = func() string { return at }
+	for range 3 {
+		if err := r.Report(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		c.t = c.t.Add(6 * time.Minute)
+		core.knowsAddress, at = true, "10.0.0.8"
+	}
+	if got := fmt.Sprint(core.addresses); got != "[10.0.0.7  10.0.0.8 10.0.0.8]" {
+		t.Fatalf("sent the addresses %s", got)
+	}
+}
+
 // A row of the backlog that core refused is news once it changes: it does not wait its turn again.
 func TestARefusedBacklogRowIsNewsOnceItChanges(t *testing.T) {
 	reg := &fakeRegistry{sessionErr: []error{&registry.ProblemError{Status: 422}}}
