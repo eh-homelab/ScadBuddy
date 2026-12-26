@@ -34,7 +34,7 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: WonderForgeLabs/ci-kit/claude-bot@6e24f91d7f575ec1c0d5631b68bc82a377cd58fe # v2.7.0
+      - uses: WonderForgeLabs/ci-kit/claude-bot@eca552726f0ac984c2afdb64b1bd3a8ea40b1600 # v2.7.1
         with:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           instructions: |

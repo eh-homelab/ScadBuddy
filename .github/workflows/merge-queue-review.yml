@@ -31,4 +31,4 @@ jobs:
       # So the queue must be a rule in a ruleset on main: one that comes back through
       # classic branch protection cannot be read, and needs `queue-checked: true` here.
       - name: Publish claude-review on the queue commit
-        uses: WonderForgeLabs/ci-kit/carry-status@6e24f91d7f575ec1c0d5631b68bc82a377cd58fe # v2.7.0
+        uses: WonderForgeLabs/ci-kit/carry-status@eca552726f0ac984c2afdb64b1bd3a8ea40b1600 # v2.7.1
