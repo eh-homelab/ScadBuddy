@@ -280,12 +280,20 @@ func Find(ctx context.Context, r Runner, procRoot string, pid int) (Pane, error)
 			panePID, _ = strconv.Atoi(rest)
 		}
 	}
-	for at, hops := pid, 0; at > 1 && hops < 64; at, hops = parentOf(procRoot, at), hops+1 {
-		if at == panePID {
-			return p, nil
-		}
+	if Under(procRoot, pid, panePID) {
+		return p, nil
 	}
 	return Pane{}, ErrPaneGone
+}
+
+// Under is whether pid is ancestor or runs under it.
+func Under(procRoot string, pid, ancestor int) bool {
+	for at, hops := pid, 0; at > 1 && hops < 64; at, hops = parentOf(procRoot, at), hops+1 {
+		if at == ancestor {
+			return true
+		}
+	}
+	return false
 }
 
 // Capture is the pane's visible text with its colors as escape sequences (capture-pane -p -e). A
@@ -381,6 +389,10 @@ func NewSession(ctx context.Context, r Runner, name, dir string, env []string, c
 	return nil
 }
 
+// StartDir is dir as the value of tmux's -c, which expands formats: a folder's name that holds #(…)
+// would run a command.
+func StartDir(dir string) string { return strings.ReplaceAll(dir, "#", "##") }
+
 // OpenShell starts a detached tmux session name in dir on the default tmux server, with env
 // (KEY=VALUE) set in it and nothing typed into its shell.
 func OpenShell(ctx context.Context, r Runner, name, dir string, env []string) error {
@@ -392,7 +404,7 @@ func OpenShell(ctx context.Context, r Runner, name, dir string, env []string) er
 	} else if errors.Is(err, ErrNoTmux) {
 		return err
 	}
-	args := []string{"new-session", "-d", "-s", name, "-c", dir}
+	args := []string{"new-session", "-d", "-s", name, "-c", StartDir(dir)}
 	for _, kv := range env {
 		args = append(args, "-e", kv)
 	}
