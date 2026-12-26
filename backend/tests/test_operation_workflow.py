@@ -23,7 +23,12 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from scadbuddy.api import models as models_api
 from scadbuddy.api.deps import AppState
-from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, SCOPE_PROBLEM, UNAVAILABLE_PROBLEM
+from scadbuddy.bambuddy.errors import (
+    FONT_SOURCE_PROBLEM,
+    LAYOUT_BUSY_PROBLEM,
+    SCOPE_PROBLEM,
+    UNAVAILABLE_PROBLEM,
+)
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError
@@ -331,6 +336,8 @@ BAMBUDDY_500 = ApiError(
 SCOPE = ApiError(409, "Bambuddy refused the API key", type_=SCOPE_PROBLEM, bambuddy_status=403)
 #: #10276: a layout that a busy server did not end (`bambuddy/layout_child.py`).
 LAYOUT_BUSY = ApiError(503, "this server was too busy", type_=LAYOUT_BUSY_PROBLEM)
+#: #11915: a font source's rate limit (`api/fonts.py` `install_run`).
+FONT_REFUSED = ApiError(502, "the font source answered 429", type_=FONT_SOURCE_PROBLEM)
 
 
 async def test_a_crud_refusal_fails_the_run_for_good() -> None:
@@ -360,6 +367,8 @@ async def test_a_crud_refusal_fails_the_run_for_good() -> None:
         (3, NO_ANSWER, True),
         (3, LAYOUT_BUSY, True),
         (1, LAYOUT_BUSY, False),
+        (3, FONT_REFUSED, True),
+        (1, FONT_REFUSED, False),
         (3, REFUSED_CONNECT, True),
         (3, BAMBUDDY_500, False),
         (3, SCOPE, False),
@@ -367,7 +376,7 @@ async def test_a_crud_refusal_fails_the_run_for_good() -> None:
         (1, NO_ANSWER, False),
     ],
 )
-async def test_only_a_transient_bambuddy_failure_of_a_kind_that_may_run_again_is_retryable(
+async def test_only_a_failure_that_may_pass_of_a_kind_that_may_run_again_is_retryable(
     attempts: int, error: ApiError, retryable: bool
 ) -> None:
     """#1144: ``send`` and ``register_sidebar`` take 3 attempts, but every Bambuddy error

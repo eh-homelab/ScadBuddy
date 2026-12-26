@@ -154,12 +154,15 @@ func (r *Rotator) noAccount(d *dir, what string, login json.RawMessage, err erro
 // capture sends the dir's login to core while capture is on, and tells whether core holds it
 // now. A 409 capture-off, or a core with no such route, turns capture off until the next rescan
 // (rescan.go). A 409 capture-cap (the pool is full) is logged once, and the login is sent again at
-// the next due adoption, so a place that comes free is taken with no rescan. A login is sent at
-// most once between rescans, by its account and organization: a /login to another one in the same
-// dir is a new login, and is sent. An answer "kept" means the row of the account holds a newer
-// login than the dir's, so the dir's hash stays not held, and the dir is left as it is. Core's
-// final refusal of the dir's login (a 4xx such as 400 for an email it refuses, 422
-// expires-too-late or 409 login-disabled) also ends that login's captures until the next rescan; a
+// the next due adoption, so a place that comes free is taken with no rescan. A dir remembers the
+// account and organization of the login that core answered last (captured), and sends no login of
+// them again until the next rescan, or until core answered another one: a /login to another account
+// or organization in the same dir is a new login, and is sent. So is a later /login back to the first
+// one, also after a final refusal: it brings new tokens, which core may take where it refused the old
+// ones (expires-too-late), or which replace those it holds. An answer "kept" means the row of the
+// account holds a newer login than the dir's, so the dir's hash stays not held, and the dir is left
+// as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it refuses, 422
+// expires-too-late or 409 login-disabled) is remembered like any other answer; a
 // transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
 // next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
 // repeat.

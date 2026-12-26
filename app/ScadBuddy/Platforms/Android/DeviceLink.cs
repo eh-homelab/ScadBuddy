@@ -140,6 +140,7 @@ public sealed class DeviceLink
 		if (old?.KeyAlias is { } previous && previous != paired.KeyAlias) DeviceKey.Delete(previous);
 		// The old pairing's tasks are another owner's, maybe.
 		TaskInbox.Instance.Clear();
+		_ = PrintNotifications.Clear();
 		_ = Open();
 		TaskService.Start(Android.App.Application.Context);
 		return paired;
@@ -276,6 +277,8 @@ public sealed class DeviceLink
 				{
 					lastFront = inFront ? sent : null;
 					Beat();
+					// Not awaited: a slow read of the printers holds up no beat.
+					_ = PrintNotifications.Read(p, stop);
 				}
 			}
 			catch (Exception) when (!stop.IsCancellationRequested)
@@ -876,6 +879,7 @@ public sealed class DeviceLink
 		DeviceKey.Delete(p.KeyAlias);
 		// No pairing, no questions: the list empties, its notifications go, and so does the service.
 		TaskInbox.Instance.Clear();
+		_ = PrintNotifications.Clear();
 		TaskService.Stop(Android.App.Application.Context);
 		NfcBridge.Notify(why ?? "This phone's pairing with ScadBuddy ended. Pair it again from ScadBuddy's Devices page.");
 	}

@@ -77,6 +77,21 @@ class GoogleFontsError(RuntimeError):
     """The catalogue or a font file could not be fetched."""
 
 
+class GoogleFontsRequestError(GoogleFontsError):
+    """A request that got no usable answer: ``status`` is the answer's, or None when there
+    was none (a timeout, a dropped connection)."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def missing(self) -> bool:
+        """Whether the address holds nothing (a 404). Any other failure, a rate limit's 429
+        among them, says nothing about what is there."""
+        return self.status == httpx.codes.NOT_FOUND
+
+
 class FontVariant(BaseModel):
     weight: int = 400
     italic: bool = False
@@ -274,9 +289,13 @@ class GoogleFontsClient:
             async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True) as client:
                 response = await client.get(url, **kwargs)
         except httpx.HTTPError as exc:
-            raise GoogleFontsError(f"{url} is unreachable: {exc}") from exc
+            # A timeout's own text is empty.
+            reason = str(exc) or type(exc).__name__
+            raise GoogleFontsRequestError(f"{url} is unreachable: {reason}") from exc
         if response.status_code >= 400:
-            raise GoogleFontsError(f"{url} answered {response.status_code}")
+            raise GoogleFontsRequestError(
+                f"{url} answered {response.status_code}", status=response.status_code
+            )
         return response
 
     async def fetch_catalogue(self) -> FontCatalogue:
@@ -296,7 +315,9 @@ class GoogleFontsClient:
         """Find the family in the ``google/fonts`` repository and list its TTFs.
 
         Which licence directory holds it is not in either catalogue, so the three are
-        probed in turn; the one that answers also tells us the licence.
+        probed in turn; the one that answers also tells us the licence. A 404 moves on to
+        the next. Any other failure is raised as it is (`GoogleFontsRequestError`): the
+        family may be in the directory that did not answer.
         """
         slug = licence_slug(family)
         if not slug:
@@ -304,7 +325,9 @@ class GoogleFontsClient:
         for directory in LICENCE_DIRECTORIES:
             try:
                 response = await self._get(f"{REPO_BASE_URL}/{directory}/{slug}/{METADATA_PB}")
-            except GoogleFontsError:
+            except GoogleFontsRequestError as error:
+                if not error.missing:
+                    raise
                 continue
             files = parse_family_metadata(response.text, family=family, directory=directory)
             if not files.files:

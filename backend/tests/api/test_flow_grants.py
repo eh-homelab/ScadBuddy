@@ -514,6 +514,10 @@ def test_the_grant_requests_are_listed_without_names_when_the_share_stalls(
             assert listed() == [(asked, None)]
     finally:
         answers.set()
+        # The released reader reads on: let it end before the app's store closes under it.
+        for thread in threading.enumerate():
+            if thread.name == "flow-names":
+                thread.join(30)
 
 
 def test_the_push_route_lists_only_requests_young_enough_to_push(

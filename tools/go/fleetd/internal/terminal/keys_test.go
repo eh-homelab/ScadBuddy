@@ -115,11 +115,13 @@ func TestAPasteHoldsNoKeys(t *testing.T) {
 	}
 }
 
-// A second pane of a recorded shell would be neither recorded nor stopped.
+// A second pane of a recorded shell would be neither recorded nor stopped, and one that a key ends
+// would end with no stop. The tables hold for a tmux server that an older fleetd bound them on, too.
 func TestARecordedShellHasOnePane(t *testing.T) {
-	for _, key := range []string{"%", `"`, "c"} {
+	for _, key := range []string{"%", `"`, "c", "x"} {
 		t.Run(key, func(t *testing.T) {
-			r, p, _ := server(t)
+			r, p, sock := server(t)
+			out(t, r, sock, "bind-key", "-T", "fleet-view-shell-keys-C-b-prefix", "x", "confirm-before", "-p", "kill-pane #P? (y/n)", "kill-pane")
 			c := attachTo(t, r, p, MakeShellViewer)
 			c.press("\x02" + key)
 			c.until("the message shows", func() bool { return strings.Contains(c.shown(), otherShellKey) })

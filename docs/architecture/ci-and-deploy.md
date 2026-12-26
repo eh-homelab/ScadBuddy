@@ -90,7 +90,7 @@ sequenceDiagram
    lines (every container, MediaMTX and the controller among them, runs one image), all
    equal. Each line moves, and so does the comment that names the API build ("the build of
    the API's sha-<7>"); the step then checks that every line moved. The
-   `camera` job is continue-on-error, so a build with no image for a part keeps that file's
+   `camera-*` jobs are continue-on-error, so a build with no image for a part keeps that file's
    pins and warns. Each camera image carries the label `io.scadbuddy.camera.inputs`, a hash
    of what it runs (`.github/scripts/camera-inputs.sh`: the `scadbuddy` modules the three
    processes import, `pyproject.toml` and `uv.lock`, the part's MediaMTX config and the

@@ -4,10 +4,12 @@ import type { RemoteFolder } from '../../api/fleetRemoteFolders'
 export const serverName = (folder: RemoteFolder) => `fleet-rc-${folder.id.slice(0, 8)}`
 
 /** Whether fleetd is about to report another state, so the page reads again soon. */
-export const isMoving = (folder: RemoteFolder) => folder.state === null || folder.state === 'starting'
+export const isMoving = (folder: RemoteFolder) =>
+  folder.state === null || folder.state === 'starting' || (folder.state === 'waiting-for-idle' && folder.reason === 'restarting')
 
-/** Whether a person has to do something for the folder's server to run. */
-export const needsPerson = (folder: RemoteFolder) => folder.state === 'waiting-for-person' || folder.state === 'other-server' || folder.state === 'failed'
+/** Whether a person has to do something on the machine for the folder's server to run. A paused folder is only off. */
+export const needsPerson = (folder: RemoteFolder) =>
+  folder.state === 'waiting-for-person' || folder.state === 'other-server' || (folder.state === 'failed' && folder.reason !== 'paused')
 
 /** Why a server does not run, by fleetd's reason code. */
 const FAILED: Record<string, string> = {
@@ -42,8 +44,10 @@ export function folderText(folder: RemoteFolder): { text: string; tone: 'quiet' 
       return { text: `Not connected, and may ask something. ${attach}`, tone: 'warn' }
     case 'other-server':
       return { text: 'Someone already runs a Remote Control server here. fleetd starts its own once that one stops', tone: 'warn' }
-    default:
+    case 'failed':
       return { text: (folder.reason && FAILED[folder.reason]) ?? `Stopped. fleetd starts it again. ${attach}`, tone: 'warn' }
+    default:
+      return { text: `fleetd reports "${String(folder.state)}", which this page does not know`, tone: 'quiet' }
   }
 }
 

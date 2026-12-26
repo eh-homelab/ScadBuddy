@@ -5,6 +5,9 @@ import { isMoving } from './remoteFolders'
 /** How often the page reads the folders again while fleetd is about to report one. */
 export const FOLDERS_POLL_MS = 3_000
 
+/** How many such reads show no change before the page leaves it to its own slower read: an old fleetd reports nothing. */
+export const FOLDERS_POLL_READS = 40
+
 /**
  * #11805 — the Remote Control folders of every machine. A failed read keeps what is on screen, and a core
  * that does not serve them shows no control (`folders` stays undefined). Only the newest read lands, and a
@@ -34,11 +37,15 @@ export function useRemoteFolders() {
     setFolders((shown) => shown?.filter((known) => known.id !== id))
   }, [])
 
-  const moving = folders?.some(isMoving) ?? false
+  // A change of what moves starts the count again.
+  const moving = (folders ?? []).filter(isMoving).map((folder) => `${folder.id} ${folder.state}`).join()
   useEffect(() => {
     if (!moving) return
+    let reads = 0
     const timer = setInterval(() => {
-      if (!document.hidden) void load()
+      if (document.hidden) return
+      void load()
+      if (++reads >= FOLDERS_POLL_READS) clearInterval(timer)
     }, FOLDERS_POLL_MS)
     return () => clearInterval(timer)
   }, [moving, load])

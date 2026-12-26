@@ -1924,7 +1924,7 @@ start.
 
 The AI agent service in `agent/` ships as a **separate image**,
 `ghcr.io/eh-homelab/scadbuddy-agent` (the Dockerfile's `--target agent`,
-published by the `agent` job in `build-image.yml` with the same tags as the
+published by the `agent` entry of `build-image.yml` with the same tags as the
 backend image). It is meant to run as a **second container in the ScadBuddy
 pod**, not inside the backend image: the sidecar layout chosen in §4.1 of the
 AI design spec (`docs/superpowers/specs/2026-09-27-ai-integration-design.md`,
@@ -2221,7 +2221,7 @@ the backend on `http://127.0.0.1:8080` (§4.3).
 ### The agent-durable image (#1056, retired turn)
 
 `ghcr.io/eh-homelab/scadbuddy-agent-durable` (the Dockerfile's
-`--target agent-durable`, published by the `agent-durable` job in
+`--target agent-durable`, published by the `agent-durable` entry of
 `build-image.yml` with the same tags) ran the Python turn: the `agent` task
 queue's `DurableSession` workflow. Every session is an AgentSession on the agent
 worker since plan 2026-10-13 Step 6.3, Step 7.2 moved the open DurableSessions
@@ -2243,7 +2243,7 @@ of `docs/superpowers/plans/2026-10-13-unified-agent-runtime.md`).
 The `slicer` task queue's worker (spec
 `docs/superpowers/specs/2026-10-16-own-store-slicer-rust-workers-design.md` §7) runs on
 `ghcr.io/eh-homelab/scadbuddy-slicer` (the Dockerfile's `--target slicer`, published
-by the `slicer` job in `build-image.yml` with the same tags). It is the Rust worker
+by the `slicer` entry of `build-image.yml` with the same tags). It is the Rust worker
 `scadbuddy-slicer` with the Bambu Studio CLI, pinned by version and the AppImage's
 sha256 (`BAMBU_STUDIO_VERSION` in the image), and runs as a Deployment of its own. The
 weekly `bambu-studio-bump.yml` opens a PR that moves the pin when Bambu Studio publishes

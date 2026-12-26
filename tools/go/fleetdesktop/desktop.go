@@ -8,7 +8,7 @@
 // hands the helper the connected socket and the login, passes the newest frame to who watches, and
 // ends a desktop nobody uses. scadbuddy-core is the caller it is built for: core checks the person
 // and names them in PrincipalHeader. It takes them only from a client certificate of
-// its own CA (ServerTLS), which core alone has.
+// its own CA (ServerTLS, `tls_test.go`), which the deploy issues to core.
 //
 // A desktop's password is in this process's memory until the helper has it. It is in no log, no
 // answer, no argument and no environment variable.

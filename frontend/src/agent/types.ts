@@ -13,7 +13,7 @@ export type Risk = 'read' | 'write' | 'outward'
  * Which part of the app provides a tool. A tool is only callable while something in its
  * scope is mounted; calling it anywhere else answers `unavailable`, never silence.
  */
-export type Scope = 'global' | 'catalogue' | 'customize' | 'source' | 'settings'
+export type Scope = 'global' | 'catalogue' | 'customize' | 'source' | 'settings' | 'gooey'
 
 export type ToolName = keyof typeof TOOLS
 

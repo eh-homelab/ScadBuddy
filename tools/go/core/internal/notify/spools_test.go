@@ -1,7 +1,6 @@
 package notify
 
 import (
-	"slices"
 	"testing"
 	"time"
 )
@@ -90,22 +89,24 @@ func TestASpoolOfferWaitsAtOnceInPlaceOfItsDryBoxQuestion(t *testing.T) {
 
 // needsYouItems (frontend lib/needsYou.ts) shows a slot's offer on its unknown tray in place of
 // the spool's dry box question. The offer ends with that tray (spooloffers holds), so the
-// question waits again once the tray is answered or shows a tag.
+// question waits again once the tray is answered or shows a tag. A tray that shows a tag and
+// still has its row waits itself, as in "Needs you": no spool is linked to it.
 func TestASlotOfferTakesTheDryBoxQuestionOnlyWhileItsTrayIsUnknown(t *testing.T) {
-	for name, end := range map[string]string{
-		"the tray is answered": `DELETE FROM filament_unknown_trays WHERE id = $1`,
-		"the tray shows a tag": `UPDATE filament_unknown_trays SET tag_uid = 'A1B2C3D4E5F60708' WHERE id = $1`,
+	for name, c := range map[string]struct {
+		end  string
+		want []string
+	}{
+		"the tray is answered": {`DELETE FROM filament_unknown_trays WHERE id = $1`, []string{"home-return:" + outRed}},
+		"the tray shows a tag": {`UPDATE filament_unknown_trays SET tag_uid = 'A1B2C3D4E5F60708' WHERE id = $1`,
+			[]string{"unknown_spool:" + unknownID, "home-return:" + outRed}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := held(t)
 			swap(a, "5 minutes")
 			slotOffer(a, "5 minutes", "2 minutes")
 			expect(t, waitingIDs(a), []string{"unknown_spool:" + unknownID})
-			a.sql(end, unknownID)
-			got := waitingIDs(a)
-			if !slices.Contains(got, "home-return:"+outRed) {
-				t.Fatalf("the dry box question does not wait: %v", got)
-			}
+			a.sql(c.end, unknownID)
+			expect(t, waitingIDs(a), c.want)
 		})
 	}
 }

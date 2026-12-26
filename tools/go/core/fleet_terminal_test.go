@@ -606,6 +606,8 @@ func TestTerminalAudit(t *testing.T) {
 	}
 	expect(t, []any{closed["bytes_in"], closed["bytes_out"], closed["reason"], closed["terminal_id"], closed["pane"]},
 		[]any{float64(len(typed)), float64(len(fleetdHello) + len(typed)), "closed", open["terminal_id"], tmuxPane})
+	// Its person closed it, so no `by` names a sweep.
+	expect(t, closed["by"], nil)
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE detail LIKE '%unseen-keystrokes%'`), 0)
 	expect(t, l.count(`SELECT count(*) FROM fleet_terminals WHERE closed_at IS NOT NULL AND close_reason = 'closed'`), 1)
 }
@@ -641,7 +643,7 @@ func TestTerminalSweepAuditsTheRowsItCloses(t *testing.T) {
 	b, _, _ := l.joined(f, l.cookie, s)
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-terminal'
 		AND principal_id = $1 AND principal_label = $1
-		AND detail::jsonb @> '{"phase":"close","reason":"closed","bytes_in":null,"bytes_out":null}'
+		AND detail::jsonb @> '{"phase":"close","reason":"closed","by":"sweep","bytes_in":null,"bytes_out":null}'
 		AND detail::jsonb->>'machine_id' = $2
 		AND detail::jsonb->>'terminal_id' IN (SELECT id::text FROM fleet_terminals WHERE browser_pod = 'another-pod')`,
 		bob, machineID), 2)

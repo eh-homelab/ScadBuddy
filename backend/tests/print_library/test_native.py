@@ -30,6 +30,7 @@ from scadbuddy.rows.component import COMPONENT as ROWS_COMPONENT
 from scadbuddy.store.content import BlobScope, ContentStore, RangedBackend
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.print_library.conftest import upload
+from tests.support.store import overwrite_object
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -462,6 +463,18 @@ async def test_a_thumbnail_reads_only_its_part_of_the_file(
     read.clear()
     assert await native.thumbnail(f.id, 7) is None
     assert sum(read) == PART_BYTES
+
+
+async def test_a_stored_file_shorter_than_its_row_has_no_thumbnail(
+    native: NativeLibrary, three_mf: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#11480: its parts are read at the size its row holds."""
+    f = await upload(native, three_mf)
+    stat = await native.content.stat(f.blob_key)
+    assert stat is not None
+    await overwrite_object(native.content, stat.ref.backend_id, b"")
+    assert await native.thumbnail(f.id, None) is None
+    assert "could not read a library file's thumbnail" in caplog.text
 
 
 async def test_names_answer_none_for_unknown_ids(native: NativeLibrary, three_mf: Path) -> None:

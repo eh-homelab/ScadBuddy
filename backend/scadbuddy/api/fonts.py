@@ -16,6 +16,7 @@ from scadbuddy.api.operations import (
     operation_answer,
     run_operation,
 )
+from scadbuddy.bambuddy.errors import FONT_SOURCE_PROBLEM
 from scadbuddy.core.events import FontInstalled, emit
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.fonts import (
@@ -24,7 +25,12 @@ from scadbuddy.library.fonts import (
     FontNotResolvedError,
     InstalledFamily,
 )
-from scadbuddy.library.googlefonts import CatalogueSource, FontVariant, GoogleFontsError
+from scadbuddy.library.googlefonts import (
+    CatalogueSource,
+    FontVariant,
+    GoogleFontsError,
+    GoogleFontsRequestError,
+)
 from scadbuddy.operations.component import OperationsDep
 
 router = APIRouter(tags=["fonts"])
@@ -178,7 +184,13 @@ async def install_run(family: str, force: bool, state: AppState) -> InstalledFam
     except FontNotFoundError as exc:
         raise ApiError(404, f"{family!r} is not in the Google Fonts catalogue") from exc
     except GoogleFontsError as exc:
-        raise ApiError(502, f"{family!r} could not be downloaded: {exc}") from exc
+        # A source that refused or dropped the request may answer the next attempt (#11915).
+        passing = isinstance(exc, GoogleFontsRequestError) and not exc.missing
+        raise ApiError(
+            502,
+            f"{family!r} could not be downloaded: {exc}",
+            type_=FONT_SOURCE_PROBLEM if passing else "about:blank",
+        ) from exc
     except FontNotResolvedError as exc:
         # Nothing to emit: fontconfig, and so every render, sees no new family.
         raise ApiError(

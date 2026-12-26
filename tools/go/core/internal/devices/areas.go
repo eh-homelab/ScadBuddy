@@ -255,6 +255,8 @@ func (s *Store) Public() []auth.Public {
 		device("POST", "/api/v1/devices/task-photo", s.taskPhoto, photoMax),
 		device("POST", "/api/v1/devices/task-scan", s.taskScan, photoMax),
 		device("POST", "/api/v1/devices/find", s.find, find.BodyMax),
+		// What the printers have to say (#11911), as the web's bell says it.
+		device("GET", "/api/v1/devices/notices", s.notices, 0),
 		device("GET", "/api/v1/devices/task-image", s.taskImage, 0),
 		device("GET", "/api/v1/devices/task-photos", s.taskPhotos, 0),
 		device("POST", "/api/v1/devices/task-labels", s.taskLabels, 1<<10),

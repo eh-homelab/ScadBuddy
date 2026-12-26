@@ -33,7 +33,18 @@ const (
 	unarchivedMigration = "20261226T0100Z_fleet_session_unarchived"
 )
 
-var unarchivedReady atomic.Bool
+var (
+	unarchivedReady atomic.Bool
+	// archiveBatch is SetArchiveBatch's; 0 is autoArchiveBatch.
+	archiveBatch atomic.Int64
+)
+
+// SetArchiveBatch sets the most sessions that one sweep archives, for a test, and answers the
+// function that puts autoArchiveBatch back.
+func SetArchiveBatch(n int64) (restore func()) {
+	archiveBatch.Store(n)
+	return func() { archiveBatch.Store(0) }
+}
 
 func keepsUnarchived(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -50,6 +61,10 @@ func ArchiveEnded(ctx context.Context, pool *pgxpool.Pool) (archived, asked int6
 	if err != nil || !ready {
 		return 0, 0, err
 	}
+	batch := archiveBatch.Load()
+	if batch == 0 {
+		batch = autoArchiveBatch
+	}
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		// A session whose uploads the retention deleted since it ran is not asked for: its files
 		// would come back.
@@ -64,7 +79,7 @@ func ArchiveEnded(ctx context.Context, pool *pgxpool.Pool) (archived, asked int6
 				(c.counted_at IS NULL OR c.counted_at < k.updated_at OR u.unsent > u.held)
 				AND NOT EXISTS (SELECT 1 FROM fleet_swept_sessions w
 					WHERE w.session_id = k.session_id AND w.swept_at > k.last_seen)
-			FROM due k `+uploadsJoin, ArchiveAfter.Seconds(), autoArchiveBatch, autoArchivedBy)
+			FROM due k `+uploadsJoin, ArchiveAfter.Seconds(), batch, autoArchivedBy)
 		if err != nil {
 			return err
 		}

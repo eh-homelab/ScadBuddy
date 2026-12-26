@@ -612,6 +612,15 @@ func SweptTableReady(ctx context.Context, q interface {
 	return migrated(ctx, q, &sweptReady, sweptTableMigration)
 }
 
+// ForgetMigrations has the checks it names read the API's ledger again, for a test that takes one of
+// their migrations out of it. A yes is kept for the whole process, so such a test runs beside no
+// other of its package.
+func ForgetMigrations() {
+	for _, ready := range []*atomic.Bool{&archiveAskReady, &remoteFoldersReady, &unsentReady} {
+		ready.Store(false)
+	}
+}
+
 // migrated says whether the API's ledger lists the migration id. ready keeps a yes, so the
 // ledger is not read again after one.
 func migrated(ctx context.Context, q interface {

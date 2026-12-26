@@ -17,6 +17,7 @@
 		<Compile Include="../ScadBuddy/NfcVMemory.cs" Link="NfcVMemory.cs" />
 		<Compile Include="../ScadBuddy/TagMemory.cs" Link="TagMemory.cs" />
 		<Compile Include="../ScadBuddy/ServiceLife.cs" Link="ServiceLife.cs" />
+		<Compile Include="../ScadBuddy/PrintNotice.cs" Link="PrintNotice.cs" />
 	</ItemGroup>
 
 	<ItemGroup>

@@ -591,6 +591,21 @@ project, the same as an output's.
 its progress and time left, its errors, and a plate to clear. It follows the printers by itself.
 **Open** goes to that printer's own page.
 
+You can ask the **Assistant** to change this page while you look at it, such as "put the time left
+at the top of each printer". It changes your tab alone, and nothing is saved: the page says that an
+agent changed it, and **Put it back** or a reload undoes it. An agent you
+[paired with the tab](#pairing-a-browser-tab) can do the same.
+
+### Prints in the bell
+
+The bell in the header lists what each printer has to say, on any page: a print that runs with its
+progress and time left, one that paused, failed or finished, an error, and a plate to clear. What
+needs you comes first. The list follows the printers while it is open.
+
+A paired Android phone gets the same ones as notifications, also with the app closed: a print's
+progress without a sound, and an alert when a printer needs you. Tap one to open that printer.
+Android's settings for ScadBuddy's notifications turn off **Prints** or **Printers that need you**.
+
 ### Cameras, recordings and timelapses
 
 A printer's camera is on its page (Printers, then **Show camera**) and on the row of a print that

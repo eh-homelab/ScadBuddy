@@ -25,11 +25,13 @@ which reads ScadBuddy's records and the printers' stored reports, so they show w
 
 **Earlier** and **Later** change which of one printer's waiting prints starts first (#11779,
 `PUT /api/v1/print/runs/waiting/order`, stored as `print_runs.lan_order`). The printer's card
-offers "Plate is clear" for the first one. A run of several copies that starts its next copy
+offers "Plate is clear" for the first one; on a row further down it starts that row's print,
+because it names one run. A run of several copies that starts its next copy
 with no one asked (`lan_require_plate_clear` off) gives way to a print put before it, and asks
 for a clear plate after that print (`backend/scadbuddy/printers/print_activities.py`
-`lan_give_way`). A print that waits for a spool holds up none behind it. A model's Prints tab
-does not offer the buttons.
+`lan_give_way`). A print that waits for a spool, or for an answer about supports, holds up none
+behind it: the card shows the controls of the next one that waits for neither. A model's Prints
+tab does not offer the buttons.
 
 **Group by** (None, Same file, Family; `?group=file|family`, remembered in
 `scadbuddy.prints.group`, #9561) stacks Happened while Happening stays flat. Same file is

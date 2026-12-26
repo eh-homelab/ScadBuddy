@@ -538,7 +538,9 @@ class ContentStore:
         async def keep() -> None:
             try:
                 await traced_thread("store.keep_download", copy)
-            except Exception:  # nobody waits for this task, so any failure is logged here
+            except Exception:
+                # No caller reads this task's exception (`aclose` gathers it with
+                # ``return_exceptions``), so any failure is logged here.
                 logger.warning(
                     "could not keep an uploaded blob", extra={"sha256": sha}, exc_info=True
                 )
@@ -560,7 +562,7 @@ class ContentStore:
         if not isinstance(data, bytes):
             try:
                 await traced_thread("store.keep_download", downloads.keep_file, sha, data)
-            except OSError:
+            except Exception:
                 logger.warning(
                     "could not keep an uploaded blob", extra={"sha256": sha}, exc_info=True
                 )
@@ -569,7 +571,7 @@ class ContentStore:
         async def copy() -> None:
             try:
                 await asyncio.to_thread(downloads.put, sha, data)
-            except OSError:
+            except Exception:  # as `_keep_beside`'s: no caller reads this task's exception
                 logger.warning(
                     "could not keep an uploaded blob", extra={"sha256": sha}, exc_info=True
                 )

@@ -90,6 +90,9 @@ PARTS_IN_FLIGHT: Final = 8
 #: `PARTS_IN_FLIGHT` would leave two of for every other request.
 POOL_CONNECTIONS: Final = 10 + PARTS_IN_FLIGHT
 _MISSING = frozenset({"404", "NoSuchKey", "NotFound"})
+#: The codes of a range that starts past the object's end
+#: (https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html).
+_PAST_THE_END = frozenset({"416", "InvalidRange"})
 #: The waits before each retry of a content request whose connection was never made
 #: (`connect_failed`, #8471), on top of botocore's own standard-mode attempts.
 CONNECT_BACKOFF: Final = (0.5, 1.0, 2.0)
@@ -150,8 +153,13 @@ class Frozen:
     sha256: str | None
 
 
+def _code(error: ClientError) -> str | None:
+    code: str | None = error.response.get("Error", {}).get("Code")
+    return code
+
+
 def _missing(error: ClientError) -> bool:
-    return error.response.get("Error", {}).get("Code") in _MISSING
+    return _code(error) in _MISSING
 
 
 def connect_failed(error: BaseException) -> bool:
@@ -570,11 +578,17 @@ class S3ContentBackend:
                     yield chunk
 
     async def download_range(self, backend_id: str, start: int, length: int) -> bytes:
-        """``length`` bytes from ``start``, in one ranged GET."""
+        """``length`` bytes from ``start``, in one ranged GET: fewer where the object ends
+        first and none where it ends before ``start``, as a file's read answers."""
         async with self._lease() as client:
-            body = await self._get_object(
-                client, backend_id, Range=f"bytes={start}-{start + length - 1}"
-            )
+            try:
+                body = await self._get_object(
+                    client, backend_id, Range=f"bytes={start}-{start + length - 1}"
+                )
+            except ClientError as error:
+                if _code(error) in _PAST_THE_END:
+                    return b""
+                raise
             async with body:
                 data: bytes = await body.read()
             return data

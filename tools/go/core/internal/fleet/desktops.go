@@ -280,6 +280,9 @@ func (d *Desktops) open(r *http.Request) (any, error) {
 	}
 	if save != nil {
 		save.Protocol, save.Host, save.Port, save.Username, save.Domain = c.Protocol, c.Host, c.Port, c.Username, c.Domain
+		if err := d.again(ctx, owner, save); err != nil {
+			return nil, err
+		}
 		if err := d.maySave(ctx, owner, save); err != nil {
 			return nil, err
 		}

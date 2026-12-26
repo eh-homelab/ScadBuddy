@@ -25,3 +25,23 @@ func TestLinePrice(t *testing.T) {
 		}
 	}
 }
+
+// A line's refusal names its line once, whether the confirm or one of its steps made it.
+func TestAtLineNamesTheLineOnce(t *testing.T) {
+	for _, tc := range []struct {
+		err          error
+		code, detail string
+	}{
+		{lineRefused(3, "it names no item"), "invoice_line_refused", "line 3: it names no item"},
+		{spoolTypeRefused("no such colour"), "spool_type_refused", "line 3: no such colour"},
+	} {
+		var r *Refused
+		if err := atLine(3, tc.err); !errors.As(err, &r) || r.Status != 409 || r.Code != tc.code || r.Detail != tc.detail ||
+			r.Fields["position"] != 3 {
+			t.Errorf("%#v; want %s %q at position 3", err, tc.code, tc.detail)
+		}
+	}
+	if err := errors.New("the database is gone"); atLine(3, err) != err {
+		t.Error("an error that is no refusal changed")
+	}
+}

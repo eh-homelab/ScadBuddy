@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 )
 
 // The sweep archives a session a day after it ended (#11820, internal/fleet/auto_archive.go).
@@ -12,17 +15,44 @@ type endedLong struct{ *askedSession }
 // endedDayAgo is a session that ended with its last live send 25 hours ago.
 func endedDayAgo(t *testing.T) *endedLong {
 	t.Helper()
-	f := newFilesAPI(t)
+	return endedDayAgoOn(t, newFilesAPI(t))
+}
+
+func endedDayAgoOn(t *testing.T, f *filesAPI) *endedLong {
+	t.Helper()
 	e := &endedLong{&askedSession{f, filesBase + "/machines/" + machineID + "/sessions/" + f.session + "/archived"}}
 	e.send(endedBody)
 	e.age("25 hours")
 	return e
 }
 
-func (e *endedLong) age(ago string) {
+func (e *endedLong) age(ago string) { e.t.Helper(); e.ageOf(e.session, ago) }
+
+func (e *endedLong) ageOf(session, ago string) {
 	e.t.Helper()
 	e.sql(`UPDATE fleet_session_hosts SET last_seen = now() - $1::interval, updated_at = now() - $1::interval WHERE session_id = $2`,
-		ago, e.session)
+		ago, session)
+}
+
+// another is one more session of the machine that ended, with its last live send ago.
+func (e *endedLong) another(ago string) string {
+	e.t.Helper()
+	id := uuid()
+	expect(e.t, e.rotator("PUT", onMachine+id, endedBody).status, 200)
+	e.ageOf(id, ago)
+	return id
+}
+
+// out is which of the sessions are not archived, in the order given.
+func (e *endedLong) out(sessions ...string) []string {
+	e.t.Helper()
+	left := []string{}
+	for _, id := range sessions {
+		if e.count(`SELECT count(*) FROM fleet_session_hosts WHERE session_id = $1 AND archived_at IS NULL`, id) == 1 {
+			left = append(left, id)
+		}
+	}
+	return left
 }
 
 // sweep runs the sweep and answers how many sessions it archived.
@@ -130,4 +160,59 @@ func TestAnEndedSendOfAnArchivedSessionAsksForNothing(t *testing.T) {
 	expect(t, e.sweep(), int64(1))
 	e.send(endedBody)
 	expect(t, len(e.pushAsks("")), 0)
+}
+
+func TestASweepArchivesTheOldestUpToItsBatch(t *testing.T) {
+	t.Cleanup(fleet.SetArchiveBatch(2))
+	e := endedDayAgo(t)
+	oldest, older := e.another("50 hours"), e.another("40 hours")
+	all := []string{e.session, oldest, older}
+	expect(t, e.sweep(), int64(2))
+	expect(t, e.out(all...), []string{e.session})
+	expect(t, e.sweep(), int64(1))
+	expect(t, e.out(all...), []string{})
+	expect(t, e.sweep(), int64(0))
+}
+
+func TestTheSweepLeavesARowThatAnotherTransactionHolds(t *testing.T) {
+	e := endedDayAgo(t)
+	free := e.another("26 hours")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM fleet_session_hosts WHERE session_id = $1 FOR UPDATE`, e.session); err != nil {
+		t.Fatal(err)
+	}
+	// A sweep that waited for the row would end with the context.
+	archived, _, err := fleet.ArchiveEnded(ctx, e.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, archived, int64(1))
+	expect(t, e.out(e.session, free), []string{e.session})
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, e.sweep(), int64(1))
+	expect(t, e.out(e.session, free), []string{})
+}
+
+// A machine can be off for a long time and come back, so its ask waits until the machine answers it
+// or a person forgets the machine.
+func TestAnAskWaitsForItsMachineUntilThatIsForgotten(t *testing.T) {
+	e := endedDayAgoOn(t, newFilesAPIIn(t, "fleet,fleet-files,fleet-logins,credentials,approvals"))
+	e.age("400 days")
+	e.sql(`UPDATE fleet_machines SET last_seen = now() - interval '400 days'`)
+	expect(t, e.sweep(), int64(1))
+	e.sql(`UPDATE fleet_archive_pushes SET asked_at = now() - interval '399 days'`)
+	expect(t, e.sweep(), int64(0))
+	expect(t, len(e.pushAsks("")), 1)
+
+	person := (&logins{api: e.api}).person(alice)
+	expect(t, e.do("DELETE", forgetPath(machineID), "", personCookie(person)).status, 204)
+	expect(t, e.count(`SELECT count(*) FROM fleet_archive_pushes`), 0)
 }

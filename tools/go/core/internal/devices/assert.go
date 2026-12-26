@@ -31,11 +31,15 @@ const (
 	AssertionKeyInfo = "scadbuddy:devices:task-answer:v1"
 	// AssertionTTL is how long an assertion lives.
 	AssertionTTL = 60 * time.Second
-	// RouteAnswer, RoutePhoto and RouteImage are the routes' labels in the MAC: an answer's
-	// assertion is no photo's.
+	// RouteAnswer, RoutePhoto, RouteImage and RoutePrinters are the routes' labels in the MAC:
+	// an answer's assertion is no photo's.
 	RouteAnswer = "device-answer"
 	RoutePhoto  = "device-photo"
 	RouteImage  = "device-image"
+	// RoutePrinters is the printers' read (notices.go). It is of no task: its assertion names
+	// assertedPrinters in the task's place.
+	RoutePrinters    = "device-printers"
+	assertedPrinters = "printers"
 	// answerBodyMax is the answer route's own bound (api/tasks.py MAX_BODY_BYTES).
 	answerBodyMax = 128 << 10
 )

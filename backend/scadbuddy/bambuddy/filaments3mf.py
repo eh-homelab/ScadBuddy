@@ -104,10 +104,14 @@ _GCODE_SUFFIX = -len(".gcode")
 #: names the preset the project gives it (``filament_settings_id``, #9876). 4: a sliced
 #: plate's slots name their nozzle side (:attr:`SlicedPlate.sides`). 5: the settings the
 #: file's author changed (:attr:`LocalFilaments.author`, #11654). 6: which of those the
-#: file states per extruder variant (``AuthorChanges.per_variant``).
-FILAMENTS_VERSION = 6
+#: file states per extruder variant (``AuthorChanges.per_variant``). 7: a sliced plate for a
+#: printer whose AMS slots pick its hotends names each slot's nozzle
+#: (:attr:`SlicedPlate.slot_nozzles`, #11791).
+FILAMENTS_VERSION = 7
 #: The first version whose read holds :attr:`LocalFilaments.author` as it is now.
 AUTHOR_VERSION = 6
+#: The first version whose read holds :attr:`SlicedPlate.slot_nozzles`.
+SLOT_NOZZLES_VERSION = 7
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any
@@ -123,6 +127,14 @@ class UnreadableFilamentsError(ValueError):
     """A file whose slots cannot be read here; Bambuddy is asked instead."""
 
 
+class SlicedNozzle(BaseModel):
+    """The nozzle a filament was sliced for, as ``slice_info.config`` writes it."""
+
+    diameter: str
+    #: Its flow as the slicer names it ("Standard", "High Flow").
+    volume_type: str
+
+
 class SlicedPlate(BaseModel):
     """One plate a sliced file holds G-code for, as ``slice_info.config`` states it."""
 
@@ -136,6 +148,11 @@ class SlicedPlate(BaseModel):
     #: The side each printed slot was sliced for (:func:`_plate_sides`); empty on a file
     #: with one extruder, or one whose nozzle table cannot be read with confidence.
     sides: dict[int, Side] = Field(default_factory=dict)
+    #: The nozzle each printed slot was sliced for, on a file for a printer whose AMS slots
+    #: pick its hotends (the H3C, `rack/direct.py`): what its start judges the slots by.
+    #: ``None`` on any other file, and on one whose nozzle table cannot be read with
+    #: confidence.
+    slot_nozzles: dict[int, SlicedNozzle] | None = None
 
 
 class SlicedProfile(BaseModel):
@@ -375,8 +392,26 @@ def _plate_sides(plate: ET.Element, settings: dict[str, Any]) -> dict[int, Side]
     return sides
 
 
+def _slot_nozzles(
+    payload: BinaryIO, index: int, settings: dict[str, Any]
+) -> dict[int, SlicedNozzle] | None:
+    """:attr:`SlicedPlate.slot_nozzles` of plate ``index``, as the start of a print reads
+    them (`printers.nozzle_mapping.read_rack_plan`)."""
+    counts = settings.get("extruder_max_nozzle_count")
+    if not isinstance(counts, list) or len(counts) != 1:
+        return None
+    # Here, not at the top: `nozzle_mapping` imports `filaments`, which imports this module.
+    from scadbuddy.printers.nozzle_mapping import read_rack_plan
+
+    plan = read_rack_plan(payload, index)
+    return None if plan is None else plan.slot_nozzles
+
+
 def _profile(
-    archive: zipfile.ZipFile, root: ET.Element | None, settings: dict[str, Any]
+    payload: BinaryIO,
+    archive: zipfile.ZipFile,
+    root: ET.Element | None,
+    settings: dict[str, Any],
 ) -> SlicedProfile:
     with_gcode = {
         index
@@ -399,6 +434,7 @@ def _profile(
             weight_g=weight,
             nozzle_diameters=_diameters(meta.get("nozzle_diameters")),
             sides=_plate_sides(plate, settings),
+            slot_nozzles=_slot_nozzles(payload, index, settings),
         )
     for index in with_gcode - plates.keys():
         plates[index] = SlicedPlate(index=index)
@@ -561,7 +597,7 @@ def read_filaments(
             project, settings = _project(archive)
             info = _xml(archive, SLICE_INFO_NAME)
             used = _sliced(info, {filament.slot_id: filament.preset for filament in project})
-            profile = _profile(archive, info, settings) if sliced else None
+            profile = _profile(payload, archive, info, settings) if sliced else None
             config = None if sliced else _xml(archive, MODEL_SETTINGS_NAME)
             plate_slots = (
                 None

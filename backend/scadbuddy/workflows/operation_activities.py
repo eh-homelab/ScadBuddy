@@ -3,9 +3,10 @@ run under its own name, ``op.<kind>.check`` and ``op.<kind>.run``.
 
 A kind's ``ApiError`` leaves as a non-retryable ``ApplicationError`` carrying the
 problem the route answers with, ``REFUSED`` from the check and ``FAILED`` from the run.
-The one exception is a transient Bambuddy failure, or a layout that a busy server did
-not end (#10276), in the run of a kind that may run again (``run_attempts`` above 1,
-`bambuddy/errors.py` `tried_again`): it is retryable, so Temporal tries it again (#1144).
+The exception is a failure that may pass (`bambuddy/errors.py` `tried_again`: a transient
+Bambuddy failure, a busy layout, a font source that did not answer), in the run of a kind
+that may run again (``run_attempts`` above 1): it is retryable, so Temporal tries it again
+(#1144).
 """
 
 from __future__ import annotations

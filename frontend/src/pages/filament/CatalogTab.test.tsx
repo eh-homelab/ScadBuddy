@@ -330,9 +330,10 @@ describe('the Catalog tab', () => {
 })
 
 describe('the Colours catalog by colour (#11628)', () => {
+  const shown = async () => within(await list('Colours')).getAllByRole('row').map((row) => row.dataset.name).filter(Boolean)
+
   it('sorts by colour and shows one family, both kept in the address', async () => {
     const { user } = renderPage(<CatalogTab />, { route: '/filament/catalog?kind=colours' })
-    const shown = async () => within(await list('Colours')).getAllByRole('row').map((row) => row.dataset.name).filter(Boolean)
     await list('Colours')
     await user.click(screen.getByRole('checkbox', { name: 'Sort by colour' }))
     // Orange, pink, white, then the one with several colours.
@@ -341,5 +342,18 @@ describe('the Colours catalog by colour (#11628)', () => {
     expect(within(families).getAllByRole('button').map((one) => one.textContent)).toEqual(['All', 'Orange', 'Pink', 'White', 'Several colours'])
     await user.click(within(families).getByRole('button', { name: 'Pink' }))
     expect(await shown()).toEqual(['Hot Pink'])
+  })
+
+  it('drops a family that a search leaves no colour of, and does not bring it back (#11669)', async () => {
+    const { user } = renderPage(<CatalogTab />, { route: '/filament/catalog?kind=colours' })
+    await list('Colours')
+    await user.click(within(screen.getByRole('group', { name: 'Colour family' })).getByRole('button', { name: 'Pink' }))
+    expect(await shown()).toEqual(['Hot Pink'])
+    const search = screen.getByRole('searchbox', { name: 'Search colours' })
+    await user.type(search, 'Jade')
+    await waitFor(async () => expect(await shown()).toEqual(['Jade White']))
+    await user.clear(search)
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    expect(within(screen.getByRole('group', { name: 'Colour family' })).getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
   })
 })

@@ -19,6 +19,8 @@ type SlicedPlate struct {
 	print_seconds SlicedPlate_SlicedPlate_print_secondsable
 	// The sides property
 	sides SlicedPlate_sidesable
+	// The slot_nozzles property
+	slot_nozzles i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The weight_g property
 	weight_g SlicedPlate_SlicedPlate_weight_gable
 }
@@ -280,6 +282,16 @@ func (m *SlicedPlate) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		return nil
 	}
+	res["slot_nozzles"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.CreateUntypedNodeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSlotNozzles(val.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable))
+		}
+		return nil
+	}
 	res["weight_g"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateSlicedPlate_SlicedPlate_weight_gFromDiscriminatorValue)
 		if err != nil {
@@ -317,6 +329,12 @@ func (m *SlicedPlate) GetSides() SlicedPlate_sidesable {
 	return m.sides
 }
 
+// GetSlotNozzles gets the slot_nozzles property value. The slot_nozzles property
+// returns a UntypedNodeable when successful
+func (m *SlicedPlate) GetSlotNozzles() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable {
+	return m.slot_nozzles
+}
+
 // GetWeightG gets the weight_g property value. The weight_g property
 // returns a SlicedPlate_SlicedPlate_weight_gable when successful
 func (m *SlicedPlate) GetWeightG() SlicedPlate_SlicedPlate_weight_gable {
@@ -345,6 +363,12 @@ func (m *SlicedPlate) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 	}
 	{
 		err := writer.WriteObjectValue("sides", m.GetSides())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("slot_nozzles", m.GetSlotNozzles())
 		if err != nil {
 			return err
 		}
@@ -389,6 +413,11 @@ func (m *SlicedPlate) SetSides(value SlicedPlate_sidesable) {
 	m.sides = value
 }
 
+// SetSlotNozzles sets the slot_nozzles property value. The slot_nozzles property
+func (m *SlicedPlate) SetSlotNozzles(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable) {
+	m.slot_nozzles = value
+}
+
 // SetWeightG sets the weight_g property value. The weight_g property
 func (m *SlicedPlate) SetWeightG(value SlicedPlate_SlicedPlate_weight_gable) {
 	m.weight_g = value
@@ -401,10 +430,12 @@ type SlicedPlateable interface {
 	GetNozzleDiameters() []string
 	GetPrintSeconds() SlicedPlate_SlicedPlate_print_secondsable
 	GetSides() SlicedPlate_sidesable
+	GetSlotNozzles() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetWeightG() SlicedPlate_SlicedPlate_weight_gable
 	SetIndex(value *int32)
 	SetNozzleDiameters(value []string)
 	SetPrintSeconds(value SlicedPlate_SlicedPlate_print_secondsable)
 	SetSides(value SlicedPlate_sidesable)
+	SetSlotNozzles(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetWeightG(value SlicedPlate_SlicedPlate_weight_gable)
 }

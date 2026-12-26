@@ -39,7 +39,11 @@ type host struct {
 
 func (h *host) page() *Page {
 	h.news, h.shown = make(chan struct{}, 1), make(chan struct{}, 1)
-	return New(Host{
+	return New(hostOf(h))
+}
+
+func hostOf(h *host) Host {
+	return Host{
 		Get: func(_ context.Context, path string) (int, []byte, error) {
 			if path != Path {
 				return 404, nil, nil
@@ -57,7 +61,7 @@ func (h *host) page() *Page {
 		},
 		Open:  func(id string) { h.opened = id },
 		Clock: func(t time.Time) string { return t.UTC().Format("15:04") },
-	})
+	}
 }
 
 // open opens the page for a client of the current role set, and gives what

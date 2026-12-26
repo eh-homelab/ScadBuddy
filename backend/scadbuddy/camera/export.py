@@ -40,7 +40,7 @@ URL_LIFE: Final = timedelta(hours=6)
 PART_BYTES: Final = 16 * 1024 * 1024
 #: How much of ffmpeg's output one read takes.
 READ_BYTES: Final = 1024 * 1024
-#: The most objects one sweep deletes.
+#: The most objects one sweep deletes, and one page of its listing holds.
 SWEEP_MAX: Final = 1000
 
 
@@ -210,14 +210,28 @@ async def sweep_exports(
 ) -> int:
     """Delete the files under ``folder_name`` older than `EXPORT_KEEP` plus `URL_LIFE`, and
     abort the uploads begun more than `EXPORT_KEEP` ago (a recorder stopped while it
-    uploaded); how many it removed. At most `SWEEP_MAX` a call."""
+    uploaded); how many it removed. At most `SWEEP_MAX` files a call."""
     head = prefix.strip("/")
     folder = f"{head}/{folder_name}/" if head else f"{folder_name}/"
     before = now - EXPORT_KEEP
     removed = 0
-    listed = await client.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=SWEEP_MAX)
     keep_from = before - URL_LIFE
-    old = [o["Key"] for o in listed.get("Contents", []) if o["LastModified"] < keep_from]
+    old: list[str] = []
+    # Every page, since the keys sort by name: young ones can fill the first (#11903).
+    token: str | None = None
+    while len(old) < SWEEP_MAX:
+        if token is None:
+            listed = await client.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=SWEEP_MAX)
+        else:
+            listed = await client.list_objects_v2(
+                Bucket=bucket, Prefix=folder, MaxKeys=SWEEP_MAX, ContinuationToken=token
+            )
+        old += [o["Key"] for o in listed.get("Contents", []) if o["LastModified"] < keep_from]
+        token = listed.get("NextContinuationToken")
+        if not listed.get("IsTruncated") or token is None:
+            break
+    # What is past the most is the next sweep's.
+    old = old[:SWEEP_MAX]
     if old:
         await client.delete_objects(
             Bucket=bucket, Delete={"Objects": [{"Key": key} for key in old], "Quiet": True}

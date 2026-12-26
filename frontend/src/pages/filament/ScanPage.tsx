@@ -20,7 +20,7 @@ import { ScanLogRow, SpoolChips, ThingChips } from '../../components/filament/sc
 import { type ReadScan, scanOfRead, useScanCamera } from '../../components/filament/scan/scanCamera'
 import { ScanRouterContext, useScanRouter, useScanRouterState } from '../../components/filament/scan/scanRouter'
 import { type ScanSpool, ScanSpoolContext, spoolOfResolved, useScanSpool } from '../../components/filament/scan/scanSpool'
-import { useKeptLog } from '../../lib/keptLog'
+import { useKeptGeneration, useKeptLog } from '../../lib/keptLog'
 import { codeLabel } from '../../lib/resolvedCode'
 import { hitOfTagRead } from '../../lib/scanOutcome'
 import { takeMifare } from '../../lib/nativeMifare'
@@ -266,6 +266,9 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
   const [error, setError] = useState<string | null>(null)
   // #11551: the log outlives the page, as its links leave it.
   const entries = useKeptLog(readLog)
+  // #11586: what a card of this render does is this person's: an answer after their sign-out changes nothing in the next log.
+  const person = useKeptGeneration(readLog)
+  const write = (next: (now: ReadEntry[]) => ReadEntry[]) => readLog.set(next, person)
   const [openKey, setOpenKey] = useState<number | null>(null)
   const [announcement, setAnnouncement] = useState('')
   // The log is newest first, so its first row has the highest key.
@@ -290,6 +293,9 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
     // navigated away) is dropped; the page's router navigates at most once.
     let alive = true
     const off = nfc.onReading((reading: Reading) => {
+      // #11586: an answer that lands after the person who tapped signed out is dropped too.
+      const from = readLog.generation()
+      const wanted = () => alive && from === readLog.generation()
       // In the ScadBuddy app a Bambu tag's blocks come with the tap; the server decodes them (#8148).
       // A server that does not decode them yet (core's area off, 503 mifare_needs_core), or
       // that cannot take these (core's 422 mifare_unreadable or mifare_invalid, a 7-byte UID
@@ -317,7 +323,7 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
       read.then(done, done)
       read.then(
         ({ result, scanId }) => {
-          if (!alive) return
+          if (!wanted()) return
           const key = (nextKey.current += 1)
           readLog.set((now) => [{ key, at: new Date(), uid: reading.uid, records: reading.records, result, held: {}, ...(reading.tag ? { tag: reading.tag } : {}), ...(scanId ? { photo: scanId } : {}) }, ...now])
           setOpenKey(key)
@@ -329,7 +335,7 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
           routerRef.current?.route(hitOfTagRead(result))
         },
         (cause: unknown) => {
-          if (alive) setError(`ScadBuddy could not look up the tag: ${cause instanceof ApiError ? cause.detail : 'try the tag again'}.`)
+          if (wanted()) setError(`ScadBuddy could not look up the tag: ${cause instanceof ApiError ? cause.detail : 'try the tag again'}.`)
         },
       )
     })
@@ -386,13 +392,13 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const update = (key: number, change: Partial<ReadEntry>) => readLog.set((now) => now.map((one) => (one.key === key ? { ...one, ...change } : one)))
+  const update = (key: number, change: Partial<ReadEntry>) => write((now) => now.map((one) => (one.key === key ? { ...one, ...change } : one)))
   /**
    * A new answer for one read (a bind, a weighing) is the answer for every read of the same tag
    * this session: an older read of it must not offer "Create" again, nor show old grams.
    */
   const answer = (key: number, result: TagReadResult) =>
-    readLog.set((now) => {
+    write((now) => {
       const uid = now.find((one) => one.key === key)?.uid
       return uid ? forTag(now, uid, { result }) : now.map((one) => (one.key === key ? { ...one, result } : one))
     })
@@ -403,24 +409,27 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
    * looked up again, as it no longer holds the spool.
    */
   const written = (from: ReadEntry, uid: string, records: WireRecord[], result: TagReadResult) => {
+    if (person !== readLog.generation()) return
     if (from.uid === uid) {
-      readLog.set((now) => forTag(now, uid, { records, result }))
+      write((now) => forTag(now, uid, { records, result }))
       return
     }
     // `entries` is newest first, so the first read of the UID is its newest.
     const listed = entries.find((one) => one.uid === uid)
     if (listed) {
-      readLog.set((now) => forTag(now, uid, { records, result }))
+      write((now) => forTag(now, uid, { records, result }))
       setOpenKey(listed.key)
     } else {
       const key = (nextKey.current += 1)
-      readLog.set((now) => [{ key, at: new Date(), uid, records, result, held: {} }, ...now])
+      write((now) => [{ key, at: new Date(), uid, records, result, held: {} }, ...now])
       setOpenKey(key)
     }
     // A lookup of a tag read before, not a tap: no scan history row.
     postTagRead({ uid: from.uid || null, tag_type: null, records: from.records, tap: false }).then(
-      (old) => readLog.set((now) => forTag(now, from.uid, { result: old })),
-      (cause: unknown) => setError(`ScadBuddy could not look up the old tag again: ${cause instanceof ApiError ? cause.detail : 'read it again'}.`),
+      (old) => write((now) => forTag(now, from.uid, { result: old })),
+      (cause: unknown) => {
+        if (person === readLog.generation()) setError(`ScadBuddy could not look up the old tag again: ${cause instanceof ApiError ? cause.detail : 'read it again'}.`)
+      },
     )
   }
   const opened = entries.find((one) => one.key === openKey) ?? null

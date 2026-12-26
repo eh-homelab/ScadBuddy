@@ -129,6 +129,25 @@ func unknownConnection() error {
 	return httpx.WithReason(http.StatusNotFound, "no saved connection of yours has that id", "unknown-connection")
 }
 
+// again gives a c with only a name the id of the owner's connection with that name to the same place, so
+// that a place typed again is that connection and not a second one.
+func (d *Desktops) again(ctx context.Context, owner string, c *connection) error {
+	if c.ID != nil || c.MachineID != nil {
+		return nil
+	}
+	var id string
+	err := d.Pool.QueryRow(ctx, `SELECT id::text FROM fleet_desktop_connections WHERE owner = $1 AND machine_id IS NULL
+		AND lower(name) = lower($2) AND protocol = $3 AND lower(host) = lower($4) AND port = $5`,
+		owner, c.Name, c.Protocol, c.Host, c.Port).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		c.ID = &id
+	}
+	return err
+}
+
 // maySave is nil when c can be kept: its id is the owner's, its machine is one the owner may command,
 // or its name is free. The answer comes before the open, which a refusal would leave hanging.
 func (d *Desktops) maySave(ctx context.Context, owner string, c *connection) error {

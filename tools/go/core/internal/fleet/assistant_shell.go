@@ -194,7 +194,8 @@ func reasonIs(err error, reason string) bool { return err != nil && refusalOf(er
 type noOutputKey struct{}
 
 // followRun is a command's shell with the end of its output, which its approver gave to the asker.
-// Each read of the output is audited, as a person's read of a recording is.
+// Each read of the output is audited, as a person's read of a recording is. Unredacted it is read as the
+// person who approved that, who must be one who may read the shell on its page.
 func followRun(ctx context.Context, s *AssistantActions, row actionRow, answer map[string]any) (map[string]any, error) {
 	one, err := s.shellNow(ctx, row, answer)
 	if err != nil || one == nil {
@@ -207,9 +208,18 @@ func followRun(ctx context.Context, s *AssistantActions, row actionRow, answer m
 	if _, err := assistantMay(ctx, s.Pool); err != nil {
 		return nil, err
 	}
-	as := auth.WithCaller(ctx, auth.Caller{Kind: auth.KindPerson, SessionKind: "login", Principal: row.actedAs, Via: "the assistant"})
+	reader := row.actedAs
+	if who := unredactedFor(ctx); who != "" {
+		if _, err := readShell(ctx, s.Pool, who, one.ID); reasonIs(err, "unknown-shell") {
+			return nil, notTheApprovers()
+		} else if err != nil {
+			return nil, err
+		}
+		reader = who
+	}
+	as := auth.WithCaller(ctx, auth.Caller{Kind: auth.KindPerson, SessionKind: "login", Principal: reader, Via: "the assistant"})
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		return auditShell(as, tx, row.actedAs, "fleet.shell-output", map[string]any{"shell_id": one.ID, "action_id": row.id, "unredacted": unredacted(ctx)}, nil)
+		return auditShell(as, tx, reader, "fleet.shell-output", map[string]any{"shell_id": one.ID, "action_id": row.id, "unredacted": unredacted(ctx)}, nil)
 	})
 	if err != nil {
 		return nil, err

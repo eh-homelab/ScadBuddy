@@ -201,6 +201,28 @@ def test_a_file_made_for_another_printer_keeps_its_speeds_out(
     assert "33" not in process.get("outer_wall_speed", [])
 
 
+def test_the_check_judges_the_prime_tower_the_author_set(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11724: plate fit judges no library file, so the print check is what judges its
+    tower before a slice: with the author's settings, as the send lays the file out, and
+    without them when the print takes none."""
+    judged: list[dict[str, Any]] = []
+
+    async def recorded(*args: Any, template: dict[str, Any], **kwargs: Any) -> None:
+        judged.append(dict(template))
+
+    monkeypatch.setattr("scadbuddy.bambuddy.print_run.tower_checked", recorded)
+    tower = {"wipe_tower_no_sparse_layers": "1", "prime_tower_width": "60"}
+    changed = {"different_settings_to_system": [";".join(tower), "", "", ""]}
+    file = _file(client, tmp_path, **tower, **changed)
+
+    assert _check(client, file)["file_settings"]["process"] == tower
+    _check(client, file, file_settings=False)
+
+    assert judged == [tower, {}]
+
+
 def test_the_dialog_opens_on_the_files_own_process(client: TestClient, tmp_path: Path) -> None:
     named = client.get(f"/api/v1/print/library/{_file(client, tmp_path).id}/choices").json()
     size = named["opening_choices"]["nozzles"][0]["size"]

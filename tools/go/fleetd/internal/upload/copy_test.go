@@ -158,6 +158,37 @@ func TestCopiesNeedTheSettingLastReadOn(t *testing.T) {
 	same(t, run(down))
 }
 
+// A setting that the database did not take is written at the next read of it.
+func TestTheSettingIsSavedOnceTheDatabaseTakesIt(t *testing.T) {
+	logs(t)
+	state := t.TempDir()
+	u := copying(newCore(), state, t.TempDir(), down)
+	exec := func(sql string) {
+		t.Helper()
+		if err := u.store.db.Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := func() bool {
+		t.Helper()
+		on, err := u.store.uploadsOn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return on
+	}
+	exec("PRAGMA query_only=on")
+	u.wants(false)
+	if u.wanted || !saved() {
+		t.Fatalf("wanted %v, saved %v", u.wanted, saved())
+	}
+	exec("PRAGMA query_only=off")
+	u.wants(false)
+	if saved() {
+		t.Fatal("the database still says that uploads are on")
+	}
+}
+
 // Once the setting is off, no file of the queue holds what a copy held.
 func TestADroppedCopyLeavesNoBytes(t *testing.T) {
 	logs(t)

@@ -280,6 +280,13 @@ func TestEachActionRunsThePagesActionAsItsApprover(t *testing.T) {
 	session := uuid()
 	l.inTmux(session)
 	live := []any{"machine_id", machineID, "session_id", session}
+	loose, over := uuid(), uuid()
+	l.liveOn(loose)
+	l.endedOn(over)
+	audited := func(action, session string) string {
+		return `SELECT count(*) FROM ai_audit WHERE principal_id = $1 AND action = '` + action + `' AND detail LIKE '%` + session + `%'
+			AND principal_label LIKE 'the assistant for agent-1 (Agent one), approved by %'`
+	}
 	for _, c := range []struct {
 		tool, shows string
 		input       []any
@@ -289,10 +296,15 @@ func TestEachActionRunsThePagesActionAsItsApprover(t *testing.T) {
 			`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'send' AND requested_by = $1`},
 		{"fleet_session_copy", "Open a copy", live,
 			`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'copy' AND requested_by = $1`},
+		{"fleet_session_adopt", "tmux, and stop the work", []any{"machine_id", machineID, "session_id", loose, "stop_work", true},
+			audited("fleet.tmux-adopt", loose)},
+		{"fleet_session_restart", "Restart a session", []any{"machine_id", machineID, "session_id", over}, audited("fleet.tmux-restart", over)},
 		{"fleet_machine_rescan", "Check a machine", []any{"machine_id", machineID},
 			`SELECT count(*) FROM fleet_machines WHERE rescan_seq = 1 AND $1 <> ''`},
 		{"fleet_session_refresh", "Send a session's files", live,
 			`SELECT count(*) FROM fleet_archive_pushes WHERE $1 <> ''`},
+		{"fleet_session_archive", "Archive an ended session", []any{"machine_id", machineID, "session_id", over, "archived", true},
+			`SELECT count(*) FROM fleet_session_hosts WHERE archived_by = $1 AND archived_at IS NOT NULL AND session_id = '` + over + `'`},
 		{"fleet_session_summary", "flaky", []any{"session_id", session, "text", startPrompt},
 			`SELECT count(*) FROM ai_audit WHERE principal_id = $1 AND action LIKE '%summary%' AND principal_label LIKE 'the assistant for agent-1 (Agent one)%'`},
 	} {
@@ -313,6 +325,8 @@ func TestEachActionRunsThePagesActionAsItsApprover(t *testing.T) {
 			t.Errorf("%s ran %d times", c.tool, n)
 		}
 	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'adopt' AND session_id = $1::uuid AND stop_work`, loose), 1)
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'restart' AND session_id = $1::uuid AND NOT stop_work`, over), 1)
 	expect(t, l.count(`SELECT count(*) FROM fleet_assistant_actions a WHERE to_jsonb(a)::text LIKE '%flaky%'`), 0)
 	expect(t, l.count(`SELECT count(*) FROM ai_audit a WHERE to_jsonb(a)::text LIKE '%flaky%'`), 0)
 }
@@ -475,9 +489,16 @@ func TestAnApprovedCommandRunsOnceAndItsOutputIsRead(t *testing.T) {
 	before := reads()
 	r = result(s.agent("GET", as+"&no_output=true", ""))
 	expect(t, []any{r["exit_code"], r["output"], reads()}, []any{float64(3), nil, before})
-	r = result(s.agent("GET", as+"&unredacted=true", ""))
-	expect(t, r["output"], any("ok\ntoken "+token+" end\n"))
-	expect(t, s.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.shell-output' AND detail LIKE '%"unredacted":true%'`), 1)
+	// Only a person who may read the shell shows it, and then the audit names them.
+	shownBy := func(who string) answer {
+		return s.agent("GET", as+"&approval="+s.approval("fleet_action_get", "agent-1", "browser", who, "0"), "")
+	}
+	before = reads()
+	got = shownBy("user:https://idp#bobby")
+	expect(t, []any{got.status, got.body["reason"], reads()}, []any{403, "approver-not-owner", before})
+	expect(t, strings.Contains(s.agent("GET", as+"&unredacted=true", "").raw, token), false)
+	expect(t, result(shownBy(alice))["output"], any("ok\ntoken "+token+" end\n"))
+	expect(t, s.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.shell-output' AND principal_id = $1 AND detail LIKE '%"unredacted":true%'`, alice), 1)
 	for _, table := range []string{"ai_audit", "fleet_assistant_actions", "ai_approvals"} {
 		expect(t, s.count(`SELECT count(*) FROM `+table+` a WHERE to_jsonb(a)::text LIKE '%hunter2%'`), 0)
 	}

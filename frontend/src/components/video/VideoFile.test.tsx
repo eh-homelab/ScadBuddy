@@ -195,6 +195,16 @@ describe('the controls of a timelapse (#11644)', () => {
     expect(controls.getByRole('button', { name: 'Sound on' })).toBeInTheDocument()
   })
 
+  // `onVideo` hands the element over before any effect of `VideoFile` can put a poster on it.
+  it('makes the video with its poster, so the first picture is not an empty frame (#11723)', () => {
+    const posters: (string | null)[] = []
+    const onVideo = (video: HTMLVideoElement | null) => {
+      if (video) posters.push(video.getAttribute('poster'))
+    }
+    render(<VideoFile src="/timelapse.mp4" poster="/one.jpg" label="Timelapse" onVideo={onVideo} />)
+    expect(posters).toEqual(['/one.jpg'])
+  })
+
   it('follows a new poster of the same file', () => {
     const { container, rerender } = render(<VideoFile src="/timelapse.mp4" poster="/one.jpg" label="Timelapse" />)
     const video = container.querySelector('video')!
