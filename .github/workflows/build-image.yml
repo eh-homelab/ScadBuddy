@@ -130,8 +130,8 @@ jobs:
             cache-from: type=gha,scope=agent
             cache-to: type=gha,scope=agent,mode=max
 
-          # The durable sessions worker (#1056, spec 2026-10-01 §6.3a), a third container in
-          # the pod. ci.yml's `agent-durable` job reads and writes this scope too.
+          # The durable sessions worker (#1056, spec 2026-10-01 §6.3a), in a Deployment of its
+          # own. ci.yml's `agent-durable` job reads and writes this scope too.
           - job: agent-durable
             image: scadbuddy-agent-durable
             target: agent-durable

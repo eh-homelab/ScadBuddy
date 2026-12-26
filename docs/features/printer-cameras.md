@@ -855,7 +855,7 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - MediaMTX configs: `deploy/camera/mediamtx-relay.yml`, `mediamtx-recorder.yml`,
   `mediamtx-edge.yml`.
 - Images: Dockerfile stages `mediamtx`, `camera-deps`, `camera`, `camera-relay`,
-  `camera-recorder`, `camera-mjpeg-build`, `camera-edge`; published by `build-image.yml` job `camera`, checked by `ci.yml` job
+  `camera-recorder`, `camera-mjpeg-build`, `camera-edge`; published by `build-image.yml`'s `camera-*` entries, checked by `ci.yml` job
   `camera-image`.
 
 ## Data
