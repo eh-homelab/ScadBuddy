@@ -33,6 +33,7 @@ from scadbuddy.workflows.housekeeping import schedule_id_for
 from tests.api.conftest import PNG_BYTES, set_plate_image, wait_for_job
 from tests.support.media import MemoryMediaStore
 from tests.support.operations import press
+from tests.support.revision_exports import put_revision_export
 from tests.support.row_outputs import app_outputs, insert_row, output_meta
 from tests.support.temporal import WorkflowReaper
 
@@ -188,7 +189,7 @@ def test_derived_state_is_not_copied(client: TestClient, paths: DataPaths) -> No
     # What an earlier model of the new slug left behind.
     insert_row(outputs, output_meta("c" * 32, "my-keychain"))
     paths.model_schema_cache("my-keychain").write_text("{}", encoding="utf-8")
-    paths.model_revision_dir("my-keychain", "0" * 40).mkdir(parents=True)
+    put_revision_export(paths, "my-keychain")
 
     _duplicate(client, BUILTIN, "My keychain")
 

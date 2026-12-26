@@ -40,6 +40,7 @@ from tests.conftest import PgPool
 from tests.support.arrange import saved_output
 from tests.support.media import MemoryMediaStore
 from tests.support.operations import press
+from tests.support.revision_exports import put_revision_export
 from tests.support.row_outputs import app_outputs, insert_row, output_meta
 from tests.support.template_rows import sync_template_rows
 
@@ -278,7 +279,7 @@ def test_a_root_that_cannot_be_listed_does_not_stop_the_others(
     client: TestClient, paths: DataPaths, caplog: pytest.LogCaptureFixture
 ) -> None:
     catalogue = client.app.state.scadbuddy.catalogue  # type: ignore[attr-defined]
-    paths.model_revision_dir("gone", "0" * 40).mkdir(parents=True)
+    put_revision_export(paths, "gone")
     paths.schema_cache.mkdir(parents=True)
     paths.model_schema_cache("gone").write_text("{}\n", encoding="utf-8")
     iterdir = Path.iterdir
@@ -385,7 +386,7 @@ def test_a_new_model_does_not_inherit_a_gone_models_leftovers(
     catalogue = client.app.state.scadbuddy.catalogue  # type: ignore[attr-defined]
     # What a delete whose sweep failed leaves behind for the next model of the name.
     _output_row(client, "reused")
-    paths.model_revision_dir("reused", "0" * 40).mkdir(parents=True)
+    put_revision_export(paths, "reused")
     paths.schema_cache.mkdir(parents=True)
     paths.model_schema_cache("reused").write_text("{}\n", encoding="utf-8")
 
