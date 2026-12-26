@@ -91,13 +91,13 @@ run() {
     failures=$((failures + 1))
     return
   fi
-  if [ "$expect_text" != "-" ] && ! printf '%s' "$out" | grep -qF "$expect_text"; then
+  if [ "$expect_text" != "-" ] && ! grep -qF "$expect_text" <<<"$out"; then
     echo "FAIL  ${name}: output did not mention '${expect_text}'"
     printf '%s\n' "$out" | sed 's/^/        /'
     failures=$((failures + 1))
     return
   fi
-  if [ "$expect_text" = "-" ] && printf '%s' "$out" | grep -q '::warning::'; then
+  if [ "$expect_text" = "-" ] && grep -q '::warning::' <<<"$out"; then
     echo "FAIL  ${name}: expected no warning, got one"
     printf '%s\n' "$out" | sed 's/^/        /'
     failures=$((failures + 1))

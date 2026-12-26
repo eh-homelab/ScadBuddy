@@ -15,13 +15,13 @@ fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
 fresh() {
   rm -rf "$work/repo" && mkdir -p "$work/repo/backend" "$work/repo/deploy"
-  cp -r "$repo/backend/scadbuddy" "$work/repo/backend/"
+  cp -R "$repo/backend/scadbuddy" "$work/repo/backend/"
   cp "$repo/backend/pyproject.toml" "$repo/backend/uv.lock" "$work/repo/backend/"
-  cp -r "$repo/deploy/camera" "$work/repo/deploy/"
+  cp -R "$repo/deploy/camera" "$work/repo/deploy/"
   cp "$repo/Dockerfile" "$repo/go.work" "$work/repo/"
   mkdir -p "$work/repo/vendor" "$work/repo/tools/go"
   cp "$repo/vendor/modules.txt" "$work/repo/vendor/"
-  cp -r "$repo/tools/go/camera-mjpeg" "$repo/tools/go/telemetry" "$repo/tools/go/core" "$work/repo/tools/go/"
+  cp -R "$repo/tools/go/camera-mjpeg" "$repo/tools/go/telemetry" "$repo/tools/go/core" "$work/repo/tools/go/"
 }
 hash() { (cd "$work/repo" && bash "$script" "$1"); }
 
@@ -81,7 +81,7 @@ echo "# unrelated" >> "$work/repo/backend/scadbuddy/render/__init__.py"
 # An import inside a module-level `match` case is followed.
 fresh
 printf '%s\n' 'match 1:' '    case 1:' '        import scadbuddy.render' >> "$work/repo/backend/scadbuddy/camera/recorder.py"
-(cd "$work/repo" && bash "$script" recorder --files) | grep -qxF backend/scadbuddy/render/__init__.py \
+grep -qxF backend/scadbuddy/render/__init__.py < <(cd "$work/repo" && bash "$script" recorder --files) \
   || fail "an import in a match case is not followed"
 
 # A camera module, and a shared module it imports: every part moves.
